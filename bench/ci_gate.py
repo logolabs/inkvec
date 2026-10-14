@@ -83,6 +83,15 @@ means per condition on the console, every icon's values in `--report-json` (`hum
 `--artifact-dir` (`human-<platform>.json`); `bench/human_stats.py` reads them per family,
 lists the oddities and compares two builds or flag sets.
 
+Node placement
+--------------
+`--nodes` also asks, per node, whether the traces' nodes can be told from the artists'
+(`inkvec_bench/nodes.py`): node precision, recall and F1 against the artist's own nodes within
+1.5 raster px, and the held-out AUC of a classifier trained to tell the two apart from how each
+node is drawn (its segments, join, handles, neighbours and shared coordinates; 0.5 is
+indistinguishable). Reported, not gated, and off by default: the classifier costs about a
+minute per condition. In `--report-json` (`nodes`) and `--artifact-dir` (`nodes-<platform>.json`).
+
 Baselines
 ---------
 Per platform, because the tracer's output differs between platforms (Linux and Windows
@@ -291,13 +300,15 @@ def in_ci() -> bool:
 
 # --------------------------------------------------------------------------- scoring
 def score_condition(exe: Path, cond: Condition, items: list[dict], workers: int,
-                    base_rows: dict | None = None, pool=None) -> tuple[dict, list[str]]:
+                    base_rows: dict | None = None, pool=None,
+                    keep_svgs: bool = False) -> tuple[dict, list[str]]:
     """Trace and score every icon under one condition.
 
     Returns ({"family/stem": {"corpus", *ROW_AXES, "sha256", "reused", "human", "cpu"}},
     failures). The score cache is off: the gate must measure this build, not remember one.
     An icon whose SVG is byte-identical to `base_rows`' is traced but not scored again: it
     takes the baseline's numbers, which `compare_condition` would substitute anyway.
+    `keep_svgs` leaves the traces in the condition's work folder (`--nodes` reads them).
     """
     svgeval.set_tier(cond.tier)
     work = ROOT / "bench" / "data" / "_gate" / cond.name
@@ -305,7 +316,8 @@ def score_condition(exe: Path, cond: Condition, items: list[dict], workers: int,
              for k, r in (base_rows or {}).items() if r.get("sha256")}
     t0 = time.time()
     ss = svgeval.score_set(exe, cond.name, items, work, extra_args=cond.args,
-                           workers=workers, use_cache=False, known=known, human=True, pool=pool)
+                           workers=workers, use_cache=False, known=known, human=True, pool=pool,
+                           keep_svgs=keep_svgs)
     rows = {f"{i.corpus}/{i.stem}": {"corpus": i.corpus, "de00": i.de00, "turning": i.turning,
                                      "ratio": i.ratio, "self_res": i.self_res,
                                      "geom": i.geom, "geom_far": i.geom_far,
@@ -527,6 +539,38 @@ def parse_margins(specs: list[str]) -> dict:
     return margins
 
 
+def node_placement(results: dict[str, dict], items: list[dict]) -> dict:
+    """Node F1 and the two-sample critic's AUC per condition, read from the traces each
+    condition left in its work folder; printed as a table and returned as JSON."""
+    from inkvec_bench import design, nodes
+    import xml.etree.ElementTree as ET
+    by_key = {f"{it['corpus']}/{it['stem']}": it for it in items}
+    out = {}
+    for name, rows in results.items():
+        svgeval.set_tier(BY_NAME[name].tier)
+        work = ROOT / "bench" / "data" / "_gate" / name
+        pairs, px = {}, None
+        for k in sorted(rows):
+            it = by_key.get(k)
+            trace = work / f"{k.replace('/', '__')}.svg"
+            if it is None or not trace.exists():
+                continue
+            svg = trace.read_text(encoding="utf-8")
+            if px is None:
+                px = design.frame_of(ET.fromstring(svg))[2]
+            pairs[k] = (svg, Path(svgeval.item_paths(it)[1]).read_text(encoding="utf-8"))
+        out[name] = nodes.evaluate(pairs, px or 512.0) if pairs else {}
+    print("\nnode placement against the artists' files (reported, not gated; "
+          "bench/inkvec_bench/nodes.py)")
+    print(f"  {'condition':18s}{'F1':>8s}{'precision':>11s}{'recall':>8s}{'critic AUC':>12s}"
+          f"{'nodes/artist':>14s}")
+    for name, r in out.items():
+        if r:
+            print(f"  {name:18s}{r['f1']:8.3f}{r['precision']:11.3f}{r['recall']:8.3f}"
+                  f"{r['critic_auc']:12.3f}{r['nodes_per_artist']:14.2f}")
+    return human_stats.clean(out)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--exe", required=True)
@@ -550,6 +594,9 @@ def main() -> int:
                          "never a verdict to merge on; cannot write a baseline)")
     ap.add_argument("--bypass-gate", type=str, default=None, metavar="JUSTIFICATION",
                     help="Bypass a failing gate if the user agreed and gives a strong justification")
+    ap.add_argument("--nodes", action="store_true",
+                    help="also report node placement against the artists' files (node F1 and a "
+                         "two-sample critic's AUC; inkvec_bench/nodes.py), not gated")
     ap.add_argument("--rescore", action="store_true",
                     help="score every icon, also those byte-identical to the baseline's (their "
                          "verdict is the same either way; this checks the scorer itself)")
@@ -599,7 +646,8 @@ def main() -> int:
         for name in names:
             cond_base = (base_doc or {}).get("conditions", {}).get(name)
             base_rows = unpack_rows(cond_base["icons"]) if cond_base and not a.rescore else None
-            rows, fails = score_condition(exe, BY_NAME[name], items, a.workers, base_rows, pool)
+            rows, fails = score_condition(exe, BY_NAME[name], items, a.workers, base_rows, pool,
+                                          keep_svgs=a.nodes)
             results[name] = with_gaps(rows, BY_NAME[name])
             if len(rows) < len(items) - 2:
                 failures.append(f"{name}: only {len(rows)} of {len(items)} icons scored "
@@ -613,6 +661,10 @@ def main() -> int:
         (a.artifact_dir / f"human-{tag}.json").write_text(json.dumps(human), encoding="utf-8",
                                                            newline="\n")
     human_stats.print_summary(human)
+    node_doc = node_placement(results, items) if a.nodes else None
+    if node_doc is not None and a.artifact_dir:
+        (a.artifact_dir / f"nodes-{tag}.json").write_text(json.dumps(node_doc), encoding="utf-8",
+                                                           newline="\n")
     if failures:
         print("\nregression gate FAILED: icons failed to trace or score\n")
         for f in failures:
@@ -674,7 +726,7 @@ def main() -> int:
                                    "per_icon": {n: {k: {ax: r[ax] for ax in REPORTED_AXES}
                                                  for k, r in sorted(rows.items())}
                                              for n, rows in results.items()},
-                                   "human": human})
+                                   "human": human, "nodes": node_doc})
     if os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as fh:
             fh.write(markdown_summary(verdicts, legacy) if verdicts else levels_markdown(doc, gate_fail))

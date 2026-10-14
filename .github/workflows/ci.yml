@@ -55,12 +55,12 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.11"
-      - run: pip install numpy scipy pillow scikit-image resvg_py svgelements
+      - run: pip install numpy scipy pillow scikit-image scikit-learn resvg_py svgelements
       - name: gate's own tests
         run: >-
           python -m unittest bench/tests/test_gate_stats.py bench/tests/test_ci_gate.py
           bench/tests/test_gate_scoring.py bench/tests/test_gt_diff.py bench/tests/test_design.py
-          bench/tests/test_cases_ratchet.py
+          bench/tests/test_nodes.py bench/tests/test_cases_ratchet.py
       - name: hard cases, Quality
         run: python bench/cases.py --exe target/release/inkvec --ratchet quality
       - name: hard cases, Fast

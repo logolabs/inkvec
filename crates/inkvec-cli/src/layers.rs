@@ -394,7 +394,12 @@ fn complete_face(
     // completion's. On an opaque intake a logo touching the frame was otherwise completed to
     // a black canvas with the white page painted over it in pieces.
     let canvas = inp.canvas;
-    let fills_canvas = |region: &Region| -> bool {
+    let fills_canvas = |shape: &Shape, region: &Region| -> bool {
+        if let Shape::Prim(PrimitiveKind::RoundRect { rx, .. }) = shape {
+            if *rx > 2.0 {
+                return false;
+            }
+        }
         match (canvas, region.bbox()) {
             (Some(c), Some(r)) => {
                 let near = CANVAS_NEAR * (c.2 - c.0).max(c.3 - c.1);
@@ -409,7 +414,7 @@ fn complete_face(
         if after > before + allow
             || (prim_now && after >= before)
             || best.as_ref().is_some_and(|b| b.after <= after)
-            || fills_canvas(region)
+            || fills_canvas(&shape, region)
         {
             return;
         }
@@ -439,10 +444,10 @@ fn complete_face(
 
     // Primitives through the boundary the face owns.
     for (kind, name, cost, reg) in round_shapes(&owned_points(inp, f, &u), hb) {
-        consider(Shape::Prim(kind), name, cost, 0.0, &reg);
+        consider(Shape::Prim(kind), name, cost, 2.0, &reg);
     }
     for (kind, reg) in rects(&face_rings(inp, f), &l, &v, hb) {
-        consider(Shape::Prim(kind), "rect", 6.0, 0.0, &reg);
+        consider(Shape::Prim(kind), "rect", 6.0, 2.0, &reg);
     }
     // The face's own rings with the covered runs replaced.
     let simplified = simplified_rings(inp, f, e_now, &u, &l, &h, hb);
@@ -543,6 +548,20 @@ fn round_shapes(
             add(kind, "ellipse", 4.0);
         }
     }
+    if let Some(rr) = inkvec_fit::primitives::fit_round_rect(owned, &sigma, None) {
+        if rr.rx > 0.5 && rr.w > 2.0 && rr.h > 2.0 {
+            for e in [REACH, 0.5, 0.0] {
+                let kind = PrimitiveKind::RoundRect {
+                    x: rr.x - e,
+                    y: rr.y - e,
+                    w: rr.w + 2.0 * e,
+                    h: rr.h + 2.0 * e,
+                    rx: (rr.rx + e).min(0.5 * (rr.w + 2.0 * e).min(rr.h + 2.0 * e)),
+                };
+                add(kind, "round_rect", 6.0);
+            }
+        }
+    }
     out
 }
 
@@ -578,16 +597,45 @@ fn rects(
             snap(by1, |q| q.y),
         );
         for (vx0, vy0, vx1, vy1) in [snapped, (bx0, by0, bx1, by1)] {
-            for &e in grow {
-                let kind = PrimitiveKind::RoundRect {
-                    x: vx0 - e,
-                    y: vy0 - e,
-                    w: vx1 - vx0 + 2.0 * e,
-                    h: vy1 - vy0 + 2.0 * e,
-                    rx: 0.0,
-                };
-                if let Some(reg) = bounded_region(&[shape::flatten_primitive(&kind)], hb) {
-                    out.push((kind, reg));
+            let mut rxs = vec![0.0];
+            let max_rx = 0.5 * (vx1 - vx0).min(vy1 - vy0);
+            for p in &pts {
+                if (p.y - vy0).abs() <= 1.0 || (p.y - vy1).abs() <= 1.0 {
+                    let d0 = p.x - vx0;
+                    if d0 > 2.0 && d0 < max_rx {
+                        rxs.push(d0);
+                    }
+                    let d1 = vx1 - p.x;
+                    if d1 > 2.0 && d1 < max_rx {
+                        rxs.push(d1);
+                    }
+                }
+                if (p.x - vx0).abs() <= 1.0 || (p.x - vx1).abs() <= 1.0 {
+                    let d0 = p.y - vy0;
+                    if d0 > 2.0 && d0 < max_rx {
+                        rxs.push(d0);
+                    }
+                    let d1 = vy1 - p.y;
+                    if d1 > 2.0 && d1 < max_rx {
+                        rxs.push(d1);
+                    }
+                }
+            }
+            rxs.sort_by(|a, b| a.total_cmp(b));
+            rxs.dedup_by(|a, b| (*a - *b).abs() <= 1.0);
+
+            for rx in rxs {
+                for &e in grow {
+                    let kind = PrimitiveKind::RoundRect {
+                        x: vx0 - e,
+                        y: vy0 - e,
+                        w: vx1 - vx0 + 2.0 * e,
+                        h: vy1 - vy0 + 2.0 * e,
+                        rx: if rx > 0.0 { (rx + e).min(max_rx) } else { 0.0 },
+                    };
+                    if let Some(reg) = bounded_region(&[shape::flatten_primitive(&kind)], hb) {
+                        out.push((kind, reg));
+                    }
                 }
             }
         }
@@ -789,6 +837,7 @@ fn simplified_rings(
             mark_tried(&mut cyc[r], a, b);
             let mut options = corner_cuts(&cyc[r], a, b);
             options.extend(corners(&cyc[r], a, b));
+            options.extend(smooth_continuations(&cyc[r], a, b));
             if is_run_collinear(&cyc[r], a, b) {
                 options.extend(chords(&cyc[r], a, b));
                 options.extend(bridges(&cyc[r], a, b));
@@ -1048,6 +1097,70 @@ fn splice_run(
         segs,
         covered,
     }
+}
+
+/// Splicing a single smooth cubic segment across the covered run between `new_a` and `new_b`.
+fn splice_cubic(
+    c: &CycRing,
+    prev: usize,
+    next: usize,
+    new_a: Point,
+    c1: Point,
+    c2: Point,
+    new_b: Point,
+) -> CycRing {
+    let n = c.len();
+    let mut verts = Vec::new();
+    let mut segs = Vec::new();
+    let mut covered = Vec::new();
+    let mut i = next;
+    loop {
+        verts.push(if i == next { new_b } else { c.verts[i] });
+        segs.push(c.segs[i].clone());
+        covered.push(c.covered[i]);
+        if i == prev {
+            break;
+        }
+        i = (i + 1) % n;
+    }
+    verts.push(new_a);
+    segs.push(Segment::Cubic(c1, c2, new_b));
+    covered.push(false);
+    CycRing {
+        verts,
+        segs,
+        covered,
+    }
+}
+
+/// A smooth G1 cubic continuation connecting the two ends of the covered run along their
+/// tangent rays, as an artist draws the hidden part of a smooth shape.
+fn smooth_continuations(c: &CycRing, a: usize, b: usize) -> Vec<Option3> {
+    let n = c.len();
+    let run_len = if b >= a { b - a + 1 } else { b + n - a + 1 };
+    if run_len >= n {
+        return Vec::new();
+    }
+    let prev = (a + n - 1) % n;
+    let next = (b + 1) % n;
+    let va = c.verts[a];
+    let vb = c.verts[next];
+    let (Some(ta), Some(tb)) = (tangent_at_end(c, prev), tangent_at_start(c, next)) else {
+        return Vec::new();
+    };
+    let l = va.dist(vb);
+    if l < 1e-4 {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for frac in [0.333, 0.45, 0.25] {
+        let h = l * frac;
+        let c1 = Point::new(va.x + h * ta.x, va.y + h * ta.y);
+        let c2 = Point::new(vb.x - h * tb.x, vb.y - h * tb.y);
+        let r = splice_cubic(c, prev, next, va, c1, c2, vb);
+        out.push((r, 2.0, "smooth_cont"));
+    }
+    out
 }
 
 /// Whether the incoming and outgoing tangents at run `a ..= b` are collinear with the chord.

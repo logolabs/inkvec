@@ -83,7 +83,7 @@ fn a_symmetric_ring_is_locked_onto_its_axis_exactly() {
     let poly = poly_of(&fp, 24);
     let mut st = EditStats::default();
     let starts = chain_starts(&fp);
-    pass_mirror(&mut fp, &starts, &poly.points, &poly.sigma, &mut st);
+    pass_mirror(&mut fp, &starts, &poly.points, &poly.sigma, None, &mut st);
     assert_eq!(st.mirror_rings, 1, "the ring should lock: {st:?}");
 
     // every node now has a partner at its exact reflection
@@ -110,7 +110,7 @@ fn an_asymmetric_ring_is_left_alone() {
     let before = fp.clone();
     let mut st = EditStats::default();
     let starts = chain_starts(&fp);
-    pass_mirror(&mut fp, &starts, &poly.points, &poly.sigma, &mut st);
+    pass_mirror(&mut fp, &starts, &poly.points, &poly.sigma, None, &mut st);
     assert_eq!(st.mirror_rings, 0, "nothing should have locked");
     assert_eq!(fp.segments.len(), before.segments.len());
 }
@@ -564,7 +564,7 @@ fn test_pass_mirror_on_diamond() {
     let poly = poly_of(&fp, 48);
     let mut st = EditStats::default();
     let starts = chain_starts(&fp);
-    pass_mirror(&mut fp, &starts, &poly.points, &poly.sigma, &mut st);
+    pass_mirror(&mut fp, &starts, &poly.points, &poly.sigma, None, &mut st);
     assert!(st.mirror_rings >= 1);
 }
 

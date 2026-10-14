@@ -60,7 +60,5 @@ pub fn eval_segment(seg: &Segment, start: Point, t: f64) -> Point {
     }
 }
 
-#[cfg(feature = "research")]
-mod simplify;
-#[cfg(feature = "research")]
+pub mod simplify;
 pub use simplify::*;

@@ -41,10 +41,10 @@
 //! that the new curve stay on the evidence, not that it visit every point, because the
 //! passes only rotate, rescale, slide or reflect pieces the fit already placed.
 
-use inkvec_core::Point;
+use inkvec_core::{Point, Vec2};
 use inkvec_fit::curves::Segment;
 use inkvec_fit::primitives::PrimitiveFit;
-use inkvec_fit::structural::eval_segment;
+use inkvec_fit::structural::{eval_segment, fit_c1_cubic};
 use inkvec_fit::FittedPath;
 
 use crate::diag;
@@ -145,6 +145,8 @@ pub(crate) struct EditStats {
     pub(crate) junction_g1: usize,
     /// Nodes in the middle of a straight run removed by [`pass_collinear`].
     pub(crate) collinear_merged: usize,
+    /// Lines at gentle bends converted to smooth cubics by [`pass_lines_to_cubic`].
+    pub(crate) lines_to_cubic: usize,
     /// Edits tried and undone because the result left the acceptance budget.
     pub(crate) reverted: usize,
 }
@@ -155,7 +157,7 @@ impl EditStats {
         format!(
             "  editability   {} rings: {} arcs as cubics, {} runs re-noded at extrema, {} G1 joins, \
 {} at junctions, {} axis + {} diagonal handle snaps, {} length-symmetric nodes, {} length-symmetric curves, {} nodes \
-aligned, {} collinear nodes merged, {} mirror-locked, {} reverted",
+aligned, {} collinear nodes merged, {} lines to cubics, {} mirror-locked, {} reverted",
             self.rings,
             self.arcs_split,
             self.extrema_runs,
@@ -167,6 +169,7 @@ aligned, {} collinear nodes merged, {} mirror-locked, {} reverted",
             self.len_sym,
             self.nodes_aligned,
             self.collinear_merged,
+            self.lines_to_cubic,
             self.mirror_rings,
             self.reverted
         )
@@ -631,6 +634,242 @@ fn pass_collinear(fp: &mut FittedPath, pts: &[Point], sigma: &[f64], st: &mut Ed
     }
 }
 
+/// Two or three lines meeting at a gentle turn (1° to 45°) are merged into one smooth cubic
+/// bezier using `fit_c1_cubic`, matching the outer tangent directions.
+///
+/// In SVG, a smooth cubic can be written as `S` (4 numbers), matching the 4 numbers of two
+/// lines while eliminating the intermediate kinked node and increasing segment length.
+/// Accepted only if priced by MDL under `accept_ring(price::SMOOTH, ...)`.
+fn pass_lines_to_cubic(
+    fp: &mut FittedPath,
+    pts: &[Point],
+    sigma: &[f64],
+    st: &mut EditStats,
+) {
+    if fp.segments.len() < 2 {
+        return;
+    }
+
+    for _round in 0..2 {
+        let count_before = st.lines_to_cubic;
+
+        // 1. Try runs of 4 consecutive lines
+        let mut i = 0;
+        while fp.segments.len() >= 4 && i + 3 < fp.segments.len() {
+            let (Segment::Line(a), Segment::Line(b), Segment::Line(c), Segment::Line(d)) = (
+                &fp.segments[i],
+                &fp.segments[i + 1],
+                &fp.segments[i + 2],
+                &fp.segments[i + 3],
+            ) else {
+                i += 1;
+                continue;
+            };
+            let (p1, p2, p3, p4) = (*a, *b, *c, *d);
+            let starts = chain_starts(fp);
+            let p0 = starts[i];
+            let (d1, d2, d3, d4) = (
+                (p1.x - p0.x, p1.y - p0.y),
+                (p2.x - p1.x, p2.y - p1.y),
+                (p3.x - p2.x, p3.y - p2.y),
+                (p4.x - p3.x, p4.y - p3.y),
+            );
+            let (l1, l2, l3, l4) = (
+                d1.0.hypot(d1.1),
+                d2.0.hypot(d2.1),
+                d3.0.hypot(d3.1),
+                d4.0.hypot(d4.1),
+            );
+            if l1 < 1e-6 || l2 < 1e-6 || l3 < 1e-6 || l4 < 1e-6 {
+                i += 1;
+                continue;
+            }
+            let (u1, u2, u3, u4) = (
+                Vec2 { x: d1.0 / l1, y: d1.1 / l1 },
+                Vec2 { x: d2.0 / l2, y: d2.1 / l2 },
+                Vec2 { x: d3.0 / l3, y: d3.1 / l3 },
+                Vec2 { x: d4.0 / l4, y: d4.1 / l4 },
+            );
+            let turn1 = (u1.x * u2.x + u1.y * u2.y).clamp(-1.0, 1.0).acos().to_degrees();
+            let turn2 = (u2.x * u3.x + u2.y * u3.y).clamp(-1.0, 1.0).acos().to_degrees();
+            let turn3 = (u3.x * u4.x + u3.y * u4.y).clamp(-1.0, 1.0).acos().to_degrees();
+            let total_turn = (u1.x * u4.x + u1.y * u4.y).clamp(-1.0, 1.0).acos().to_degrees();
+            if turn1 > 30.0
+                || turn2 > 30.0
+                || turn3 > 30.0
+                || total_turn > 75.0
+                || (turn1 < 1.0 && turn2 < 1.0 && turn3 < 1.0)
+            {
+                i += 1;
+                continue;
+            }
+            let tot_len = l1 + l2 + l3 + l4;
+            let mut z = Vec::with_capacity(17);
+            for k in 0..=16 {
+                let s = (k as f64 / 16.0) * tot_len;
+                let pt = if s <= l1 {
+                    let t = (s / l1).clamp(0.0, 1.0);
+                    Point::new(p0.x + t * d1.0, p0.y + t * d1.1)
+                } else if s <= l1 + l2 {
+                    let t = ((s - l1) / l2).clamp(0.0, 1.0);
+                    Point::new(p1.x + t * d2.0, p1.y + t * d2.1)
+                } else if s <= l1 + l2 + l3 {
+                    let t = ((s - l1 - l2) / l3).clamp(0.0, 1.0);
+                    Point::new(p2.x + t * d3.0, p2.y + t * d3.1)
+                } else {
+                    let t = ((s - l1 - l2 - l3) / l4).clamp(0.0, 1.0);
+                    Point::new(p3.x + t * d4.0, p3.y + t * d4.1)
+                };
+                z.push(pt);
+            }
+            let Some(cubic_seg) = fit_c1_cubic(&z, p0, p4, u1, u4, tot_len) else {
+                i += 1;
+                continue;
+            };
+            let before_segs = fp.segments.clone();
+            let mut merged = fp.clone();
+            merged.segments[i] = cubic_seg;
+            merged.segments.drain(i + 1..=i + 3);
+            if accept_ring(price::SMOOTH, (fp.start, &before_segs), &merged, pts, sigma, 2.0) {
+                *fp = merged;
+                st.lines_to_cubic += 3;
+            } else {
+                st.reverted += 1;
+                i += 1;
+            }
+        }
+
+        // 2. Try runs of 3 consecutive lines
+        let mut i = 0;
+        while fp.segments.len() >= 3 && i + 2 < fp.segments.len() {
+            let (Segment::Line(a), Segment::Line(b), Segment::Line(c)) =
+                (&fp.segments[i], &fp.segments[i + 1], &fp.segments[i + 2])
+            else {
+                i += 1;
+                continue;
+            };
+            let (p1, p2, p3) = (*a, *b, *c);
+            let starts = chain_starts(fp);
+            let p0 = starts[i];
+            let (d1, d2, d3) = (
+                (p1.x - p0.x, p1.y - p0.y),
+                (p2.x - p1.x, p2.y - p1.y),
+                (p3.x - p2.x, p3.y - p2.y),
+            );
+            let (l1, l2, l3) = (d1.0.hypot(d1.1), d2.0.hypot(d2.1), d3.0.hypot(d3.1));
+            if l1 < 1e-6 || l2 < 1e-6 || l3 < 1e-6 {
+                i += 1;
+                continue;
+            }
+            let (u1, u2, u3) = (
+                Vec2 { x: d1.0 / l1, y: d1.1 / l1 },
+                Vec2 { x: d2.0 / l2, y: d2.1 / l2 },
+                Vec2 { x: d3.0 / l3, y: d3.1 / l3 },
+            );
+            let turn1 = (u1.x * u2.x + u1.y * u2.y).clamp(-1.0, 1.0).acos().to_degrees();
+            let turn2 = (u2.x * u3.x + u2.y * u3.y).clamp(-1.0, 1.0).acos().to_degrees();
+            let total_turn = (u1.x * u3.x + u1.y * u3.y).clamp(-1.0, 1.0).acos().to_degrees();
+            if turn1 > 35.0 || turn2 > 35.0 || total_turn > 65.0 || (turn1 < 1.0 && turn2 < 1.0) {
+                i += 1;
+                continue;
+            }
+            let tot_len = l1 + l2 + l3;
+            let mut z = Vec::with_capacity(17);
+            for k in 0..=16 {
+                let s = (k as f64 / 16.0) * tot_len;
+                let pt = if s <= l1 {
+                    let t = (s / l1).clamp(0.0, 1.0);
+                    Point::new(p0.x + t * d1.0, p0.y + t * d1.1)
+                } else if s <= l1 + l2 {
+                    let t = ((s - l1) / l2).clamp(0.0, 1.0);
+                    Point::new(p1.x + t * d2.0, p1.y + t * d2.1)
+                } else {
+                    let t = ((s - l1 - l2) / l3).clamp(0.0, 1.0);
+                    Point::new(p2.x + t * d3.0, p2.y + t * d3.1)
+                };
+                z.push(pt);
+            }
+            let Some(cubic_seg) = fit_c1_cubic(&z, p0, p3, u1, u3, tot_len) else {
+                i += 1;
+                continue;
+            };
+            let before_segs = fp.segments.clone();
+            let mut merged = fp.clone();
+            merged.segments[i] = cubic_seg;
+            merged.segments.drain(i + 1..=i + 2);
+            if accept_ring(price::SMOOTH, (fp.start, &before_segs), &merged, pts, sigma, 2.0) {
+                *fp = merged;
+                st.lines_to_cubic += 2;
+            } else {
+                st.reverted += 1;
+                i += 1;
+            }
+        }
+
+        // 3. Try runs of 2 consecutive lines
+        let mut i = 0;
+        while fp.segments.len() >= 2 && i + 1 < fp.segments.len() {
+            let (Segment::Line(a), Segment::Line(b)) = (&fp.segments[i], &fp.segments[i + 1]) else {
+                i += 1;
+                continue;
+            };
+            let (p1, p2) = (*a, *b);
+            let starts = chain_starts(fp);
+            let p0 = starts[i];
+            let (d1, d2) = (
+                (p1.x - p0.x, p1.y - p0.y),
+                (p2.x - p1.x, p2.y - p1.y),
+            );
+            let (l1, l2) = (d1.0.hypot(d1.1), d2.0.hypot(d2.1));
+            if l1 < 1e-6 || l2 < 1e-6 {
+                i += 1;
+                continue;
+            }
+            let (u1, u2) = (
+                Vec2 { x: d1.0 / l1, y: d1.1 / l1 },
+                Vec2 { x: d2.0 / l2, y: d2.1 / l2 },
+            );
+            let turn = (u1.x * u2.x + u1.y * u2.y).clamp(-1.0, 1.0).acos().to_degrees();
+            if turn < 1.0 || turn > 45.0 {
+                i += 1;
+                continue;
+            }
+            let tot_len = l1 + l2;
+            let mut z = Vec::with_capacity(17);
+            for k in 0..=16 {
+                let s = (k as f64 / 16.0) * tot_len;
+                let pt = if s <= l1 {
+                    let t = (s / l1).clamp(0.0, 1.0);
+                    Point::new(p0.x + t * d1.0, p0.y + t * d1.1)
+                } else {
+                    let t = ((s - l1) / l2).clamp(0.0, 1.0);
+                    Point::new(p1.x + t * d2.0, p1.y + t * d2.1)
+                };
+                z.push(pt);
+            }
+            let Some(cubic_seg) = fit_c1_cubic(&z, p0, p2, u1, u2, tot_len) else {
+                i += 1;
+                continue;
+            };
+            let before_segs = fp.segments.clone();
+            let mut merged = fp.clone();
+            merged.segments[i] = cubic_seg;
+            merged.segments.remove(i + 1);
+            if accept_ring(price::SMOOTH, (fp.start, &before_segs), &merged, pts, sigma, 2.0) {
+                *fp = merged;
+                st.lines_to_cubic += 1;
+            } else {
+                st.reverted += 1;
+                i += 1;
+            }
+        }
+
+        if st.lines_to_cubic == count_before {
+            break;
+        }
+    }
+}
+
 /// Equal handle lengths within [`LEN_MATCH`]. (This used to be called "the smooth-point
 /// tool's signature", but a smooth node in an editor equalises the two handles *at a
 /// node*, which belong to different segments; this pass does something else.)
@@ -790,7 +1029,7 @@ fn pass_node_equalize(
             *a = new_nc1;
         }
 
-        if accept_ring(price::SMOOTH, (fp.start, &before), fp, pts, sigma, 1.0) {
+        if accept_ring(price::SMOOTH, (fp.start, &before), fp, pts, sigma, 2.0) {
             st.node_sym += 1;
         } else {
             fp.segments = before;
@@ -1052,6 +1291,7 @@ fn pass_mirror(
     starts: &[Point],
     pts: &[Point],
     sigma: &[f64],
+    global_cx: Option<f64>,
     st: &mut EditStats,
 ) {
     let geometrically_closed = fp
@@ -1070,79 +1310,89 @@ fn pass_mirror(
     // Put the axis on the grid the emitter writes, so that a mirrored pair rounds to
     // a mirrored pair and a node *on* the axis writes the axis exactly. Without it
     // an exactly-mirrored ring still emitted pairs 0.01 px apart.
-    let cx = (cx_raw / EMIT_GRID).round() * EMIT_GRID;
-    let mir = |p: Point| Point::new(2.0 * cx - p.x, p.y);
-
-    // Is the drawing itself symmetric? Asked of the measured points, not of the
-    // fit, so a ring is only locked when the evidence says it was drawn that way.
-    let mut hit = 0;
-    for p in pts {
-        if pts
-            .iter()
-            .any(|q| mir(*p).dist(*q) <= 3.0 * sigma[0] + EDIT_SLACK)
-        {
-            hit += 1;
+    let cx_local = (cx_raw / EMIT_GRID).round() * EMIT_GRID;
+    let mut candidate_cxs = vec![cx_local];
+    if let Some(gcx) = global_cx {
+        if (cx_local - gcx).abs() <= 1.5 && (cx_local - gcx).abs() > 1e-4 {
+            candidate_cxs.insert(0, gcx);
         }
     }
-    if (hit as f64) < MIRROR_KEEP * pts.len() as f64 {
-        return;
-    }
 
-    let Some((segs, chain, splits)) = with_axis_nodes(fp, starts, cx) else {
-        diag::debug(debug, || {
-            "    mirror: the axis crosses an arc -- declined".into()
-        });
-        return;
-    };
-    let n = segs.len();
-    let poles: Vec<usize> = (0..n)
-        .filter(|&k| (chain[k].x - cx).abs() <= AXIS_NODE)
-        .collect();
-    if poles.len() != 2 {
+    for cx in candidate_cxs {
+        let mir = |p: Point| Point::new(2.0 * cx - p.x, p.y);
+
+        // Is the drawing itself symmetric? Asked of the measured points, not of the
+        // fit, so a ring is only locked when the evidence says it was drawn that way.
+        let mut hit = 0;
+        for p in pts {
+            if pts
+                .iter()
+                .any(|q| mir(*p).dist(*q) <= 3.0 * sigma[0] + EDIT_SLACK)
+            {
+                hit += 1;
+            }
+        }
+        if (hit as f64) < MIRROR_KEEP * pts.len() as f64 {
+            continue;
+        }
+
+        let Some((segs, chain, splits)) = with_axis_nodes(fp, starts, cx) else {
+            diag::debug(debug, || {
+                "    mirror: the axis crosses an arc -- declined".into()
+            });
+            continue;
+        };
+        let n = segs.len();
+        let poles: Vec<usize> = (0..n)
+            .filter(|&k| (chain[k].x - cx).abs() <= AXIS_NODE)
+            .collect();
+        if poles.len() != 2 {
+            diag::debug(debug, || {
+                format!(
+                    "    mirror: {} points on the axis after {splits} split(s), want 2 -- declined",
+                    poles.len(),
+                )
+            });
+            continue;
+        }
+
+        let (p, q) = (poles[0], poles[1]);
+        let Some((stray, start, out)) = better_half(&segs, &chain, (p, q), cx, pts) else {
+            continue;
+        };
         diag::debug(debug, || {
             format!(
-                "    mirror: {} points on the axis after {splits} split(s), want 2 -- declined",
-                poles.len(),
+                "    mirror: {}/{} points reflect, {} split(s), poles {p},{q}, \
+locked ring strays {stray:.3} px (budget {MIRROR_SLACK})",
+                hit,
+                pts.len(),
+                splits
             )
         });
-        return;
-    }
 
-    let (p, q) = (poles[0], poles[1]);
-    let Some((stray, start, out)) = better_half(&segs, &chain, (p, q), cx, pts) else {
-        return;
-    };
-    diag::debug(debug, || {
-        format!(
-            "    mirror: {}/{} points reflect, {} split(s), poles {p},{q}, \
-locked ring strays {stray:.3} px (budget {MIRROR_SLACK})",
-            hit,
-            pts.len(),
-            splits
-        )
-    });
-
-    // Judged against the mirror budget, not the handle one: locking moves geometry
-    // by the asymmetry between the two traced halves, which is the whole point of
-    // the pass and is larger than a handle snap's.
-    let chain: Vec<Point> = std::iter::once(start)
-        .chain(out.iter().map(|s| s.end()))
-        .collect();
-    let ring = Touched {
-        pts,
-        sigma,
-        before: (fp.start, &fp.segments),
-        after: (start, &out),
-    };
-    let credit = ((out.len() / 2) as f64).max(1.0) * 2.0;
-    let ok = priced(price::MIRROR, &[ring], credit)
-        .unwrap_or_else(|| guarded_slack(&out, &chain, pts, sigma, MIRROR_SLACK));
-    if ok {
-        st.mirror_rings += 1;
-        fp.segments = out;
-        fp.start = start;
-    } else {
-        st.reverted += 1;
+        // Judged against the mirror budget, not the handle one: locking moves geometry
+        // by the asymmetry between the two traced halves, which is the whole point of
+        // the pass and is larger than a handle snap's.
+        let chain: Vec<Point> = std::iter::once(start)
+            .chain(out.iter().map(|s| s.end()))
+            .collect();
+        let ring = Touched {
+            pts,
+            sigma,
+            before: (fp.start, &fp.segments),
+            after: (start, &out),
+        };
+        let credit = ((out.len() / 2) as f64).max(1.0) * 2.0;
+        let ok = priced(price::MIRROR, &[ring], credit)
+            .unwrap_or_else(|| guarded_slack(&out, &chain, pts, sigma, MIRROR_SLACK));
+        if ok {
+            st.mirror_rings += 1;
+            fp.segments = out;
+            fp.start = start;
+            return;
+        } else {
+            st.reverted += 1;
+        }
     }
 }
 
@@ -1385,12 +1635,26 @@ pub(crate) fn edit_all(
     for &i in &loops {
         fps[i].closed = true;
     }
+    let (mut g_min_x, mut g_max_x) = (f64::MAX, f64::MIN);
+    for poly in polys {
+        for p in &poly.points {
+            g_min_x = g_min_x.min(p.x);
+            g_max_x = g_max_x.max(p.x);
+        }
+    }
+    let global_cx = if g_min_x < g_max_x {
+        let raw = (g_min_x + g_max_x) / 2.0;
+        Some((raw / EMIT_GRID).round() * EMIT_GRID)
+    } else {
+        None
+    };
+
     for (fp, (poly, prim)) in fps.iter_mut().zip(polys.iter().zip(prims.iter())) {
         if prim.is_some() {
             continue;
         }
         if on("mirror") {
-            pass_mirror(fp, &chain_starts(fp), &poly.points, &poly.sigma, &mut st);
+            pass_mirror(fp, &chain_starts(fp), &poly.points, &poly.sigma, global_cx, &mut st);
         }
     }
     if on("nodes") {
@@ -1405,6 +1669,9 @@ pub(crate) fn edit_all(
         // many segments a ring has, and alignment can leave two lines end to end.
         if on("collinear") {
             pass_collinear(fp, &poly.points, sigma, &mut st);
+        }
+        if on("lines_to_cubic") {
+            pass_lines_to_cubic(fp, &poly.points, sigma, &mut st);
         }
         if on("g1") {
             pass_g1(fp, &chain_starts(fp), &poly.points, sigma, &mut st);

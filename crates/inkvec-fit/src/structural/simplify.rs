@@ -586,7 +586,7 @@ fn run_prev_point(start: Point, run: &[Segment]) -> Point {
 /// best of the clamped one-dimensional minimisers along the four edges (and the
 /// origin), which for a convex quadratic is the box minimum. `None` for fewer than two
 /// samples or a cubic that crosses itself.
-fn fit_c1_cubic(
+pub fn fit_c1_cubic(
     z: &[Point],
     a: Point,
     b: Point,

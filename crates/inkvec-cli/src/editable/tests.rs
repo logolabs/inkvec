@@ -507,6 +507,33 @@ fn test_pass_equalize() {
 }
 
 #[test]
+fn test_pass_node_equalize() {
+    let p0 = pt(-50.0, 0.0);
+    let p_mid = pt(0.0, 0.0);
+    let p_end = pt(50.0, 0.0);
+    // Two cubics meeting smoothly at (0, 0) with slightly unequal handles: 10 px incoming, 11 px outgoing.
+    let seg1 = Segment::Cubic(pt(-40.0, 10.0), pt(-10.0, 0.0), p_mid);
+    let seg2 = Segment::Cubic(pt(11.0, 0.0), pt(40.0, -10.0), p_end);
+    let mut fp = FittedPath {
+        start: p0,
+        segments: vec![seg1, seg2],
+        closed: false,
+    };
+    let poly = poly_of(&fp, 48);
+    let mut st = EditStats::default();
+    let starts = chain_starts(&fp);
+    pass_node_equalize(&mut fp, &starts, &poly.points, &poly.sigma, &mut st);
+    assert_eq!(st.node_sym, 1);
+    let (Some((_, c2, _)), Some((c1, _, _))) = (cubic(&fp.segments[0]), cubic(&fp.segments[1]))
+    else {
+        panic!("expected cubics");
+    };
+    assert!((p_mid.dist(c2) - p_mid.dist(c1)).abs() < 1e-9);
+    assert!((c1.x - 10.5).abs() < 1e-9);
+    assert!((c2.x - (-10.5)).abs() < 1e-9);
+}
+
+#[test]
 fn a_centrelines_arcs_become_cubics_and_its_lines_stay() {
     // A line, then a half circle of radius 10 round (10, 0): cut at its extremum.
     let path = FittedPath {

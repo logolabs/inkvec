@@ -930,6 +930,126 @@ pub(crate) fn polish_arms(
     (d, cur)
 }
 
+/// Minimize residual over a single arm length while the other arm is fixed.
+/// `fixed_is_d1`: if true, d1 is fixed to `d_fixed` and d0 is polished;
+/// if false, d0 is fixed to `d_fixed` and d1 is polished.
+pub(crate) fn polish_single_arm(
+    pts: &[Point],
+    sigma: &[f64],
+    s: &[f64],
+    i: usize,
+    j: usize,
+    t0: Vec2,
+    t1: Vec2,
+    d_fixed: f64,
+    fixed_is_d1: bool,
+    d_init: f64,
+) -> (f64, f64) {
+    let chord = pts[i].dist(pts[j]);
+    let f = |arm: f64| -> f64 {
+        let (d0, d1) = if fixed_is_d1 {
+            (arm, d_fixed)
+        } else {
+            (d_fixed, arm)
+        };
+        let cb = Cubic::from_arms(pts[i], pts[j], t0, t1, chord, d0, d1);
+        chi2_cubic(pts, sigma, s, i, j, &cb, false)
+    };
+    let clamp = |arm: f64| arm.clamp(1e-3, 1.5);
+    let mut arm = clamp(d_init);
+    let mut cur = f(arm);
+    let h = 1e-3;
+    for _ in 0..10 {
+        let fp = f(arm + h);
+        let fm = f(arm - h);
+        let g = (fp - fm) / (2.0 * h);
+        let h_diag = (fp - 2.0 * cur + fm) / (h * h);
+        let step = if h_diag > 0.0 {
+            -g / h_diag
+        } else {
+            -0.05 * g.signum()
+        };
+        let mut alpha = 1.0;
+        let mut improved = false;
+        while alpha > 1e-4 {
+            let cand = clamp(arm + alpha * step);
+            let v = f(cand);
+            if v < cur {
+                let gain = cur - v;
+                arm = cand;
+                cur = v;
+                improved = gain > 1e-9 * cur.max(1.0);
+                break;
+            }
+            alpha *= 0.5;
+        }
+        if !improved {
+            break;
+        }
+    }
+    (arm, cur)
+}
+
+/// Fit a symmetric join between segment `a` and segment `b` meeting at vertex `k`:
+/// The end tangent of `a` is `target`, and the start tangent of `b` is `target`.
+/// The handle length at vertex `k` is constrained to be equal:
+/// `d_{1, a} * chord_a = d_{0, b} * chord_b = L`.
+fn fit_symmetric_pair(
+    pts: &[Point],
+    sigma: &[f64],
+    s: &[f64],
+    v: &[usize],
+    a: usize,
+    b: usize,
+    t_start_a: Vec2,
+    t_end_b: Vec2,
+    target: Vec2,
+    init_a: (f64, f64),
+    init_b: (f64, f64),
+) -> Option<(((f64, f64), f64), ((f64, f64), f64))> {
+    let (ia, ja) = (v[a], v[a + 1]);
+    let (ib, jb) = (v[b], v[b + 1]);
+    let chord_a = pts[ia].dist(pts[ja]);
+    let chord_b = pts[ib].dist(pts[jb]);
+    if chord_a < 1e-6 || chord_b < 1e-6 {
+        return None;
+    }
+    let la = init_a.1 * chord_a;
+    let lb = init_b.0 * chord_b;
+    let max_l = 1.5 * chord_a.min(chord_b);
+    let min_l = 1e-3 * chord_a.max(chord_b);
+    let l0 = (0.5 * (la + lb)).clamp(min_l, max_l);
+
+    let eval_l = |l: f64| -> ((((f64, f64), f64), ((f64, f64), f64)), f64) {
+        let d1_a = l / chord_a;
+        let d0_b = l / chord_b;
+        let (d0_a, chi2_a) =
+            polish_single_arm(pts, sigma, s, ia, ja, t_start_a, target, d1_a, true, init_a.0);
+        let (d1_b, chi2_b) =
+            polish_single_arm(pts, sigma, s, ib, jb, target, t_end_b, d0_b, false, init_b.1);
+        let total = chi2_a + chi2_b;
+        ((((d0_a, d1_a), chi2_a), ((d0_b, d1_b), chi2_b)), total)
+    };
+
+    let candidates = [
+        l0,
+        (0.85 * l0).clamp(min_l, max_l),
+        (1.15 * l0).clamp(min_l, max_l),
+        la.clamp(min_l, max_l),
+        lb.clamp(min_l, max_l),
+    ];
+    let mut best_fit = None;
+    let mut best_total = f64::INFINITY;
+    for &cand_l in &candidates {
+        let (fit, total) = eval_l(cand_l);
+        if total < best_total {
+            best_total = total;
+            best_fit = Some(fit);
+        }
+    }
+    best_fit
+}
+
 /// Turn the program's discrete decisions into geometry, then improve the continuous
 /// parameters the program could not optimize:
 ///
@@ -1134,15 +1254,58 @@ fn make_joins_smooth(
             new_b = Some(r);
         }
         if 0.5 * new_chi2 <= 0.5 * old_chi2 + old_break {
-            if let Some((d, c)) = new_a {
-                st.t_end[a] = target;
-                st.arms[a] = Some(d);
-                st.chi2[a] = c;
+            let mut accepted_sym = false;
+            if kinds[a] == SegKind::Cubic && kinds[b] == SegKind::Cubic {
+                if let (Some(r_a), Some(r_b)) = (&new_a, &new_b) {
+                    let (ia, ja) = (v[a], v[a + 1]);
+                    let (ib, jb) = (v[b], v[b + 1]);
+                    let chord_a = pts[ia].dist(pts[ja]);
+                    let chord_b = pts[ib].dist(pts[jb]);
+                    let la = r_a.0 .1 * chord_a;
+                    let lb = r_b.0 .0 * chord_b;
+                    let max_l = la.max(lb);
+                    let min_l = la.min(lb);
+                    if max_l > 1e-4 && (min_l / max_l > 0.35 || (max_l - min_l) < 5.0) {
+                        if let Some((sym_a, sym_b)) = fit_symmetric_pair(
+                            pts,
+                            sigma,
+                            s,
+                            v,
+                            a,
+                            b,
+                            st.t_start[a],
+                            st.t_end[b],
+                            target,
+                            r_a.0,
+                            r_b.0,
+                        ) {
+                            let sym_chi2 = sym_a.1 + sym_b.1;
+                            // A symmetric join writes an 'S' command (saves 2 numbers in SVG).
+                            // Accept if the extra residual is well within 2 * lambda:
+                            if 0.5 * sym_chi2 <= 0.5 * new_chi2 + 1.2 * cfg.lambda {
+                                st.t_end[a] = target;
+                                st.arms[a] = Some(sym_a.0);
+                                st.chi2[a] = sym_a.1;
+                                st.t_start[b] = target;
+                                st.arms[b] = Some(sym_b.0);
+                                st.chi2[b] = sym_b.1;
+                                accepted_sym = true;
+                            }
+                        }
+                    }
+                }
             }
-            if let Some((d, c)) = new_b {
-                st.t_start[b] = target;
-                st.arms[b] = Some(d);
-                st.chi2[b] = c;
+            if !accepted_sym {
+                if let Some((d, c)) = new_a {
+                    st.t_end[a] = target;
+                    st.arms[a] = Some(d);
+                    st.chi2[a] = c;
+                }
+                if let Some((d, c)) = new_b {
+                    st.t_start[b] = target;
+                    st.arms[b] = Some(d);
+                    st.chi2[b] = c;
+                }
             }
         }
     }
@@ -1184,16 +1347,25 @@ fn join_target(
         (SegKind::Arc, _) | (_, SegKind::Arc) => None,
         (SegKind::Cubic, SegKind::Cubic) => {
             let half = ((v[a + 1] - v[a]) / 2).min((v[b + 1] - v[b]) / 2).max(1);
-            Some(
-                symmetric_tangent(poly, v[k % m], half, cfg)
-                    .or_else(|| {
-                        unit(Vec2 {
-                            x: out_a.x + in_b.x,
-                            y: out_a.y + in_b.y,
-                        })
+            let t = symmetric_tangent(poly, v[k % m], half, cfg)
+                .or_else(|| {
+                    unit(Vec2 {
+                        x: out_a.x + in_b.x,
+                        y: out_a.y + in_b.y,
                     })
-                    .unwrap_or(out_a),
-            )
+                })
+                .unwrap_or(out_a);
+            let ang = t.y.atan2(t.x);
+            let nearest =
+                (ang / std::f64::consts::FRAC_PI_2).round() * std::f64::consts::FRAC_PI_2;
+            if (ang - nearest).abs() < 2.0_f64.to_radians() {
+                Some(Vec2 {
+                    x: nearest.cos().round(),
+                    y: nearest.sin().round(),
+                })
+            } else {
+                Some(t)
+            }
         }
     }
 }

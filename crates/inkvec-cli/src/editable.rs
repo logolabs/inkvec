@@ -130,6 +130,8 @@ pub(crate) struct EditStats {
     pub(crate) diag_snaps: usize,
     /// Cubics whose two handles [`pass_equalize`] set to one length.
     pub(crate) len_sym: usize,
+    /// Smooth nodes whose two handles [`pass_node_equalize`] set to equal length.
+    pub(crate) node_sym: usize,
     /// Node coordinate moves kept by [`pass_nodes`]; a node that moved in both x and y
     /// counts twice.
     pub(crate) nodes_aligned: usize,
@@ -152,7 +154,7 @@ impl EditStats {
     pub(crate) fn summary(&self) -> String {
         format!(
             "  editability   {} rings: {} arcs as cubics, {} runs re-noded at extrema, {} G1 joins, \
-{} at junctions, {} axis + {} diagonal handle snaps, {} length-symmetric curves, {} nodes \
+{} at junctions, {} axis + {} diagonal handle snaps, {} length-symmetric nodes, {} length-symmetric curves, {} nodes \
 aligned, {} collinear nodes merged, {} mirror-locked, {} reverted",
             self.rings,
             self.arcs_split,
@@ -161,6 +163,7 @@ aligned, {} collinear nodes merged, {} mirror-locked, {} reverted",
             self.junction_g1,
             self.axis_snaps,
             self.diag_snaps,
+            self.node_sym,
             self.len_sym,
             self.nodes_aligned,
             self.collinear_merged,
@@ -334,7 +337,7 @@ fn pass_g1(
         if ang <= 1e-9 || ang > KINK_DEG {
             continue;
         }
-        let (bx, by) = if line_i {
+        let raw_b = if line_i {
             din
         } else if line_j {
             dout
@@ -346,17 +349,46 @@ fn pass_g1(
             }
             (x / l, y / l)
         };
+        let axis_b = if !line_i && !line_j {
+            let deg = raw_b.1.atan2(raw_b.0).to_degrees();
+            snap_target(deg).and_then(|(target_deg, axis)| {
+                if axis {
+                    let r = target_deg.to_radians();
+                    Some((r.cos(), r.sin()))
+                } else {
+                    None
+                }
+            })
+        } else {
+            None
+        };
         let before = fp.segments.clone();
-        if let Segment::Cubic(_, c2m, endm) = &mut fp.segments[i] {
-            let l = (endm.x - c2m.x).hypot(endm.y - c2m.y);
-            *c2m = Point::new(endm.x - bx * l, endm.y - by * l);
+        let apply_dir = |fp: &mut FittedPath, (bx, by): (f64, f64)| {
+            if let Segment::Cubic(_, c2m, endm) = &mut fp.segments[i] {
+                let l = (endm.x - c2m.x).hypot(endm.y - c2m.y);
+                *c2m = Point::new(endm.x - bx * l, endm.y - by * l);
+            }
+            if let Segment::Cubic(c1m, _, _) = &mut fp.segments[j] {
+                let l = (c1m.x - starts[j].x).hypot(c1m.y - starts[j].y);
+                *c1m = Point::new(starts[j].x + bx * l, starts[j].y + by * l);
+            }
+        };
+
+        let mut ok = false;
+        if let Some(ab) = axis_b {
+            apply_dir(fp, ab);
+            if keep_if_guarded(fp, &before, pts, sigma, &mut count) {
+                ok = true;
+                st.axis_snaps += 2;
+            } else {
+                fp.segments = before.clone();
+            }
         }
-        if let Segment::Cubic(c1m, _, _) = &mut fp.segments[j] {
-            let l = (c1m.x - starts[j].x).hypot(c1m.y - starts[j].y);
-            *c1m = Point::new(starts[j].x + bx * l, starts[j].y + by * l);
-        }
-        if !keep_if_guarded(fp, &before, pts, sigma, &mut count) {
-            st.reverted += 1;
+        if !ok {
+            apply_dir(fp, raw_b);
+            if !keep_if_guarded(fp, &before, pts, sigma, &mut count) {
+                st.reverted += 1;
+            }
         }
     }
     st.g1_joins += count;
@@ -645,6 +677,119 @@ fn pass_equalize(
         }
         if accept_ring(price::EQUAL, (fp.start, &before), fp, pts, sigma, 0.0) {
             st.len_sym += 1;
+        } else {
+            fp.segments = before;
+            st.reverted += 1;
+        }
+    }
+}
+
+/// Equalize handle lengths across a smooth node between two cubics within a ring.
+///
+/// In vector editors and artist SVGs, smooth points frequently have equal handle lengths
+/// (e.g. 42% in human SVG vs 6% in raw trace), which writes an SVG `S` command.
+/// For adjacent cubics meeting at node `k` with turn <= [`G1_SNAP_DEG`], if their handle
+/// lengths are within reach (`ratio >= 0.35` or `diff <= 5.0 px`), both handles are
+/// set to their mean length `m = (l_in + l_out) / 2` along their common tangent.
+/// Both control points are symmetric reflections about the node, producing `h_ratio = 0.0`.
+fn pass_node_equalize(
+    fp: &mut FittedPath,
+    starts: &[Point],
+    pts: &[Point],
+    sigma: &[f64],
+    st: &mut EditStats,
+) {
+    let n = fp.segments.len();
+    if n < 2 {
+        return;
+    }
+    let nodes = if fp.closed { n } else { n + 1 };
+    for k in 0..nodes {
+        let prev = if k > 0 {
+            Some(k - 1)
+        } else if fp.closed && n > 0 {
+            Some(n - 1)
+        } else {
+            None
+        };
+        let next = (k < n).then_some(k);
+        let (Some(p), Some(q)) = (prev, next) else {
+            continue;
+        };
+        let node = starts[k.min(n)];
+
+        let (Some((_, pc2, _)), Some((nc1, _, _))) =
+            (cubic(&fp.segments[p]), cubic(&fp.segments[q]))
+        else {
+            continue;
+        };
+
+        let hp = (pc2.x - node.x, pc2.y - node.y);
+        let lp = hp.0.hypot(hp.1);
+        let hq = (nc1.x - node.x, nc1.y - node.y);
+        let lq = hq.0.hypot(hq.1);
+
+        if lp < 1e-4 || lq < 1e-4 {
+            continue;
+        }
+
+        let tp = (-hp.0 / lp, -hp.1 / lp);
+        let tq = (hq.0 / lq, hq.1 / lq);
+
+        let cos = (tp.0 * tq.0 + tp.1 * tq.1).clamp(-1.0, 1.0);
+        let turn = cos.acos().to_degrees();
+        if turn > G1_SNAP_DEG {
+            continue;
+        }
+
+        let l_min = lp.min(lq);
+        let l_max = lp.max(lq);
+        let diff = l_max - l_min;
+        let ratio = l_min / l_max;
+
+        if diff < 1e-4 && turn < 1e-4 {
+            continue;
+        }
+
+        if ratio < 0.35 && diff > 5.0 {
+            continue;
+        }
+
+        let on_axis = |d: (f64, f64)| d.0.abs() < 1e-3 || d.1.abs() < 1e-3;
+        let dir = if on_axis(tp) && !on_axis(tq) {
+            tp
+        } else if on_axis(tq) && !on_axis(tp) {
+            tq
+        } else {
+            let sum = (tp.0 + tq.0, tp.1 + tq.1);
+            let norm = sum.0.hypot(sum.1);
+            if norm < 1e-9 {
+                continue;
+            }
+            let cand = (sum.0 / norm, sum.1 / norm);
+            let deg = cand.1.atan2(cand.0).to_degrees();
+            if let Some((target_deg, _)) = snap_target(deg) {
+                let r = target_deg.to_radians();
+                (r.cos(), r.sin())
+            } else {
+                cand
+            }
+        };
+
+        let m = (lp + lq) / 2.0;
+        let new_pc2 = Point::new(node.x - dir.0 * m, node.y - dir.1 * m);
+        let new_nc1 = Point::new(node.x + dir.0 * m, node.y + dir.1 * m);
+
+        let before = fp.segments.clone();
+        if let Segment::Cubic(_, b, _) = &mut fp.segments[p] {
+            *b = new_pc2;
+        }
+        if let Segment::Cubic(a, _, _) = &mut fp.segments[q] {
+            *a = new_nc1;
+        }
+
+        if accept_ring(price::SMOOTH, (fp.start, &before), fp, pts, sigma, 1.0) {
+            st.node_sym += 1;
         } else {
             fp.segments = before;
             st.reverted += 1;
@@ -1264,6 +1409,9 @@ pub(crate) fn edit_all(
         }
         if on("handles") {
             pass_handles(fp, &chain_starts(fp), &poly.points, sigma, &mut st);
+        }
+        if on("node_equalize") {
+            pass_node_equalize(fp, &chain_starts(fp), &poly.points, sigma, &mut st);
         }
         if on("equalize") {
             pass_equalize(fp, &chain_starts(fp), &poly.points, sigma, &mut st);

@@ -98,17 +98,26 @@ impl Side {
         })
     }
 
-    /// Turn this side's handle at the junction so the ring travels along `dir` there. A
-    /// line has no handle and is left alone (its direction is the target); `false` for
-    /// anything else that cannot be turned.
-    fn turn_to(&self, fps: &mut [FittedPath], dir: Vec2) -> bool {
+    /// The length of this side's handle at the junction, if it is a cubic.
+    fn handle_len(&self, fps: &[FittedPath]) -> Option<f64> {
+        let node = self.node(fps);
+        let fp = &fps[self.edge];
+        let (_, seg, _) = self.segment(fp)?;
+        match (seg, self.end) {
+            (&Segment::Cubic(c1, _, _), End::Start) => Some(node.dist(c1)),
+            (&Segment::Cubic(_, c2, _), End::Finish) => Some(node.dist(c2)),
+            _ => None,
+        }
+    }
+
+    /// Turn this side's handle at the junction so the ring travels along `dir` there,
+    /// optionally setting its length to `len`. A line has no handle and is left alone.
+    fn turn_to_len(&self, fps: &mut [FittedPath], dir: Vec2, len: Option<f64>) -> bool {
         let node = self.node(fps);
         let fp = &mut fps[self.edge];
         let Some((q, seg, _)) = self.segment(fp) else {
             return false;
         };
-        // The handle points into the edge: against the travel when incoming, with it when
-        // leaving.
         let away = if self.incoming {
             Vec2 {
                 x: -dir.x,
@@ -120,19 +129,26 @@ impl Side {
         match (seg.clone(), self.end) {
             (Segment::Line(_), _) => true,
             (Segment::Cubic(c1, c2, e), End::Start) => {
-                let l = node.dist(c1);
+                let l = len.unwrap_or_else(|| node.dist(c1));
                 fp.segments[q] =
                     Segment::Cubic(Point::new(node.x + away.x * l, node.y + away.y * l), c2, e);
                 l > 1e-9
             }
             (Segment::Cubic(c1, c2, e), End::Finish) => {
-                let l = node.dist(c2);
+                let l = len.unwrap_or_else(|| node.dist(c2));
                 fp.segments[q] =
                     Segment::Cubic(c1, Point::new(node.x + away.x * l, node.y + away.y * l), e);
                 l > 1e-9
             }
             (Segment::Arc { .. }, _) => false,
         }
+    }
+
+    /// Turn this side's handle at the junction so the ring travels along `dir` there. A
+    /// line has no handle and is left alone (its direction is the target); `false` for
+    /// anything else that cannot be turned.
+    fn turn_to(&self, fps: &mut [FittedPath], dir: Vec2) -> bool {
+        self.turn_to_len(fps, dir, None)
     }
 
     fn is_line(&self, fps: &[FittedPath]) -> bool {
@@ -234,8 +250,25 @@ fn smooth_join(a: Side, b: Side, fps: &mut [FittedPath], polys: &[Polyline], st:
         },
     };
     let saved = (fps[a.edge].clone(), fps[b.edge].clone());
-    let ok = a.turn_to(fps, target) && b.turn_to(fps, target) && {
-        let (na, nb) = (fps[a.edge].clone(), fps[b.edge].clone());
+    let both_cubic = !a.is_line(fps) && !b.is_line(fps);
+    let eq_len = if both_cubic {
+        if let (Some(la), Some(lb)) = (a.handle_len(fps), b.handle_len(fps)) {
+            let l_min = la.min(lb);
+            let l_max = la.max(lb);
+            if l_min > 1e-4 && (l_min / l_max >= 0.35 || l_max - l_min <= 5.0) {
+                Some(0.5 * (la + lb))
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    let check = |fps: &[FittedPath]| -> bool {
+        let (na, nb) = (&fps[a.edge], &fps[b.edge]);
         let mut rings = vec![super::Touched {
             pts: &polys[a.edge].points,
             sigma: &polys[a.edge].sigma,
@@ -261,6 +294,21 @@ fn smooth_join(a: Side, b: Side, fps: &mut [FittedPath], polys: &[Polyline], st:
             })
         })
     };
+
+    let mut ok = false;
+    if let Some(m) = eq_len {
+        if a.turn_to_len(fps, target, Some(m)) && b.turn_to_len(fps, target, Some(m)) && check(fps) {
+            ok = true;
+        } else {
+            fps[a.edge] = saved.0.clone();
+            fps[b.edge] = saved.1.clone();
+        }
+    }
+    if !ok {
+        if a.turn_to(fps, target) && b.turn_to(fps, target) && check(fps) {
+            ok = true;
+        }
+    }
     if ok {
         st.junction_g1 += 1;
     } else {

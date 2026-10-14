@@ -88,9 +88,9 @@ const G1_SNAP_DEG: f64 = 3.0;
 /// this (R3.1 of `docs/theory/chain-representation.md`; 8.6 % of them between 3 and 30
 /// degrees on the screen set, against 25 % of the trace's).
 const KINK_DEG: f64 = 30.0;
-/// Two lines meeting at a turn of at most this many degrees are one straight run, and
-/// [`pass_collinear`] writes them as one line (the battery's `collinear`, its `AXIS_DEG`).
-const COLLINEAR_DEG: f64 = 0.5;
+const COLLINEAR_DEG: f64 = 3.0;
+/// Two lines with a short side (<= 8 px) meeting at up to this turn are tested for collinear merge under MDL.
+const COLLINEAR_SHORT_DEG: f64 = 5.0;
 /// Handle length ratio inside this window symmetrises to the mean.
 const LEN_MATCH: f64 = 0.10;
 /// Node coordinates within this distance of a shared target align to it.
@@ -540,7 +540,8 @@ fn snap_group(
         }
     }
     let kind = if axis { price::AXIS } else { price::DIAG };
-    if accept_ring(kind, (fp.start, &before), fp, pts, sigma, 0.0) {
+    let credit = (if axis { 1.0 } else { 0.5 }) * group.len() as f64;
+    if accept_ring(kind, (fp.start, &before), fp, pts, sigma, credit) {
         let k = group.len();
         if axis {
             st.axis_snaps += k;
@@ -583,13 +584,14 @@ fn pass_collinear(fp: &mut FittedPath, pts: &[Point], sigma: &[f64], st: &mut Ed
             (b.x - a.x, b.y - a.y),
         );
         let (l1, l2) = (d1.0.hypot(d1.1), d2.0.hypot(d2.1));
+        let max_turn = if l1.min(l2) <= 8.0 { COLLINEAR_SHORT_DEG } else { COLLINEAR_DEG };
         let collinear = l1 > 1e-9
             && l2 > 1e-9
             && ((d1.0 * d2.0 + d1.1 * d2.1) / (l1 * l2))
                 .clamp(-1.0, 1.0)
                 .acos()
                 .to_degrees()
-                <= COLLINEAR_DEG;
+                <= max_turn;
         if !collinear {
             i += 1;
             continue;
@@ -1132,7 +1134,8 @@ locked ring strays {stray:.3} px (budget {MIRROR_SLACK})",
         before: (fp.start, &fp.segments),
         after: (start, &out),
     };
-    let ok = priced(price::MIRROR, &[ring], 0.0)
+    let credit = ((out.len() / 2) as f64).max(1.0) * 2.0;
+    let ok = priced(price::MIRROR, &[ring], credit)
         .unwrap_or_else(|| guarded_slack(&out, &chain, pts, sigma, MIRROR_SLACK));
     if ok {
         st.mirror_rings += 1;
@@ -1311,7 +1314,7 @@ fn pass_nodes(
             fp,
             &poly.points,
             &poly.sigma,
-            0.0,
+            0.5 * edits.len() as f64,
         );
         if ok {
             st.nodes_aligned += edits.len();
@@ -1375,6 +1378,13 @@ pub(crate) fn edit_all(
     // moving the node afterwards turns the handle back off the axis it was snapped
     // to -- priced on the corpus, alignment last cost three fifths of what handle
     // snapping had just bought (5.0% of handles on an axis, down to 3.2%).
+    // A boundary with no junction on it is one edge that ends where it starts, an open path
+    // from a point the planar map chose. Mark it closed for mirror lock and per-ring passes;
+    // the flag is put back after them.
+    let loops = isolated_loops(fps, &free);
+    for &i in &loops {
+        fps[i].closed = true;
+    }
     for (fp, (poly, prim)) in fps.iter_mut().zip(polys.iter().zip(prims.iter())) {
         if prim.is_some() {
             continue;
@@ -1385,14 +1395,6 @@ pub(crate) fn edit_all(
     }
     if on("nodes") {
         pass_nodes(fps, &free, polys, &mut st);
-    }
-    // A boundary with no junction on it is one edge that ends where it starts, an open path
-    // from a point the planar map chose. Its closing join is a join like any other, so the
-    // per-ring passes below see it closed (and no other edge ends there, so its start may
-    // move); the flag is put back after them.
-    let loops = isolated_loops(fps, &free);
-    for &i in &loops {
-        fps[i].closed = true;
     }
     for (fp, (poly, prim)) in fps.iter_mut().zip(polys.iter().zip(prims.iter())) {
         if prim.is_some() {

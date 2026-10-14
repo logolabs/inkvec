@@ -979,7 +979,7 @@ fn pass_node_equalize(
 
         let cos = (tp.0 * tq.0 + tp.1 * tq.1).clamp(-1.0, 1.0);
         let turn = cos.acos().to_degrees();
-        if turn > G1_SNAP_DEG {
+        if turn > 5.0 {
             continue;
         }
 
@@ -1564,13 +1564,29 @@ fn pass_nodes(
             fp,
             &poly.points,
             &poly.sigma,
-            0.5 * edits.len() as f64,
+            1.0 * edits.len() as f64,
         );
         if ok {
             st.nodes_aligned += edits.len();
         } else {
-            *fp = before;
-            st.reverted += 1;
+            *fp = before.clone();
+            for &(node, x, y) in &edits {
+                let trial_before = fp.clone();
+                move_node(fp, node, Point::new(x, y));
+                if accept_ring(
+                    price::NODES,
+                    (trial_before.start, &trial_before.segments),
+                    fp,
+                    &poly.points,
+                    &poly.sigma,
+                    1.0,
+                ) {
+                    st.nodes_aligned += 1;
+                } else {
+                    *fp = trial_before;
+                    st.reverted += 1;
+                }
+            }
         }
     }
 }

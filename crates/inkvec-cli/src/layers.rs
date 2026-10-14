@@ -1153,12 +1153,27 @@ fn smooth_continuations(c: &CycRing, a: usize, b: usize) -> Vec<Option3> {
         return Vec::new();
     }
     let mut out = Vec::new();
-    for frac in [0.333, 0.45, 0.25] {
+    for frac in [0.333, 0.25, 0.20, 0.15, 0.10, 0.40] {
         let h = l * frac;
         let c1 = Point::new(va.x + h * ta.x, va.y + h * ta.y);
         let c2 = Point::new(vb.x - h * tb.x, vb.y - h * tb.y);
         let r = splice_cubic(c, prev, next, va, c1, c2, vb);
         out.push((r, 2.0, "smooth_cont"));
+    }
+    // Asymmetric Euler spiral / biarc arms:
+    let u = Point::new((vb.x - va.x) / l, (vb.y - va.y) / l);
+    let cross_a = ta.x * u.y - ta.y * u.x;
+    let cross_b = u.x * tb.y - u.y * tb.x;
+    if (cross_a * cross_b > 0.0) && (cross_a.abs() + cross_b.abs() > 1e-4) {
+        let sum = cross_a.abs() + cross_b.abs();
+        for scale in [0.25, 0.5, 0.75, 1.0] {
+            let d0 = (l * (2.0 / 3.0) * (cross_b.abs() / sum) * scale).clamp(0.05 * l, 1.5 * l);
+            let d1 = (l * (2.0 / 3.0) * (cross_a.abs() / sum) * scale).clamp(0.05 * l, 1.5 * l);
+            let c1 = Point::new(va.x + d0 * ta.x, va.y + d0 * ta.y);
+            let c2 = Point::new(vb.x - d1 * tb.x, vb.y - d1 * tb.y);
+            let r = splice_cubic(c, prev, next, va, c1, c2, vb);
+            out.push((r, 2.0, "smooth_cont"));
+        }
     }
     out
 }

@@ -864,6 +864,153 @@ fn pass_lines_to_cubic(
             }
         }
 
+        // 4. Try merging (Cubic, Line), (Line, Cubic), and (Cubic, Cubic) pairs
+        let mut i = 0;
+        while fp.segments.len() >= 2 && i + 1 < fp.segments.len() {
+            let seg_a = &fp.segments[i];
+            let seg_b = &fp.segments[i + 1];
+            if matches!((seg_a, seg_b), (Segment::Line(_), Segment::Line(_)))
+                || matches!(seg_a, Segment::Arc { .. })
+                || matches!(seg_b, Segment::Arc { .. })
+            {
+                i += 1;
+                continue;
+            }
+            let starts = chain_starts(fp);
+            let p0 = starts[i];
+            let p1 = seg_a.end();
+            let p2 = seg_b.end();
+            let (Some(d0), Some(d2)) = (
+                end_direction(seg_a, p0, false),
+                end_direction(seg_b, p1, true),
+            ) else {
+                i += 1;
+                continue;
+            };
+            let (Some(d1_in), Some(d1_out)) = (
+                end_direction(seg_a, p0, true),
+                end_direction(seg_b, p1, false),
+            ) else {
+                i += 1;
+                continue;
+            };
+            let turn = ((d1_in.0 * d1_out.0 + d1_in.1 * d1_out.1).clamp(-1.0, 1.0))
+                .acos()
+                .to_degrees();
+            let max_turn = match (seg_a, seg_b) {
+                (Segment::Cubic(..), Segment::Cubic(..)) => 15.0,
+                _ => 25.0,
+            };
+            if turn > max_turn {
+                i += 1;
+                continue;
+            }
+            let l1 = match seg_a {
+                Segment::Line(_) => p0.dist(p1),
+                Segment::Cubic(c1, c2, _) => (p0.dist(*c1) + c1.dist(*c2) + c2.dist(p1) + p0.dist(p1)) * 0.5,
+                _ => p0.dist(p1),
+            };
+            let l2 = match seg_b {
+                Segment::Line(_) => p1.dist(p2),
+                Segment::Cubic(c1, c2, _) => (p1.dist(*c1) + c1.dist(*c2) + c2.dist(p2) + p1.dist(p2)) * 0.5,
+                _ => p1.dist(p2),
+            };
+            let tot_len = l1 + l2;
+            if tot_len < 1e-4 {
+                i += 1;
+                continue;
+            }
+            let mut z = Vec::with_capacity(17);
+            for k in 0..=8 {
+                z.push(eval_segment(seg_a, p0, k as f64 / 8.0));
+            }
+            for k in 1..=8 {
+                z.push(eval_segment(seg_b, p1, k as f64 / 8.0));
+            }
+            let u1 = Vec2 { x: d0.0, y: d0.1 };
+            let u2 = Vec2 { x: d2.0, y: d2.1 };
+            let Some(cubic_seg) = fit_c1_cubic(&z, p0, p2, u1, u2, tot_len) else {
+                i += 1;
+                continue;
+            };
+            let before_segs = fp.segments.clone();
+            let mut merged = fp.clone();
+            merged.segments[i] = cubic_seg;
+            merged.segments.remove(i + 1);
+            if accept_ring(price::SMOOTH, (fp.start, &before_segs), &merged, pts, sigma, 2.0) {
+                *fp = merged;
+                st.lines_to_cubic += 1;
+            } else {
+                st.reverted += 1;
+                i += 1;
+            }
+        }
+
+        // 5. Try closed ring wrap-around join (n-1 and 0)
+        if fp.closed && fp.segments.len() >= 3 {
+            let n = fp.segments.len();
+            let seg_a = &fp.segments[n - 1];
+            let seg_b = &fp.segments[0];
+            if !matches!(seg_a, Segment::Arc { .. }) && !matches!(seg_b, Segment::Arc { .. }) {
+                let starts = chain_starts(fp);
+                let p0 = starts[n - 1];
+                let p1 = seg_a.end();
+                let p2 = seg_b.end();
+                if let (Some(d0), Some(d2), Some(d1_in), Some(d1_out)) = (
+                    end_direction(seg_a, p0, false),
+                    end_direction(seg_b, p1, true),
+                    end_direction(seg_a, p0, true),
+                    end_direction(seg_b, p1, false),
+                ) {
+                    let turn = ((d1_in.0 * d1_out.0 + d1_in.1 * d1_out.1).clamp(-1.0, 1.0))
+                        .acos()
+                        .to_degrees();
+                    let max_turn = match (seg_a, seg_b) {
+                        (Segment::Line(_), Segment::Line(_)) => 45.0,
+                        (Segment::Cubic(..), Segment::Cubic(..)) => 15.0,
+                        _ => 25.0,
+                    };
+                    if turn <= max_turn {
+                        let l1 = match seg_a {
+                            Segment::Line(_) => p0.dist(p1),
+                            Segment::Cubic(c1, c2, _) => (p0.dist(*c1) + c1.dist(*c2) + c2.dist(p1) + p0.dist(p1)) * 0.5,
+                            _ => p0.dist(p1),
+                        };
+                        let l2 = match seg_b {
+                            Segment::Line(_) => p1.dist(p2),
+                            Segment::Cubic(c1, c2, _) => (p1.dist(*c1) + c1.dist(*c2) + c2.dist(p2) + p1.dist(p2)) * 0.5,
+                            _ => p1.dist(p2),
+                        };
+                        let tot_len = l1 + l2;
+                        if tot_len >= 1e-4 {
+                            let mut z = Vec::with_capacity(17);
+                            for k in 0..=8 {
+                                z.push(eval_segment(seg_a, p0, k as f64 / 8.0));
+                            }
+                            for k in 1..=8 {
+                                z.push(eval_segment(seg_b, p1, k as f64 / 8.0));
+                            }
+                            let u1 = Vec2 { x: d0.0, y: d0.1 };
+                            let u2 = Vec2 { x: d2.0, y: d2.1 };
+                            if let Some(cubic_seg) = fit_c1_cubic(&z, p0, p2, u1, u2, tot_len) {
+                                let before_segs = fp.segments.clone();
+                                let mut merged = fp.clone();
+                                merged.start = p0;
+                                merged.segments[0] = cubic_seg;
+                                merged.segments.pop();
+                                if accept_ring(price::SMOOTH, (fp.start, &before_segs), &merged, pts, sigma, 2.0) {
+                                    *fp = merged;
+                                    st.lines_to_cubic += 1;
+                                } else {
+                                    st.reverted += 1;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         if st.lines_to_cubic == count_before {
             break;
         }

@@ -788,8 +788,15 @@ fn simplified_rings(
             // that keeps some of the run's segments does not hand them back untried.
             mark_tried(&mut cyc[r], a, b);
             let mut options = corner_cuts(&cyc[r], a, b);
-            options.extend(replacements(&cyc[r], a, b, e_now));
-            options.extend(bridges(&cyc[r], a, b));
+            options.extend(corners(&cyc[r], a, b));
+            if is_run_collinear(&cyc[r], a, b) {
+                options.extend(chords(&cyc[r], a, b));
+                options.extend(bridges(&cyc[r], a, b));
+            } else {
+                options.extend(bridges(&cyc[r], a, b));
+                options.extend(chords(&cyc[r], a, b));
+            }
+            options.extend(bulges(&cyc[r], a, b, e_now));
             options.extend(offset_run(&cyc[r], a, b, e_now).map(|o| (o, 0.0, "offset")));
             // The lower bound along this run: the band round its own geometry. The face's
             // other runs keep their own reach to meet, in their own turn.
@@ -1043,18 +1050,38 @@ fn splice_run(
     }
 }
 
-/// The rings with run `a ..= b` replaced, best first: the corner of the owned lines on
-/// either side, then a chord reaching [`REACH`] and half that under the cover, then a
-/// plain chord. Only replacements that write fewer numbers than the run.
-fn replacements(c: &CycRing, a: usize, b: usize, e_now: &Region) -> Vec<Option3> {
+/// Whether the incoming and outgoing tangents at run `a ..= b` are collinear with the chord.
+fn is_run_collinear(c: &CycRing, a: usize, b: usize) -> bool {
+    let n = c.len();
+    let prev = (a + n - 1) % n;
+    let next = (b + 1) % n;
+    let va = c.verts[a];
+    let vb = c.verts[next];
+    let chord = va.dist(vb);
+    if chord < 1e-6 {
+        return false;
+    }
+    let (Some(ta), Some(tb)) = (tangent_at_end(c, prev), tangent_at_start(c, next)) else {
+        return false;
+    };
+    let u = Point::new((vb.x - va.x) / chord, (vb.y - va.y) / chord);
+    let cross_a = (ta.x * u.y - ta.y * u.x).abs();
+    let cross_b = (u.x * tb.y - u.y * tb.x).abs();
+    let dot_a = ta.x * u.x + ta.y * u.y;
+    let dot_b = tb.x * u.x + tb.y * u.y;
+    cross_a < 0.02 && cross_b < 0.02 && dot_a > 0.98 && dot_b > 0.98
+}
+
+/// The corner where the owned lines on either side meet.
+fn corners(c: &CycRing, a: usize, b: usize) -> Vec<Option3> {
     let n = c.len();
     let run_len = if b >= a { b - a + 1 } else { b + n - a + 1 };
     if run_len >= n {
         return Vec::new();
     }
     let run_cost: f64 = (0..run_len).map(|o| c.seg((a + o) % n).params()).sum();
-    let prev = (a + n - 1) % n; // owned segment ending at vertex a
-    let next = (b + 1) % n; // owned segment starting at vertex b + 1
+    let prev = (a + n - 1) % n;
+    let next = (b + 1) % n;
     let va = c.verts[a];
     let vb = c.verts[next];
     let mut out = Vec::new();
@@ -1063,19 +1090,12 @@ fn replacements(c: &CycRing, a: usize, b: usize, e_now: &Region) -> Vec<Option3>
         |new_a: Point, mid: &[Point], new_b: Point| splice_run(c, prev, next, new_a, mid, new_b);
 
     let is_line = |i: usize| matches!(c.segs[i], Segment::Line(_));
-    // 1. The corner where the owned lines on either side meet.
     if is_line(prev) && is_line(next) && prev != next {
         let p0 = c.verts[prev];
         let q1 = c.verts[(next + 1) % n];
         if let Some((x, s, t)) = intersect(p0, va, vb, q1) {
-            // Beyond `va` along the incoming line and before `vb` along the outgoing one.
             if s > 1.0 && t < 0.0 {
-                // The corner replaces both va and vb: the incoming line now ends at x and
-                // the outgoing one starts there. Encoded as a zero-length line from x to x,
-                // dropped below.
                 let mut r = splice(x, &[], x);
-                // `splice` put x first (as new_b) and last (as new_a), joined by a line of
-                // zero length: drop that last vertex.
                 r.verts.pop();
                 r.segs.pop();
                 r.covered.pop();
@@ -1085,10 +1105,29 @@ fn replacements(c: &CycRing, a: usize, b: usize, e_now: &Region) -> Vec<Option3>
             }
         }
     }
-    // 2. A chord a margin under the cover, the owned lines extended to reach it; 3. a plain
-    //    chord between the run's ends.
+    out
+}
+
+/// A chord a margin under the cover, the owned lines extended to reach it; else a plain chord
+/// between the run's ends.
+fn chords(c: &CycRing, a: usize, b: usize) -> Vec<Option3> {
+    let n = c.len();
+    let run_len = if b >= a { b - a + 1 } else { b + n - a + 1 };
+    if run_len >= n {
+        return Vec::new();
+    }
+    let run_cost: f64 = (0..run_len).map(|o| c.seg((a + o) % n).params()).sum();
+    let prev = (a + n - 1) % n;
+    let next = (b + 1) % n;
+    let va = c.verts[a];
+    let vb = c.verts[next];
+    let mut out = Vec::new();
+
+    let splice =
+        |new_a: Point, mid: &[Point], new_b: Point| splice_run(c, prev, next, new_a, mid, new_b);
+
+    let is_line = |i: usize| matches!(c.segs[i], Segment::Line(_));
     for d in [REACH, 0.5 * REACH, 0.0] {
-        // A plain chord over one line is that line.
         if d == 0.0 && run_len == 1 && matches!(c.segs[a], Segment::Line(_)) {
             continue;
         }
@@ -1099,7 +1138,6 @@ fn replacements(c: &CycRing, a: usize, b: usize, e_now: &Region) -> Vec<Option3>
         };
         let new_a = Point::new(va.x + d * ta.x, va.y + d * ta.y);
         let new_b = Point::new(vb.x - d * tb.x, vb.y - d * tb.y);
-        // A line's end moves with its vertex; a curve keeps its end and gains a line.
         let mut mid = Vec::new();
         let a_vertex = if d > 0.0 && !is_line(prev) {
             mid.push(new_a);
@@ -1115,34 +1153,44 @@ fn replacements(c: &CycRing, a: usize, b: usize, e_now: &Region) -> Vec<Option3>
         };
         let r = splice(a_vertex, &mid, b_vertex);
         let new_cost: f64 = 2.0 * (mid.len() + 1) as f64;
-        // No more than the run: a chord that costs what the run did still pays, because the
-        // face then reaches under its cover and needs no underlap ([`crate::seams`]), which
-        // adds vertices.
         if new_cost <= run_cost {
             out.push((r, 0.0, "chord"));
         }
     }
-    // 4. A straight run that continues its owned neighbours cannot be reached under by a
-    //    chord: bulge it under the cover by [`UNDER`], with one vertex at its middle or two
-    //    a taper in from its ends -- what the underlap would add, and charged as such (the
-    //    second number is the allowance it spends).
-    if run_len == 1 && is_line(a) {
-        let len = va.dist(vb);
-        if let (Some(dir), Some(nrm)) = (
-            unit(Point::new(vb.x - va.x, vb.y - va.y)),
-            outward_normal(va, vb, e_now),
-        ) {
-            let at = |t: f64| {
-                Point::new(
-                    va.x + t * dir.x + UNDER * nrm.x,
-                    va.y + t * dir.y + UNDER * nrm.y,
-                )
-            };
-            out.push((splice(va, &[at(0.5 * len)], vb), 2.0, "bulge"));
-            let t = TAPER.min(len / 3.0);
-            if len > 2.0 * t {
-                out.push((splice(va, &[at(t), at(len - t)], vb), 4.0, "bulge"));
-            }
+    out
+}
+
+/// A straight run that continues its owned neighbours bulged under the cover by [`UNDER`].
+fn bulges(c: &CycRing, a: usize, b: usize, e_now: &Region) -> Vec<Option3> {
+    let n = c.len();
+    let run_len = if b >= a { b - a + 1 } else { b + n - a + 1 };
+    if run_len != 1 || !matches!(c.segs[a], Segment::Line(_)) {
+        return Vec::new();
+    }
+    let prev = (a + n - 1) % n;
+    let next = (b + 1) % n;
+    let va = c.verts[a];
+    let vb = c.verts[next];
+    let mut out = Vec::new();
+
+    let splice =
+        |new_a: Point, mid: &[Point], new_b: Point| splice_run(c, prev, next, new_a, mid, new_b);
+
+    let len = va.dist(vb);
+    if let (Some(dir), Some(nrm)) = (
+        unit(Point::new(vb.x - va.x, vb.y - va.y)),
+        outward_normal(va, vb, e_now),
+    ) {
+        let at = |t: f64| {
+            Point::new(
+                va.x + t * dir.x + UNDER * nrm.x,
+                va.y + t * dir.y + UNDER * nrm.y,
+            )
+        };
+        out.push((splice(va, &[at(0.5 * len)], vb), 2.0, "bulge"));
+        let t = TAPER.min(len / 3.0);
+        if len > 2.0 * t {
+            out.push((splice(va, &[at(t), at(len - t)], vb), 4.0, "bulge"));
         }
     }
     out
@@ -1196,9 +1244,7 @@ fn bridges(c: &CycRing, a: usize, b: usize) -> Vec<Option3> {
         return Vec::new();
     }
     let run_cost: f64 = (0..run_len).map(|o| c.seg((a + o) % n).params()).sum();
-    if run_cost < 6.0 {
-        return Vec::new();
-    }
+    let extra = if run_cost < 6.0 { 6.0 - run_cost } else { 0.0 };
     let prev = (a + n - 1) % n;
     let next = (b + 1) % n;
     let (Some(ta), Some(tb)) = (tangent_at_end(c, prev), tangent_at_start(c, next)) else {
@@ -1223,6 +1269,20 @@ fn bridges(c: &CycRing, a: usize, b: usize) -> Vec<Option3> {
         .iter()
         .map(|k| (k * arm, k * arm))
         .collect();
+
+    // Asymmetric G1 arms (Euler spiral / biarc projection across chord):
+    let u = Point::new((vb.x - va.x) / chord, (vb.y - va.y) / chord);
+    let cross_a = ta.x * u.y - ta.y * u.x;
+    let cross_b = u.x * tb.y - u.y * tb.x;
+    if (cross_a * cross_b > 0.0) && (cross_a.abs() + cross_b.abs() > 1e-4) {
+        let sum = cross_a.abs() + cross_b.abs();
+        let d0 = (chord * (2.0 / 3.0) * (cross_b.abs() / sum)).clamp(0.1 * chord, 1.5 * chord);
+        let d1 = (chord * (2.0 / 3.0) * (cross_a.abs() / sum)).clamp(0.1 * chord, 1.5 * chord);
+        arms.push((d0, d1));
+        arms.push((d0 * 1.2, d1 * 1.2));
+        arms.push((d0 * 0.8, d1 * 0.8));
+    }
+
     // The cubics with the run's own area and first moment.
     let mut pts = vec![va];
     let mut i = a;
@@ -1272,7 +1332,7 @@ fn bridges(c: &CycRing, a: usize, b: usize) -> Vec<Option3> {
                 segs,
                 covered,
             },
-            0.0,
+            extra,
             "bridge",
         ));
     }

@@ -186,14 +186,6 @@ pub(crate) fn emit_color(doc: &ColorDoc, opts: &EmitOptions) -> String {
         if let Some(d) = stack.dropped.get_mut(f) {
             *d = true;
         }
-        if let Some(holes) = stack.holes.get_mut(f) {
-            for &c in holes.iter() {
-                if let Some(d) = stack.dropped.get_mut(c) {
-                    *d = false;
-                }
-            }
-            holes.clear();
-        }
     }
     // And the faces that leave with them, where what now paints beneath is their colour
     // and nothing is punched out of them.
@@ -201,18 +193,7 @@ pub(crate) fn emit_color(doc: &ColorDoc, opts: &EmitOptions) -> String {
         let under = surviving_parent(&nest.parent, &stack.dropped, g);
         let hex = |i: usize| flat_colour(doc, i).map(inkvec_trace::color::to_hex);
         let same = under.is_some_and(|a| hex(a).is_some() && hex(a) == hex(g));
-        let g_hex = hex(g);
-        let touches_different_colour = g_hex.as_ref().is_some_and(|gh| {
-            (0..doc.order.len()).any(|other| {
-                other != g
-                    && !stack.dropped[other]
-                    && hex(other).is_some_and(|hc| hc != *gh)
-                    && doc.order[g].iter().flatten().any(|&(k, _)| {
-                        doc.order[other].iter().flatten().any(|&(ko, _)| k == ko)
-                    })
-            })
-        });
-        if same && !touches_different_colour && stack.holes.get(g).is_some_and(Vec::is_empty) {
+        if same && stack.holes.get(g).is_some_and(Vec::is_empty) {
             stack.dropped[g] = true;
         }
     }
@@ -893,8 +874,15 @@ fn paint_tree(
         let mut i = 0;
         while i < v.len() {
             let b = v[i];
-            if children[b].is_empty() {
-                if let Some(pos) = (0..i).find(|&p| !children[v[p]].is_empty() && faces_share_edge(v[p], b)) {
+            if children[b].is_empty() && !is_clear(doc, b) {
+                let fb: f64 = outer[b].iter().map(|&k| ring_area(&pts[b][k])).sum();
+                if let Some(pos) = (0..i).find(|&p| {
+                    if children[v[p]].is_empty() {
+                        return false;
+                    }
+                    let fp: f64 = outer[v[p]].iter().map(|&k| ring_area(&pts[v[p]][k])).sum();
+                    fb >= 0.25 * fp && faces_share_edge(v[p], b)
+                }) {
                     v.remove(i);
                     v.insert(pos, b);
                     continue;

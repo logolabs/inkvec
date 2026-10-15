@@ -94,7 +94,7 @@ const COLLINEAR_SHORT_DEG: f64 = 5.0;
 /// Handle length ratio inside this window symmetrises to the mean.
 const LEN_MATCH: f64 = 0.10;
 /// Node coordinates within this distance of a shared target align to it.
-const NODE_ALIGN: f64 = 0.30;
+const NODE_ALIGN: f64 = 0.40;
 /// Self-mirror detection: share of reflected source points that must find a partner.
 const MIRROR_KEEP: f64 = 0.95;
 /// Absolute deviation (px at trace size) the mode carries on top of the input's own
@@ -1179,8 +1179,20 @@ fn pass_node_equalize(
         if accept_ring(price::SMOOTH, (fp.start, &before), fp, pts, sigma, 2.0) {
             st.node_sym += 1;
         } else {
-            fp.segments = before;
-            st.reverted += 1;
+            let fallback_pc2 = Point::new(node.x - dir.0 * lp, node.y - dir.1 * lp);
+            let fallback_nc1 = Point::new(node.x + dir.0 * lq, node.y + dir.1 * lq);
+            if let Segment::Cubic(_, b, _) = &mut fp.segments[p] {
+                *b = fallback_pc2;
+            }
+            if let Segment::Cubic(a, _, _) = &mut fp.segments[q] {
+                *a = fallback_nc1;
+            }
+            if accept_ring(price::SMOOTH, (fp.start, &before), fp, pts, sigma, 2.0) {
+                st.g1_joins += 1;
+            } else {
+                fp.segments = before;
+                st.reverted += 1;
+            }
         }
     }
 }
@@ -1711,7 +1723,7 @@ fn pass_nodes(
             fp,
             &poly.points,
             &poly.sigma,
-            1.0 * edits.len() as f64,
+            2.0 * edits.len() as f64,
         );
         if ok {
             st.nodes_aligned += edits.len();
@@ -1726,7 +1738,7 @@ fn pass_nodes(
                     fp,
                     &poly.points,
                     &poly.sigma,
-                    1.0,
+                    2.0,
                 ) {
                     st.nodes_aligned += 1;
                 } else {

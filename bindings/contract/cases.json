@@ -15,6 +15,10 @@
         "x86_64-linux-gnu": {
           "bytes": 8349,
           "sha256": "e554279f7aac9eb3ca00148b0fe1430678656c879f18d693c5063ecc08acbb7a"
+        },
+        "x86_64-windows-msvc": {
+          "bytes": 8349,
+          "sha256": "e554279f7aac9eb3ca00148b0fe1430678656c879f18d693c5063ecc08acbb7a"
         }
       }
     },
@@ -32,6 +36,10 @@
       },
       "svg": {
         "x86_64-linux-gnu": {
+          "bytes": 8349,
+          "sha256": "e554279f7aac9eb3ca00148b0fe1430678656c879f18d693c5063ecc08acbb7a"
+        },
+        "x86_64-windows-msvc": {
           "bytes": 8349,
           "sha256": "e554279f7aac9eb3ca00148b0fe1430678656c879f18d693c5063ecc08acbb7a"
         }
@@ -55,6 +63,10 @@
         "x86_64-linux-gnu": {
           "bytes": 5648,
           "sha256": "aeb301ad68adc9f82fa9037b3f5c5c72cbc1daab3105b553e07d0cb785b1da21"
+        },
+        "x86_64-windows-msvc": {
+          "bytes": 5648,
+          "sha256": "aeb301ad68adc9f82fa9037b3f5c5c72cbc1daab3105b553e07d0cb785b1da21"
         }
       }
     },
@@ -73,6 +85,10 @@
         "x86_64-linux-gnu": {
           "bytes": 8369,
           "sha256": "613d20c9628625ae3764d7dcb54d59929426aba3a378912f3c4a2f7539198883"
+        },
+        "x86_64-windows-msvc": {
+          "bytes": 8369,
+          "sha256": "613d20c9628625ae3764d7dcb54d59929426aba3a378912f3c4a2f7539198883"
         }
       }
     },
@@ -89,6 +105,10 @@
       },
       "svg": {
         "x86_64-linux-gnu": {
+          "bytes": 2976,
+          "sha256": "12782c6ef345f262014dd93808e4c931384400c4ef8acd58db36e47fd4c7adbd"
+        },
+        "x86_64-windows-msvc": {
           "bytes": 2976,
           "sha256": "12782c6ef345f262014dd93808e4c931384400c4ef8acd58db36e47fd4c7adbd"
         }
@@ -112,6 +132,10 @@
         "x86_64-linux-gnu": {
           "bytes": 2976,
           "sha256": "12782c6ef345f262014dd93808e4c931384400c4ef8acd58db36e47fd4c7adbd"
+        },
+        "x86_64-windows-msvc": {
+          "bytes": 2976,
+          "sha256": "12782c6ef345f262014dd93808e4c931384400c4ef8acd58db36e47fd4c7adbd"
         }
       }
     },
@@ -131,6 +155,10 @@
         "x86_64-linux-gnu": {
           "bytes": 2992,
           "sha256": "5dac8f484fd51ee6f0feca6a5c16773560929487910a70c316beac1bfa46286b"
+        },
+        "x86_64-windows-msvc": {
+          "bytes": 2992,
+          "sha256": "5dac8f484fd51ee6f0feca6a5c16773560929487910a70c316beac1bfa46286b"
         }
       }
     },
@@ -145,6 +173,10 @@
       },
       "svg": {
         "x86_64-linux-gnu": {
+          "bytes": 682,
+          "sha256": "76fe770f9a7610175a9ecf953c02f918e8d22e75617d8b77674efcefe85d0f58"
+        },
+        "x86_64-windows-msvc": {
           "bytes": 682,
           "sha256": "76fe770f9a7610175a9ecf953c02f918e8d22e75617d8b77674efcefe85d0f58"
         }
@@ -166,6 +198,10 @@
         "x86_64-linux-gnu": {
           "bytes": 682,
           "sha256": "76fe770f9a7610175a9ecf953c02f918e8d22e75617d8b77674efcefe85d0f58"
+        },
+        "x86_64-windows-msvc": {
+          "bytes": 682,
+          "sha256": "76fe770f9a7610175a9ecf953c02f918e8d22e75617d8b77674efcefe85d0f58"
         }
       }
     },
@@ -182,6 +218,10 @@
       },
       "svg": {
         "x86_64-linux-gnu": {
+          "bytes": 682,
+          "sha256": "9fee7810aadc6f32ede16fc0f5c32ceeb1b6ef63cda375d40d9e34673eec713e"
+        },
+        "x86_64-windows-msvc": {
           "bytes": 682,
           "sha256": "9fee7810aadc6f32ede16fc0f5c32ceeb1b6ef63cda375d40d9e34673eec713e"
         }
@@ -201,6 +241,10 @@
       },
       "svg": {
         "x86_64-linux-gnu": {
+          "bytes": 682,
+          "sha256": "9fee7810aadc6f32ede16fc0f5c32ceeb1b6ef63cda375d40d9e34673eec713e"
+        },
+        "x86_64-windows-msvc": {
           "bytes": 682,
           "sha256": "9fee7810aadc6f32ede16fc0f5c32ceeb1b6ef63cda375d40d9e34673eec713e"
         }
@@ -223,6 +267,10 @@
       },
       "svg": {
         "x86_64-linux-gnu": {
+          "bytes": 682,
+          "sha256": "9fee7810aadc6f32ede16fc0f5c32ceeb1b6ef63cda375d40d9e34673eec713e"
+        },
+        "x86_64-windows-msvc": {
           "bytes": 682,
           "sha256": "9fee7810aadc6f32ede16fc0f5c32ceeb1b6ef63cda375d40d9e34673eec713e"
         }

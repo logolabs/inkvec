@@ -19,6 +19,7 @@
 //! `curve::optimise`. In: one boundary's sub-pixel points and polygon vertex indices, in
 //! px. Out: a chain of cubic [`Piece`]s, each flagged smooth or corner at its start.
 
+use inkvec_core::math::DetMath;
 use inkvec_core::{Point, Vec2};
 
 /// One piece of the smoothed boundary: a cubic, possibly degenerate (a line), and whether
@@ -130,8 +131,8 @@ fn line_form(pts: &[Point]) -> [[f64; 3]; 3] {
         syy += dy * dy;
     }
     // The line's direction is the principal axis; its normal the other one.
-    let theta = 0.5 * (2.0 * sxy).atan2(sxx - syy);
-    let (a, b) = (-theta.sin(), theta.cos());
+    let theta = 0.5 * (2.0 * sxy).det_atan2(sxx - syy);
+    let (a, b) = (-theta.det_sin(), theta.det_cos());
     let c = -(a * cx + b * cy);
     let v = [a, b, c];
     let mut q = [[0.0; 3]; 3];

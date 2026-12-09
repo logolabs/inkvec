@@ -131,6 +131,7 @@
 //! Coordinates are px with pixel centres at integer coordinates. The skeleton is in
 //! `skeleton`, the stroke outline and its coverage in `outline`.
 
+use inkvec_core::math::DetMath;
 use inkvec_core::{Point, Polyline, Vec2};
 use inkvec_fit::multimodel::optimal_multimodel;
 use inkvec_fit::{FitConfig, FittedPath};
@@ -1250,7 +1251,7 @@ fn measure_stroke(
     let sigma: Vec<f64> = (0..pts.len())
         .map(|k| inflate_for_curvature(&pts, k, psig[k].max(1e-3), chain.closed))
         .collect();
-    let width_sigma = (spread / (w_int.len().max(1) as f64).sqrt()).hypot(WIDTH_SIGMA_FLOOR);
+    let width_sigma = (spread / (w_int.len().max(1) as f64).sqrt()).det_hypot(WIDTH_SIGMA_FLOOR);
 
     Some(Stroke {
         path: pts,

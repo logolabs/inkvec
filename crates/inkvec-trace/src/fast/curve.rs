@@ -14,6 +14,7 @@
 //! `smooth::pieces` uses to place each vertex's curve.
 
 use super::smooth::{lerp, Piece};
+use inkvec_core::math::DetMath;
 use inkvec_core::{Point, Vec2};
 use inkvec_fit::curves::Segment;
 
@@ -71,7 +72,7 @@ fn end_tangents(p: &[Point; 4]) -> Option<(Vec2, Vec2)> {
 /// coordinates. 0 for a zero-length piece.
 fn turn(p: &[Point; 4]) -> f64 {
     match end_tangents(p) {
-        Some((a, b)) => a.cross(b).atan2(a.dot(b)),
+        Some((a, b)) => a.cross(b).det_atan2(a.dot(b)),
         None => 0.0,
     }
 }

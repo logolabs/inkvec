@@ -4,6 +4,7 @@
 //! comes from the sector its two arms cut out of a disc around the vertex.
 
 use inkvec_core::likelihood::{Chi2, Piece, RenderModel};
+use inkvec_core::math::DetMath;
 use inkvec_core::Point;
 
 /// One pixel of a local term.
@@ -273,7 +274,7 @@ pub(super) fn left_area_pixel(curve: &[Point], x: i32, y: i32, reach: f64) -> Op
     let k = pass.len() / 2;
     let (a, b) = (pass[k.saturating_sub(1)], pass[k.min(pass.len() - 1)]);
     let (dx, dy) = (b.x - a.x, b.y - a.y);
-    let l = dx.hypot(dy).max(1e-12);
+    let l = dx.det_hypot(dy).max(1e-12);
     let probe = Point::new(
         0.5 * (a.x + b.x) + 1e-6 * dy / l,
         0.5 * (a.y + b.y) - 1e-6 * dx / l,
@@ -325,7 +326,7 @@ pub(super) fn chi2(
     let rim = term
         .pixels
         .iter()
-        .map(|p| (p.x as f64 - term.at.x).hypot(p.y as f64 - term.at.y))
+        .map(|p| (p.x as f64 - term.at.x).det_hypot(p.y as f64 - term.at.y))
         .fold(0.0f64, f64::max)
         + 3.0;
     // Outward polylines.
@@ -358,18 +359,23 @@ pub(super) fn chi2(
         let last = *q.last().expect("vertex");
         let prev = if q.len() >= 2 { q[q.len() - 2] } else { vertex };
         let (mut dx, mut dy) = (last.x - prev.x, last.y - prev.y);
-        if dx.hypot(dy) < 1e-9 {
+        if dx.det_hypot(dy) < 1e-9 {
             let p1 = pts[1];
             dx = p1.x - vertex.x;
             dy = p1.y - vertex.y;
         }
-        let l = dx.hypot(dy).max(1e-12);
+        let l = dx.det_hypot(dy).max(1e-12);
         q.push(Point::new(
             last.x + dx / l * 2.0 * rim,
             last.y + dy / l * 2.0 * rim,
         ));
         let tip = *q.last().expect("tip");
-        rays.push(((tip.y - vertex.y).atan2(tip.x - vertex.x), q, e, at_start));
+        rays.push((
+            (tip.y - vertex.y).det_atan2(tip.x - vertex.x),
+            q,
+            e,
+            at_start,
+        ));
     }
     rays.sort_by(|a, b| a.0.total_cmp(&b.0));
     let n = rays.len();
@@ -385,8 +391,8 @@ pub(super) fn chi2(
         for i in 1..steps {
             let a = a0 + (a1 - a0) * i as f64 / steps as f64;
             poly.push(Point::new(
-                vertex.x + 3.0 * rim * a.cos(),
-                vertex.y + 3.0 * rim * a.sin(),
+                vertex.x + 3.0 * rim * a.det_cos(),
+                vertex.y + 3.0 * rim * a.det_sin(),
             ));
         }
         poly.extend(r1.iter().rev());

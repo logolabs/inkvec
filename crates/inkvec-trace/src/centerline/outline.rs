@@ -7,6 +7,7 @@
 //! compare against the image. Coordinates are px with pixel centres at integer
 //! coordinates.
 
+use inkvec_core::math::DetMath;
 use inkvec_core::Point;
 
 use super::Stroke;
@@ -94,7 +95,7 @@ pub(crate) fn arc_into(out: &mut Vec<Point>, c: Point, from: f64, to: f64, r: f6
     let n = ((d.abs() / std::f64::consts::FRAC_PI_2) * ARC_STEPS as f64).ceil() as usize;
     for k in 1..=n.max(1) {
         let a = from + d * (k as f64) / (n.max(1) as f64);
-        out.push(Point::new(c.x + r * a.cos(), c.y + r * a.sin()));
+        out.push(Point::new(c.x + r * a.det_cos(), c.y + r * a.det_sin()));
     }
 }
 
@@ -138,8 +139,8 @@ pub(crate) fn offset_outline(
             let nrm = Point::new(-t.y, t.x);
             let pa = path[a];
             if let Some(pn) = prev_nrm {
-                let a0 = pn.y.atan2(pn.x);
-                let a1 = nrm.y.atan2(nrm.x);
+                let a0 = pn.y.det_atan2(pn.x);
+                let a1 = nrm.y.det_atan2(nrm.x);
                 arc_into(&mut out, pa, a0, a1, hw);
             } else {
                 out.push(Point::new(pa.x + nrm.x * hw, pa.y + nrm.y * hw));
@@ -176,8 +177,8 @@ pub(crate) fn offset_outline(
         arc_into(
             &mut out,
             c,
-            (e.y - c.y).atan2(e.x - c.x),
-            (s2.y - c.y).atan2(s2.x - c.x),
+            (e.y - c.y).det_atan2(e.x - c.x),
+            (s2.y - c.y).det_atan2(s2.x - c.x),
             hw,
         );
     }
@@ -187,8 +188,8 @@ pub(crate) fn offset_outline(
         arc_into(
             &mut out,
             c,
-            (e.y - c.y).atan2(e.x - c.x),
-            (s2.y - c.y).atan2(s2.x - c.x),
+            (e.y - c.y).det_atan2(e.x - c.x),
+            (s2.y - c.y).det_atan2(s2.x - c.x),
             hw,
         );
     }

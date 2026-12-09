@@ -10,6 +10,7 @@
 //! points at its extrema fails their checks). The fit writes arcs as `A`, which an editor
 //! shows as two nodes with no handles at all, wherever on the circle they fall.
 
+use inkvec_core::math::DetMath;
 use inkvec_core::{Point, Polyline};
 use inkvec_fit::curves::{arc_ellipse_center, Segment};
 use inkvec_fit::extrema::Preference;
@@ -147,7 +148,7 @@ pub(super) fn arc_as_cubics(seg: &Segment, start: Point) -> Option<Vec<Segment>>
                 2 => (0.0, -1.0),
                 _ => (-1.0, 0.0),
             },
-            None => th.sin_cos(),
+            None => th.det_sin_cos(),
         };
         (
             Point::new(f.c.x + r * c, f.c.y + r * s),
@@ -163,7 +164,7 @@ pub(super) fn arc_as_cubics(seg: &Segment, start: Point) -> Option<Vec<Segment>>
         let (pb, tb) = at(w[1].0, w[1].1);
         let p0 = if i == 0 { start } else { pa };
         let p3 = if i + 2 == angles.len() { end } else { pb };
-        let h = 4.0 / 3.0 * ((w[1].0 - w[0].0).abs() / 4.0).tan() * r;
+        let h = 4.0 / 3.0 * ((w[1].0 - w[0].0).abs() / 4.0).det_tan() * r;
         out.push(Segment::Cubic(
             Point::new(p0.x + h * ta.0, p0.y + h * ta.1),
             Point::new(p3.x - h * tb.0, p3.y - h * tb.1),

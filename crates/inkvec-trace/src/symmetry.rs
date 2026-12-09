@@ -47,6 +47,7 @@
 //! fits one boundary of each pair and reflects the result onto the other. Coordinates are
 //! px with pixel centres at integer coordinates.
 
+use inkvec_core::math::DetMath;
 use std::collections::HashMap;
 
 use inkvec_core::Point;
@@ -386,7 +387,7 @@ fn disagreement(map: &PlanarMap, m: Mirror, partner: &[Option<Pairing>]) -> f64 
         for i in 0..n {
             let j = pr.index(i, n);
             let d = e.points[i].dist(m.point(other.points[j]));
-            z.push(d / e.sigma[i].hypot(other.sigma[j]).max(1e-6));
+            z.push(d / e.sigma[i].det_hypot(other.sigma[j]).max(1e-6));
         }
     }
     if z.is_empty() {

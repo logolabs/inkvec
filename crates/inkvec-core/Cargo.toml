@@ -12,6 +12,7 @@ keywords.workspace = true
 categories.workspace = true
 
 [dependencies]
+libm = { workspace = true }
 robust = { workspace = true }
 
 # `std::time::Instant` panics on wasm32-unknown-unknown; web-time wraps performance.now().

@@ -8,6 +8,7 @@
 //! the right curve, in more numbers than it takes. Each of those is a joint the
 //! description length would rather not pay for, and the solve can show which.
 
+use inkvec_core::math::DetMath;
 use std::f64::consts::{PI, TAU};
 
 use inkvec_core::{Point, Vec2};
@@ -430,7 +431,7 @@ fn circumcentre(a: Point, b: Point, c: Point) -> Option<Point> {
 /// for a sweep under 1e-3 rad or over [`MAX_SWEEP_DEGREES`].
 fn arc_about(p0: Point, p2: Point, c: Point, sweep: bool) -> Option<Segment> {
     let (u, v) = (p0 - c, p2 - c);
-    let mut d = v.y.atan2(v.x) - u.y.atan2(u.x);
+    let mut d = v.y.det_atan2(v.x) - u.y.det_atan2(u.x);
     if sweep {
         while d <= 0.0 {
             d += TAU;

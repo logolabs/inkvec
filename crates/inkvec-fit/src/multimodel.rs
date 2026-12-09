@@ -105,6 +105,8 @@
 // problem state; bundling it into a struct would only move the arguments.
 #![allow(clippy::needless_range_loop, clippy::too_many_arguments)]
 
+use inkvec_core::math::DetMath;
+
 pub(crate) use crate::candidates::{
     best_cubic, bow_penalty, chi2_cubic, edge_terms, line_cost_terms, raw_moments_direct,
     scatter_min_eigen, try_arc, try_ellipse, try_free_cubic, unit, CirclePrefix, Cubic,
@@ -906,7 +908,7 @@ pub(crate) fn polish_arms(
                 -(h00 * g.1 - h01 * g.0) / det,
             )
         } else {
-            let gn = g.0.hypot(g.1).max(1e-12);
+            let gn = g.0.det_hypot(g.1).max(1e-12);
             (-0.05 * g.0 / gn, -0.05 * g.1 / gn)
         };
         let mut alpha = 1.0;

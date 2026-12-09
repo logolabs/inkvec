@@ -33,6 +33,7 @@
 //!
 //! All coordinates are in pixels; angles are in radians.
 
+use inkvec_core::math::DetMath;
 use inkvec_core::{Point, Vec2};
 use kurbo::{
     fit_to_bezpath_opt, BezPath, CurveFitSample, ParamCurveFit, PathEl, Point as KPoint,
@@ -411,8 +412,8 @@ pub struct ArcFrame {
 impl ArcFrame {
     /// The point at parameter `t`.
     pub fn at(&self, t: f64) -> Point {
-        let (sp, cp) = self.phi.sin_cos();
-        let (x, y) = (self.rx * t.cos(), self.ry * t.sin());
+        let (sp, cp) = self.phi.det_sin_cos();
+        let (x, y) = (self.rx * t.det_cos(), self.ry * t.det_sin());
         Point::new(self.c.x + cp * x - sp * y, self.c.y + sp * x + cp * y)
     }
 
@@ -466,7 +467,7 @@ pub fn arc_ellipse_center(
             delta: 0.0,
         };
     }
-    let (sp, cp) = phi.sin_cos();
+    let (sp, cp) = phi.det_sin_cos();
     // The half-chord in the ellipse's own frame.
     let x1 = cp * hx + sp * hy;
     let y1 = -sp * hx + cp * hy;
@@ -493,8 +494,8 @@ pub fn arc_ellipse_center(
         x: (-x1 - cxp) / rx,
         y: (-y1 - cyp) / ry,
     };
-    let theta1 = v1.y.atan2(v1.x);
-    let mut delta = v2.y.atan2(v2.x) - theta1;
+    let theta1 = v1.y.det_atan2(v1.x);
+    let mut delta = v2.y.det_atan2(v2.x) - theta1;
     if !sweep && delta > 0.0 {
         delta -= std::f64::consts::TAU;
     } else if sweep && delta < 0.0 {

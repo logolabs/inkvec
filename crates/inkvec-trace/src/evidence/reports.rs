@@ -2,6 +2,7 @@
 //! with their arms in cyclic order and candidate continuations, and which edges share the
 //! renderer floor's per-edge offset (`docs/theory/chain-boundary.md`, B3; amendments A3, A4).
 
+use inkvec_core::math::DetMath;
 use std::f64::consts::PI;
 
 use inkvec_core::likelihood::{Arm, CornerProposal, JunctionReport, RunObs};
@@ -152,8 +153,8 @@ fn arm(
         syy += dy * dy;
         sxy += dx * dy;
     }
-    let th = 0.5 * (2.0 * sxy).atan2(sxx - syy);
-    let (mut ux, mut uy) = (th.cos(), th.sin());
+    let th = 0.5 * (2.0 * sxy).det_atan2(sxx - syy);
+    let (mut ux, mut uy) = (th.det_cos(), th.det_sin());
     // Point away from the node.
     if (mx - node.x) * ux + (my - node.y) * uy < 0.0 {
         ux = -ux;
@@ -173,7 +174,7 @@ fn arm(
     Some(Arm {
         edge: e as u32,
         at_start,
-        direction: uy.atan2(ux),
+        direction: uy.det_atan2(ux),
         direction_sd: sd,
     })
 }
@@ -218,7 +219,7 @@ pub(super) fn junctions(
             for j in i + 1..arms.len() {
                 let mut d = arms[j].direction - arms[i].direction - PI;
                 d = (d + PI).rem_euclid(2.0 * PI) - PI;
-                let sd = arms[i].direction_sd.hypot(arms[j].direction_sd);
+                let sd = arms[i].direction_sd.det_hypot(arms[j].direction_sd);
                 let z = d.abs() / sd;
                 if z <= z_max {
                     cont.push((i, j, z));

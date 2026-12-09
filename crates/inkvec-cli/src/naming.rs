@@ -4,6 +4,7 @@
 //! Used by the colour emitter ([`crate::emit`]) when it numbers its faces. A leaf: it
 //! depends on nothing in this crate.
 
+use inkvec_core::math::DetMath;
 /// A basic colour name for an sRGB colour (0..1 per channel), for use as an element id.
 ///
 /// Not a semantic label — it does not know that a shape is a wing or a wheel — but it is
@@ -33,7 +34,7 @@ pub(crate) fn colour_name(rgb: [f32; 3]) -> &'static str {
         };
     }
     // Hue in degrees, measured the usual way round the OKLab a/b plane.
-    let hue = c.b.atan2(c.a).to_degrees().rem_euclid(360.0);
+    let hue = c.b.det_atan2(c.a).to_degrees().rem_euclid(360.0);
     let base = match hue {
         h if h < 20.0 => "red",
         h if h < 45.0 => "orange",

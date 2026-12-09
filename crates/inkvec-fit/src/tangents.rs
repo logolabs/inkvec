@@ -16,6 +16,7 @@
 //! separately so each keeps its own direction instead of their bisector.
 
 use crate::FitConfig;
+use inkvec_core::math::DetMath;
 use inkvec_core::{Point, Polyline, Vec2};
 
 /// Tangent break, in degrees, at which a join is charged the full cost of a corner
@@ -313,7 +314,7 @@ pub(crate) fn turn_angle(a: Vec2, b: Vec2) -> f64 {
     if !cos_theta.is_finite() {
         return 0.0;
     }
-    cos_theta.acos()
+    cos_theta.det_acos()
 }
 
 /// Cost of a tangent break between directions `a` and `b`, in nats.

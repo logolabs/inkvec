@@ -18,6 +18,7 @@
 //! condition by Bézier subdivision instead; a hint from the flattened piece makes Newton's
 //! few steps enough here.
 
+use inkvec_core::math::DetMath;
 use inkvec_core::{Point, Vec2};
 use inkvec_fit::curves::{arc_ellipse_center, Segment};
 
@@ -113,7 +114,7 @@ pub(super) fn arc_dist(p: Point, a: Point, s: &Segment) -> f64 {
     if f.delta == 0.0 || rho < 1e-12 {
         return a.dist(p).min(end.dist(p));
     }
-    let ang = v.y.atan2(v.x);
+    let ang = v.y.det_atan2(v.x);
     let tau = std::f64::consts::TAU;
     // How far round the sweep the point's angle lies, in the sweep's own direction.
     let s_ang = if f.delta > 0.0 {
@@ -172,10 +173,10 @@ fn ellipse_arc_foot(p: Point, a: Point, s: &Segment, t_hint: f64) -> Option<(f64
             (de, 1.0, f.theta1)
         });
     }
-    let (sp, cp) = f.phi.sin_cos();
+    let (sp, cp) = f.phi.det_sin_cos();
     let mut u = t_hint.clamp(0.0, 1.0);
     for _ in 0..6 {
-        let (st, ct) = (f.theta1 + f.delta * u).sin_cos();
+        let (st, ct) = (f.theta1 + f.delta * u).det_sin_cos();
         let (lx, ly) = (f.rx * ct, f.ry * st);
         let (tx, ty) = (-f.rx * st, f.ry * ct);
         // C - p, C' (in θ), and C - c, all in image axes.
@@ -319,7 +320,7 @@ pub(super) fn circular_arc_grad(
     let rho = v.norm();
     let zero = Vec2 { x: 0.0, y: 0.0 };
     let in_sweep = f.delta != 0.0 && rho >= 1e-12 && {
-        let ang = v.y.atan2(v.x);
+        let ang = v.y.det_atan2(v.x);
         let tau = std::f64::consts::TAU;
         let s_ang = if f.delta > 0.0 {
             (ang - f.theta1).rem_euclid(tau)
@@ -343,7 +344,7 @@ pub(super) fn circular_arc_grad(
     let sgn = (rho - f.rx).signum();
     let u = scaled(1.0 / rho, v);
     let (hx, hy) = ((a.x - e.x) * 0.5, (a.y - e.y) * 0.5);
-    let l = hx.hypot(hy);
+    let l = hx.det_hypot(hy);
     if l < 1e-12 {
         return None;
     }
@@ -433,7 +434,7 @@ pub(super) fn ellipse_arc_grad(
     }
     let f = arc_ellipse_center(a, rx, ry, phi, large_arc, sweep, e);
     let n = away(p, f.at(th))?;
-    let (sp, cp) = phi.sin_cos();
+    let (sp, cp) = phi.det_sin_cos();
     // R(-φ) and R(φ) applied to a vector.
     let rot_back = |v: Vec2| Vec2 {
         x: cp * v.x + sp * v.y,
@@ -464,8 +465,8 @@ pub(super) fn ellipse_arc_grad(
     // `(∂c'/∂hv')ᵀ·w` up to the sign s, or the scaled-up case's bracket.
     let bracket = if l > 1.0 {
         let us = Vec2 {
-            x: th.cos(),
-            y: th.sin(),
+            x: th.det_cos(),
+            y: th.det_sin(),
         };
         scaled(us.dot(w), h_hat)
     } else {

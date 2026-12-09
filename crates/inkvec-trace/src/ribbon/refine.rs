@@ -52,6 +52,7 @@
 //! IEEE TPAMI 20(2), doi:10.1109/34.659930, which recovers a line's centre and width
 //! jointly rather than from two independent edges, as `h` is solved jointly here.
 
+use inkvec_core::math::DetMath;
 use inkvec_core::{Point, Vec2};
 use inkvec_fit::curves::{arc_ellipse_center, Segment};
 use inkvec_fit::primitives::{PrimitiveFit, PrimitiveKind};
@@ -615,7 +616,7 @@ fn flat_pieces(
             let n = if f.delta == 0.0 || r <= FLAT_TOL {
                 1
             } else {
-                let step = 2.0 * (1.0 - FLAT_TOL / r).clamp(-1.0, 1.0).acos();
+                let step = 2.0 * (1.0 - FLAT_TOL / r).clamp(-1.0, 1.0).det_acos();
                 ((f.delta.abs() / step).ceil() as usize).clamp(1, 4096)
             };
             let mut prev = a;
@@ -1123,7 +1124,7 @@ fn regular(model: &Model) -> bool {
             let mut prev: Option<Point> = None;
             for i in 0..=32 {
                 let (_, d, _) = cubic_eval(&q, i as f64 / 32.0);
-                if d.x.hypot(d.y) < 0.05 * l {
+                if d.x.det_hypot(d.y) < 0.05 * l {
                     return false;
                 }
                 if prev.is_some_and(|p| p.x * d.x + p.y * d.y <= 0.0) {
@@ -1151,7 +1152,7 @@ fn conditioned(a: Point, seg: &Segment) -> bool {
         return true;
     }
     let k = (rx * rx - l * l).sqrt();
-    k >= rx * (0.5 * merge::HALF_TURN_BAND_DEGREES.to_radians()).sin()
+    k >= rx * (0.5 * merge::HALF_TURN_BAND_DEGREES.to_radians()).det_sin()
 }
 
 /// The miter rules of [`regular`] for one path: every chord at least [`MITER_MIN_SEG`]

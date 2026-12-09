@@ -70,6 +70,7 @@
 //! (51 images); the repair stage, which runs the same pass on refitted rings, -19 % at
 //! 128 px.
 
+use inkvec_core::math::DetMath;
 use inkvec_core::{Point, Polyline, Vec2};
 
 use crate::curves::{cubic_self_intersects, eval_cubic, Segment};
@@ -324,7 +325,7 @@ impl FreeCubicSearch<'_> {
 /// `v` rotated by `deg` degrees (counter-clockwise in a y-up frame, clockwise on a y-down
 /// screen).
 fn rotate(v: Vec2, deg: f64) -> Vec2 {
-    let (s, c) = deg.to_radians().sin_cos();
+    let (s, c) = deg.to_radians().det_sin_cos();
     Vec2 {
         x: v.x * c - v.y * s,
         y: v.x * s + v.y * c,
@@ -758,7 +759,7 @@ fn end_last_line_at(out: &mut [Segment], p: Point) {
 /// chamfer allowance of [`crate::adjust_vertices_at`] plus half a pixel. `d0` and `d1`
 /// must be unit vectors; near-parallel lines (`|d0 × d1| ≤ 1e-9`) have no corner.
 fn corner_between(a: Point, d0: Vec2, p0: Point, b: Point, d1: Vec2, p1: Point) -> Option<Point> {
-    let turn = d0.cross(d1).abs().atan2(d0.dot(d1));
+    let turn = d0.cross(d1).abs().det_atan2(d0.dot(d1));
     let denom = d0.cross(d1);
     if turn < SHARPEN_MIN_TURN || denom.abs() <= 1e-9 {
         return None;
@@ -766,7 +767,7 @@ fn corner_between(a: Point, d0: Vec2, p0: Point, b: Point, d1: Vec2, p1: Point) 
     let t = (b - a).cross(d1) / denom;
     let hit = Point::new(a.x + d0.x * t, a.y + d0.y * t);
     let half_interior = 0.5 * (std::f64::consts::PI - turn);
-    let allow = (crate::CORNER_CHAMFER / half_interior.sin().max(0.2)).min(3.0) + 0.5;
+    let allow = (crate::CORNER_CHAMFER / half_interior.det_sin().max(0.2)).min(3.0) + 0.5;
     // The corner lies ahead of the first line's last sample and behind the second's
     // first, give or take the chamfer: a sample can sit a fraction past the corner along
     // the *other* edge, so the sign test carries the same slack as the distance test.

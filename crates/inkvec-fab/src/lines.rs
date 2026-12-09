@@ -16,6 +16,7 @@
 //! region and the file's own stroke centrelines, [`simplify`] thins each line for writing, and
 //! [`order`] sequences them for the pen.
 
+use inkvec_core::math::DetMath;
 use inkvec_trace::centerline;
 use inkvec_trace::coverage::{CoverageField, DEFAULT_SIGMA_MODEL};
 
@@ -155,7 +156,7 @@ fn band_measure(s: &geom::Shape) -> (f64, f64) {
             (0..c.len())
                 .map(|i| {
                     let (a, b) = (c[i], c[(i + 1) % c.len()]);
-                    (b[0] - a[0]).hypot(b[1] - a[1])
+                    (b[0] - a[0]).det_hypot(b[1] - a[1])
                 })
                 .sum::<f64>()
         })
@@ -402,7 +403,7 @@ pub fn simplify(path: &[Pt], tol: f64) -> Vec<Pt> {
         }
         let (a, b) = (p[lo], p[hi]);
         let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
-        let l = dx.hypot(dy).max(1e-12);
+        let l = dx.det_hypot(dy).max(1e-12);
         let (mut worst, mut at) = (0.0, lo);
         for (i, q) in p.iter().enumerate().take(hi).skip(lo + 1) {
             let e = ((q[0] - a[0]) * dy - (q[1] - a[1]) * dx).abs() / l;
@@ -424,7 +425,7 @@ pub fn simplify(path: &[Pt], tol: f64) -> Vec<Pt> {
     keep[0] = true;
     let last = path.len() - 1;
     keep[last] = true;
-    let d0 = |q: &Pt| (q[0] - path[0][0]).hypot(q[1] - path[0][1]);
+    let d0 = |q: &Pt| (q[0] - path[0][0]).det_hypot(q[1] - path[0][1]);
     if d0(&path[last]) <= tol {
         let far = (1..last)
             .max_by(|&i, &j| d0(&path[i]).total_cmp(&d0(&path[j])))
@@ -451,7 +452,7 @@ pub fn simplify(path: &[Pt], tol: f64) -> Vec<Pt> {
 pub fn order(mut lines: Vec<Line>) -> Vec<Line> {
     let mut out = Vec::with_capacity(lines.len());
     let mut at = [0.0, 0.0];
-    let d = |a: Pt, b: Pt| (a[0] - b[0]).hypot(a[1] - b[1]);
+    let d = |a: Pt, b: Pt| (a[0] - b[0]).det_hypot(a[1] - b[1]);
     while !lines.is_empty() {
         let (k, flip, _) = lines
             .iter()

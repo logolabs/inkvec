@@ -19,6 +19,7 @@ use i_overlay::mesh::float::outline::offset::OutlineOffset;
 use i_overlay::mesh::float::stroke::offset::StrokeOffset;
 use i_overlay::mesh::float::style::{LineCap, LineJoin, OutlineStyle, StrokeStyle};
 use i_overlay::string::clip::ClipRule;
+use inkvec_core::math::DetMath;
 
 /// A point in millimetres.
 pub type Pt = [f64; 2];
@@ -142,7 +143,7 @@ pub fn clip_line(path: &[Pt], closed: bool, r: &Region) -> Vec<(Vec<Pt>, bool)> 
     }
     let length = |p: &[Pt]| -> f64 {
         p.windows(2)
-            .map(|s| (s[1][0] - s[0][0]).hypot(s[1][1] - s[0][1]))
+            .map(|s| (s[1][0] - s[0][0]).det_hypot(s[1][1] - s[0][1]))
             .sum()
     };
     let rule = ClipRule {
@@ -156,7 +157,7 @@ pub fn clip_line(path: &[Pt], closed: bool, r: &Region) -> Vec<(Vec<Pt>, bool)> 
         return vec![(path.to_vec(), closed)];
     }
     // Rejoin: the clip returns pieces in no particular order or direction.
-    let near = |a: Pt, b: Pt| (a[0] - b[0]).hypot(a[1] - b[1]) < 1e-6;
+    let near = |a: Pt, b: Pt| (a[0] - b[0]).det_hypot(a[1] - b[1]) < 1e-6;
     let mut pieces: Vec<Vec<Pt>> = pieces.into_iter().filter(|p| p.len() >= 2).collect();
     let mut out = Vec::new();
     while let Some(mut cur) = pieces.pop() {

@@ -31,7 +31,7 @@
 
 use crate::tangents::{break_cost, turn_angle, Tangents};
 use crate::{FitConfig, PARAMS_LINE};
-use inkvec_core::{Point, Vec2};
+use inkvec_core::{math::DetMath, Point, Vec2};
 use kurbo::common::{factor_quartic_inner, solve_cubic, solve_quadratic};
 
 mod bounded;
@@ -282,8 +282,8 @@ pub(crate) fn arms_from_moments(th0: f64, th1: f64, area: f64, mx: f64) -> Arms 
         items: [(0.0, 0.0); 4],
         len: 0,
     };
-    let (s0, c0) = th0.sin_cos();
-    let (s1, c1) = th1.sin_cos();
+    let (s0, c0) = th0.det_sin_cos();
+    let (s1, c1) = th1.det_sin_cos();
     let a4 = -9.
         * c0
         * (((2. * s1 * c1 * c0 + s0 * (2. * c1 * c1 - 1.)) * c0 - 2. * s1 * c1) * c0
@@ -1169,7 +1169,7 @@ pub(crate) fn try_arc(
         return None;
     }
     let (us, ue) = (start - c, end - c);
-    let turn = (us.x * ue.y - us.y * ue.x).atan2(us.x * ue.x + us.y * ue.y);
+    let turn = (us.x * ue.y - us.y * ue.x).det_atan2(us.x * ue.x + us.y * ue.y);
     if turn == 0.0 || turn.signum() != sign {
         return None;
     }
@@ -1247,7 +1247,7 @@ pub(crate) fn ellipse_sampson_chi2(
     ry: f64,
     phi: f64,
 ) -> f64 {
-    let (sp, cp) = phi.sin_cos();
+    let (sp, cp) = phi.det_sin_cos();
     let (ax, ay) = (1.0 / (rx * rx), 1.0 / (ry * ry));
     let mut sum = 0.0;
     for (k, p) in pts.iter().enumerate() {
@@ -1320,7 +1320,7 @@ pub(crate) fn try_ellipse(
     }
 
     let (turn, ccw) = ellipse_turn(span_pts, &fit)?;
-    let (sp0, cp0) = fit.angle.sin_cos();
+    let (sp0, cp0) = fit.angle.det_sin_cos();
 
     // The radii that are *drawn*. As with the circle, the arc a renderer reconstructs
     // passes through the two endpoints, so the fitted radii are rescaled to put them on
@@ -1377,12 +1377,12 @@ pub(crate) fn try_ellipse(
 /// step; any later step backwards by more than 1e-3 rad refuses the arc. Steps are
 /// unwrapped into `(−π, π]`. `span_pts` must hold at least two points.
 fn ellipse_turn(span_pts: &[Point], fit: &crate::primitives::EllipseFit) -> Option<(f64, bool)> {
-    let (sp0, cp0) = fit.angle.sin_cos();
+    let (sp0, cp0) = fit.angle.det_sin_cos();
     let angle_of = |p: Point| -> f64 {
         let (dx, dy) = (p.x - fit.c.x, p.y - fit.c.y);
         let u = cp0 * dx + sp0 * dy;
         let v = -sp0 * dx + cp0 * dy;
-        (v / fit.ry).atan2(u / fit.rx)
+        (v / fit.ry).det_atan2(u / fit.rx)
     };
     let step = |a: f64, prev: f64| -> f64 {
         let mut d = a - prev;
@@ -1418,8 +1418,8 @@ fn ellipse_turn(span_pts: &[Point], fit: &crate::primitives::EllipseFit) -> Opti
 /// vanishes.
 fn ellipse_end_tangents(frame: &crate::curves::ArcFrame) -> Option<(Vec2, Vec2)> {
     let tangent_at = |t: f64| -> Option<Vec2> {
-        let (sp, cp) = frame.phi.sin_cos();
-        let (dx, dy) = (-frame.rx * t.sin(), frame.ry * t.cos());
+        let (sp, cp) = frame.phi.det_sin_cos();
+        let (dx, dy) = (-frame.rx * t.det_sin(), frame.ry * t.det_cos());
         let v = Vec2 {
             x: cp * dx - sp * dy,
             y: sp * dx + cp * dy,

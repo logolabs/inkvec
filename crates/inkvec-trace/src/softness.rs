@@ -64,6 +64,7 @@
 //! Ported from the unmerged `engine/soft-input` branch (2026-09-25) by way of the r2-inputs
 //! research port (`research2/inputs` f72095d); the core measurement is new here.
 
+use inkvec_core::math::DetMath;
 /// A first difference below this is flat (two 8-bit levels).
 const FLAT_EPS: f64 = 2.0 / 255.0;
 /// A transition must rise at least this far (of 1.0) to count as a strong edge.
@@ -197,7 +198,7 @@ fn axis_cosine(lum: &[f64], w: usize, h: usize, x: usize, y: usize, axis: Axis) 
         - (p(x - 1, y - 1) + 2.0 * p(x - 1, y) + p(x - 1, y + 1));
     let gy = (p(x - 1, y + 1) + 2.0 * p(x, y + 1) + p(x + 1, y + 1))
         - (p(x - 1, y - 1) + 2.0 * p(x, y - 1) + p(x + 1, y - 1));
-    let g = gx.hypot(gy);
+    let g = gx.det_hypot(gy);
     if g < 1e-9 {
         return None;
     }
@@ -454,7 +455,7 @@ pub fn shading_share(rgb: &[[f32; 3]], width: usize, height: usize, reach: usize
             } else {
                 0.0
             };
-            grad[i] = gx.hypot(gy);
+            grad[i] = gx.det_hypot(gy);
         }
     }
     let strong: Vec<bool> = grad.iter().map(|&g| g > STRONG).collect();

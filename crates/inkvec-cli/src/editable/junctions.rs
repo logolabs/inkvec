@@ -15,6 +15,7 @@
 //! no seam opens. A change is kept only if both edges still pass the editability guard
 //! (`3·σ + EDIT_SLACK`, one-sided, see the parent module); otherwise both are restored.
 
+use inkvec_core::math::DetMath;
 use inkvec_core::{Point, Polyline, Vec2};
 use inkvec_fit::curves::Segment;
 use inkvec_fit::primitives::PrimitiveFit;
@@ -205,7 +206,7 @@ fn smooth_join(a: Side, b: Side, fps: &mut [FittedPath], polys: &[Polyline], st:
         return;
     };
     let cos = (da.x * db.x + da.y * db.y).clamp(-1.0, 1.0);
-    let turn = cos.acos().to_degrees();
+    let turn = cos.det_acos().to_degrees();
     crate::diag::debug(debug, || {
         format!(
             "    junction: turn {turn:.1} deg, lines {} {}",

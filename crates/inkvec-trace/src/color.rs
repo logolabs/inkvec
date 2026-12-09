@@ -43,6 +43,7 @@
 //!   that is what the benchmark scores with and OKLab's cube-root lightness makes the
 //!   first few levels above black look far apart when nobody can see them.
 
+use inkvec_core::math::DetMath;
 /// A colour in OKLab. Euclidean distance here is approximately perceptually uniform.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Oklab {
@@ -72,7 +73,7 @@ pub(crate) fn srgb_to_linear(c: f32) -> f32 {
     if c <= 0.04045 {
         c / 12.92
     } else {
-        ((c + 0.055) / 1.055).powf(2.4)
+        ((c + 0.055) / 1.055).det_powf(2.4)
     }
 }
 
@@ -84,7 +85,7 @@ pub(crate) fn linear_to_srgb(c: f32) -> f32 {
     if c <= 0.003_130_8 {
         c * 12.92
     } else {
-        1.055 * c.powf(1.0 / 2.4) - 0.055
+        1.055 * c.det_powf(1.0 / 2.4) - 0.055
     }
 }
 
@@ -126,9 +127,9 @@ pub fn rgb_to_oklab(rgb: [f32; 3]) -> Oklab {
     let m = 0.211_903_5 * r + 0.680_699_5 * g + 0.107_396_96 * b;
     let s = 0.088_302_46 * r + 0.281_718_85 * g + 0.629_978_7 * b;
 
-    let l_ = l.cbrt();
-    let m_ = m.cbrt();
-    let s_ = s.cbrt();
+    let l_ = l.det_cbrt();
+    let m_ = m.det_cbrt();
+    let s_ = s.det_cbrt();
 
     Oklab {
         l: 0.210_454_26 * l_ + 0.793_617_8 * m_ - 0.004_072_047 * s_,
@@ -370,7 +371,7 @@ pub(crate) fn srgb_to_lab(rgb: [f32; 3]) -> [f32; 3] {
     let z = (0.0193339 * r + 0.1191920 * g + 0.9503041 * b) / 1.08883;
     let f = |t: f64| {
         if t > 0.008856 {
-            t.cbrt()
+            t.det_cbrt()
         } else {
             7.787 * t + 16.0 / 116.0
         }
@@ -409,20 +410,20 @@ pub fn de00(a: [f32; 3], b: [f32; 3]) -> f32 {
 pub(crate) fn de00_lab(lab1: [f64; 3], lab2: [f64; 3]) -> f64 {
     let [l1, a1, b1] = lab1;
     let [l2, a2, b2] = lab2;
-    let c1 = a1.hypot(b1);
-    let c2 = a2.hypot(b2);
+    let c1 = a1.det_hypot(b1);
+    let c2 = a2.det_hypot(b2);
     let cbar = 0.5 * (c1 + c2);
     let p7 = cbar.powi(7);
     let g = 0.5 * (1.0 - (p7 / (p7 + 25f64.powi(7))).sqrt());
     let a1p = (1.0 + g) * a1;
     let a2p = (1.0 + g) * a2;
-    let c1p = a1p.hypot(b1);
-    let c2p = a2p.hypot(b2);
+    let c1p = a1p.det_hypot(b1);
+    let c2p = a2p.det_hypot(b2);
     let hue = |ap: f64, bp: f64| -> f64 {
         if ap == 0.0 && bp == 0.0 {
             0.0
         } else {
-            let h = bp.atan2(ap).to_degrees();
+            let h = bp.det_atan2(ap).to_degrees();
             if h < 0.0 {
                 h + 360.0
             } else {
@@ -445,7 +446,7 @@ pub(crate) fn de00_lab(lab1: [f64; 3], lab2: [f64; 3]) -> f64 {
         }
         d
     };
-    let dhp_big = 2.0 * (c1p * c2p).sqrt() * (dhp.to_radians() / 2.0).sin();
+    let dhp_big = 2.0 * (c1p * c2p).sqrt() * (dhp.to_radians() / 2.0).det_sin();
     let lbp = 0.5 * (l1 + l2);
     let cbp = 0.5 * (c1p + c2p);
     let hbp = if c1p * c2p == 0.0 {
@@ -460,18 +461,18 @@ pub(crate) fn de00_lab(lab1: [f64; 3], lab2: [f64; 3]) -> f64 {
             0.5 * (sum - 360.0)
         }
     };
-    let t = 1.0 - 0.17 * (hbp - 30.0).to_radians().cos()
-        + 0.24 * (2.0 * hbp).to_radians().cos()
-        + 0.32 * (3.0 * hbp + 6.0).to_radians().cos()
-        - 0.20 * (4.0 * hbp - 63.0).to_radians().cos();
-    let dtheta = 30.0 * (-((hbp - 275.0) / 25.0).powi(2)).exp();
+    let t = 1.0 - 0.17 * (hbp - 30.0).to_radians().det_cos()
+        + 0.24 * (2.0 * hbp).to_radians().det_cos()
+        + 0.32 * (3.0 * hbp + 6.0).to_radians().det_cos()
+        - 0.20 * (4.0 * hbp - 63.0).to_radians().det_cos();
+    let dtheta = 30.0 * (-((hbp - 275.0) / 25.0).powi(2)).det_exp();
     let cb7 = cbp.powi(7);
     let rc = 2.0 * (cb7 / (cb7 + 25f64.powi(7))).sqrt();
     let l50 = (lbp - 50.0).powi(2);
     let sl = 1.0 + 0.015 * l50 / (20.0 + l50).sqrt();
     let sc = 1.0 + 0.045 * cbp;
     let sh = 1.0 + 0.015 * cbp * t;
-    let rt = -(2.0 * dtheta).to_radians().sin() * rc;
+    let rt = -(2.0 * dtheta).to_radians().det_sin() * rc;
     let (vl, vc, vh) = (dlp / sl, dcp / sc, dhp_big / sh);
     (vl * vl + vc * vc + vh * vh + rt * vc * vh).max(0.0).sqrt()
 }

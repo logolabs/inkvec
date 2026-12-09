@@ -22,6 +22,7 @@
 //! quadratics as segments and nodes but not as cubics: an arc has no handles to be on an
 //! axis, which is the reason to draw one.
 
+use inkvec_core::math::DetMath;
 use svgtypes::{PathParser, PathSegment as S};
 
 /// The counts behind the three ratios.
@@ -222,7 +223,7 @@ fn finish(sub: &mut Vec<Seg>, start: P, closed: bool, out: &mut Structure, nodes
             out.cubics += 1;
             for (from, to) in [(a, c1), (c2, b)] {
                 let v = (to.0 - from.0, to.1 - from.1);
-                if v.0.hypot(v.1) >= MIN_HANDLE {
+                if v.0.det_hypot(v.1) >= MIN_HANDLE {
                     out.handles += 1;
                     out.axis_handles += usize::from(on_axis(v));
                 }
@@ -239,7 +240,7 @@ fn finish(sub: &mut Vec<Seg>, start: P, closed: bool, out: &mut Structure, nodes
         if let (Seg::Cubic { c2, b, .. }, Seg::Cubic { a, c1, .. }) = (sub[k], sub[(k + 1) % n]) {
             let t_in = (b.0 - c2.0, b.1 - c2.1);
             let t_out = (c1.0 - a.0, c1.1 - a.1);
-            if t_in.0.hypot(t_in.1) >= MIN_HANDLE && t_out.0.hypot(t_out.1) >= MIN_HANDLE {
+            if t_in.0.det_hypot(t_in.1) >= MIN_HANDLE && t_out.0.det_hypot(t_out.1) >= MIN_HANDLE {
                 out.joins += 1;
                 out.smooth_joins += usize::from(turn_degrees(t_in, t_out) <= SMOOTH_DEGREES);
             }
@@ -250,7 +251,7 @@ fn finish(sub: &mut Vec<Seg>, start: P, closed: bool, out: &mut Structure, nodes
 
 /// Euclidean distance between two points.
 fn dist(a: P, b: P) -> f64 {
-    (a.0 - b.0).hypot(a.1 - b.1)
+    (a.0 - b.0).det_hypot(a.1 - b.1)
 }
 
 /// Whether a handle vector runs along the x or the y axis: its smaller component is within
@@ -258,7 +259,7 @@ fn dist(a: P, b: P) -> f64 {
 fn on_axis(v: P) -> bool {
     let (ax, ay) = (v.0.abs(), v.1.abs());
     let (along, across) = if ax >= ay { (ax, ay) } else { (ay, ax) };
-    across <= AXIS_EPS || (across / along).atan().to_degrees() <= AXIS_DEGREES
+    across <= AXIS_EPS || (across / along).det_atan().to_degrees() <= AXIS_DEGREES
 }
 
 /// The angle between two directions, in degrees, 0 when they agree:
@@ -267,7 +268,7 @@ fn on_axis(v: P) -> bool {
 fn turn_degrees(a: P, b: P) -> f64 {
     let cross = a.0 * b.1 - a.1 * b.0;
     let dot = a.0 * b.0 + a.1 * b.1;
-    cross.atan2(dot).abs().to_degrees()
+    cross.det_atan2(dot).abs().to_degrees()
 }
 
 /// Nodes that share an exact x or an exact y with another node, at the two-decimal

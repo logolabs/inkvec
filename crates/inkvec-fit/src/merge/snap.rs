@@ -7,6 +7,7 @@
 //! [`FittedPath`] in px whose `vertices` are the measured-point indices of its segment
 //! ends, and both return how many segments they changed.
 
+use inkvec_core::math::DetMath;
 use inkvec_core::{Point, Polyline};
 
 use crate::curves::Segment;
@@ -334,11 +335,11 @@ struct Join {
 /// The lengths of the incoming and outgoing directions at a join, if both are
 /// non-degenerate (at least 1e-9 px) and the turn between them is within 20 degrees.
 fn nearly_smooth(v_in: (f64, f64), v_out: (f64, f64)) -> Option<(f64, f64)> {
-    let (n_in, n_out) = (v_in.0.hypot(v_in.1), v_out.0.hypot(v_out.1));
+    let (n_in, n_out) = (v_in.0.det_hypot(v_in.1), v_out.0.det_hypot(v_out.1));
     if n_in < 1e-9 || n_out < 1e-9 {
         return None;
     }
-    let ang = (v_in.1.atan2(v_in.0) - v_out.1.atan2(v_out.0) + std::f64::consts::PI)
+    let ang = (v_in.1.det_atan2(v_in.0) - v_out.1.det_atan2(v_out.0) + std::f64::consts::PI)
         .rem_euclid(2.0 * std::f64::consts::PI)
         - std::f64::consts::PI;
     if ang.abs() > 20.0_f64.to_radians() {

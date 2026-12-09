@@ -11,6 +11,7 @@
 //! primitive and the four cubics that draw it, or `None` to fall through to the polygon
 //! and curve fit.
 
+use inkvec_core::math::DetMath;
 use inkvec_core::{Point, Vec2};
 use inkvec_fit::curves::Segment;
 use inkvec_fit::primitives::ellipse::{fit_ellipse_seeded, taubin_ellipse};
@@ -64,13 +65,13 @@ fn ellipse_cubics(
     from: Point,
     ccw: bool,
 ) -> (Point, Vec<Segment>) {
-    let (s, co) = angle.sin_cos();
+    let (s, co) = angle.det_sin_cos();
     let at = |t: f64| {
-        let (x, y) = (rx * t.cos(), ry * t.sin());
+        let (x, y) = (rx * t.det_cos(), ry * t.det_sin());
         Point::new(c.x + co * x - s * y, c.y + s * x + co * y)
     };
     let tangent = |t: f64| {
-        let (x, y) = (-rx * t.sin(), ry * t.cos());
+        let (x, y) = (-rx * t.det_sin(), ry * t.det_cos());
         Vec2 {
             x: co * x - s * y,
             y: s * x + co * y,
@@ -78,9 +79,9 @@ fn ellipse_cubics(
     };
     let (dx, dy) = (from.x - c.x, from.y - c.y);
     let (qx, qy) = (co * dx + s * dy, -s * dx + co * dy);
-    let t0 = (rx * qy).atan2(ry * qx);
+    let t0 = (rx * qy).det_atan2(ry * qx);
     let step = if ccw { 1.0 } else { -1.0 } * std::f64::consts::FRAC_PI_2;
-    let k = 4.0 / 3.0 * (step / 4.0).tan();
+    let k = 4.0 / 3.0 * (step / 4.0).det_tan();
     let start = at(t0);
     let mut segs = Vec::with_capacity(4);
     for i in 0..4 {

@@ -22,6 +22,7 @@
 //! used by `planar` and `centerline` too, so every front end reports sigma the same way.
 //! Coordinates are px with pixel centres at integer coordinates.
 
+use inkvec_core::math::DetMath;
 use std::collections::HashMap;
 
 use inkvec_core::{Point, Polyline};
@@ -423,7 +424,7 @@ pub fn inflate_for_curvature(pts: &[Point], k: usize, base: f64, wrap: bool) -> 
     } else {
         (0.0, 1.0)
     };
-    let nrm = ux.hypot(uy);
+    let nrm = ux.det_hypot(uy);
     if nrm <= 1e-12 {
         return base;
     }
@@ -464,7 +465,7 @@ pub fn inflate_for_curvature(pts: &[Point], k: usize, base: f64, wrap: bool) -> 
     };
     let wobble = residual * (1.0 - consistency);
 
-    base.hypot((NONLINEARITY_GAIN * wobble).min(MAX_CURVATURE_SIGMA))
+    base.det_hypot((NONLINEARITY_GAIN * wobble).min(MAX_CURVATURE_SIGMA))
 }
 
 /// Signed area of a closed polyline (shoelace):

@@ -36,6 +36,7 @@ use inkvec_core::likelihood::{
     BoundaryLikelihood, Chi2, CornerProposal, Floor, JunctionReport, Owner, Piece, RenderModel,
     RunObs, StrokeBand,
 };
+use inkvec_core::math::DetMath;
 use inkvec_core::noise::NoiseModel;
 
 use crate::gradient::FillModel;
@@ -313,7 +314,7 @@ fn junction_locals(
         );
         for y in y0..=y1 {
             for x in x0..=x1 {
-                if (x as f64 - j.at.x).hypot(y as f64 - j.at.y) > r || taken[y * w + x] {
+                if (x as f64 - j.at.x).det_hypot(y as f64 - j.at.y) > r || taken[y * w + x] {
                     continue;
                 }
                 taken[y * w + x] = true;

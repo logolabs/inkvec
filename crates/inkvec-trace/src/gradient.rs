@@ -69,6 +69,7 @@
 //! Coordinates are pixel centres throughout: pixel `(x, y)` is centred at `(x, y)`, in
 //! the tracer's `-0.5 -0.5 w h` viewBox.
 
+use inkvec_core::math::DetMath;
 use std::collections::HashMap;
 
 use crate::color::{linear_to_srgb, srgb_to_linear};
@@ -203,7 +204,7 @@ fn radial_t(x: f64, y: f64, c: (f64, f64), r: f64, aspect: f64, angle: f64) -> f
     if r <= 0.0 || aspect == 1.0 {
         return eval::radial_t_rot(x, y, c, r, aspect, (0.0, 1.0));
     }
-    eval::radial_t_rot(x, y, c, r, aspect, angle.sin_cos())
+    eval::radial_t_rot(x, y, c, r, aspect, angle.det_sin_cos())
 }
 
 impl FillModel {
@@ -323,7 +324,7 @@ pub struct FillFit {
 /// sensible default: it grows slowly with region size, so a large region has to earn a
 /// gradient with proportionally more evidence than a small one does.
 pub fn bic_lambda(n: usize) -> f64 {
-    0.5 * (n.max(2) as f64).ln()
+    0.5 * (n.max(2) as f64).det_ln()
 }
 
 // ---------------------------------------------------------------------------------------

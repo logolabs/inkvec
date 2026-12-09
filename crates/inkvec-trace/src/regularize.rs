@@ -14,6 +14,7 @@
 //! row-major `u16` indices into the palette.
 
 use crate::color::Palette;
+use inkvec_core::math::DetMath;
 
 /// How much of the colour residual is INCOHERENT, in display levels: a codec-free damage signal.
 ///
@@ -244,7 +245,7 @@ pub fn labels(
     if w == 0 || h == 0 {
         return 0;
     }
-    let penalty = (2.0 * sigma * sigma * ((w * h).max(3) as f64).ln()) as f32;
+    let penalty = (2.0 * sigma * sigma * ((w * h).max(3) as f64).det_ln()) as f32;
     let mut changes = pixel_descent(rgb, labels, w, h, pal, penalty);
     changes += merge_components(rgb, labels, w, h, pal, penalty);
     changes

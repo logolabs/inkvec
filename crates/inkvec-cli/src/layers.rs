@@ -51,6 +51,7 @@
 //! occluded shapes by generative inpainting (LayerPeeler, AmodalSVG; `docs/DESIGN.md` §2.4),
 //! which this is not: no pixel anyone can see is invented, by the theorem.
 
+use inkvec_core::math::DetMath;
 mod check;
 mod region;
 mod shape;
@@ -927,7 +928,7 @@ fn segment_covered(a: Point, seg: &Segment, e_now: &Region, u: &Region) -> bool 
     };
     [0.25, 0.5, 0.75].iter().all(|&t| {
         let (p, d) = at(t);
-        let l = d.x.hypot(d.y);
+        let l = d.x.det_hypot(d.y);
         if l < 1e-12 {
             return false;
         }
@@ -1212,12 +1213,12 @@ fn bridges(c: &CycRing, a: usize, b: usize) -> Vec<Option3> {
     }
     // The turn between the two tangents, and the circular arc's arm for it.
     let turn = (ta.x * tb.y - ta.y * tb.x)
-        .atan2(ta.x * tb.x + ta.y * tb.y)
+        .det_atan2(ta.x * tb.x + ta.y * tb.y)
         .abs();
     let arm = if turn < 1e-6 {
         chord / 3.0
     } else {
-        chord * (2.0 / 3.0) * (turn / 4.0).tan() / (turn / 2.0).sin()
+        chord * (2.0 / 3.0) * (turn / 4.0).det_tan() / (turn / 2.0).det_sin()
     };
     let mut arms: Vec<(f64, f64)> = [1.0, 1.25, 0.8, 1.5]
         .iter()
@@ -1349,7 +1350,7 @@ fn tangent_at_end(c: &CycRing, i: usize) -> Option<Point> {
 }
 
 fn unit(v: Point) -> Option<Point> {
-    let l = v.x.hypot(v.y);
+    let l = v.x.det_hypot(v.y);
     (l > 1e-12).then(|| Point::new(v.x / l, v.y / l))
 }
 
@@ -1359,7 +1360,7 @@ fn intersect(p0: Point, p1: Point, q0: Point, q1: Point) -> Option<(Point, f64, 
     let (dx, dy) = (p1.x - p0.x, p1.y - p0.y);
     let (ex, ey) = (q1.x - q0.x, q1.y - q0.y);
     let den = dx * ey - dy * ex;
-    let scale = (dx.hypot(dy) * ex.hypot(ey)).max(1e-12);
+    let scale = (dx.det_hypot(dy) * ex.det_hypot(ey)).max(1e-12);
     if den.abs() < 1e-6 * scale {
         return None;
     }

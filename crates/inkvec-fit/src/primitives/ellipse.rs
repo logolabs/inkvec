@@ -8,6 +8,7 @@
 //! An ellipse here is `c + R(angle)·(rx·cos t, ry·sin t)` for the parametric angle `t`,
 //! with `R` the rotation matrix. After fitting, `rx ≥ ry` and `angle ∈ (−π/2, π/2]`.
 
+use inkvec_core::math::DetMath;
 use inkvec_core::{Point, Vec2};
 use std::f64::consts::PI;
 
@@ -32,15 +33,15 @@ pub struct EllipseFit {
 impl EllipseFit {
     /// Point at parametric angle `t`.
     pub fn at(&self, t: f64) -> Point {
-        let (s, c) = self.angle.sin_cos();
-        let (x, y) = (self.rx * t.cos(), self.ry * t.sin());
+        let (s, c) = self.angle.det_sin_cos();
+        let (x, y) = (self.rx * t.det_cos(), self.ry * t.det_sin());
         Point::new(self.c.x + c * x - s * y, self.c.y + s * x + c * y)
     }
 
     /// Derivative with respect to `t`: `R(angle)·(−rx·sin t, ry·cos t)`, px per radian.
     pub(crate) fn deriv(&self, t: f64) -> Vec2 {
-        let (s, c) = self.angle.sin_cos();
-        let (x, y) = (-self.rx * t.sin(), self.ry * t.cos());
+        let (s, c) = self.angle.det_sin_cos();
+        let (x, y) = (-self.rx * t.det_sin(), self.ry * t.det_cos());
         Vec2 {
             x: c * x - s * y,
             y: s * x + c * y,
@@ -63,17 +64,17 @@ impl EllipseFit {
     /// centre of an eccentric ellipse `f` has several roots and Newton may settle on a
     /// local rather than the nearest foot; fits never have their points there.
     pub fn contact(&self, p: Point) -> (f64, f64, Vec2) {
-        let (s, c) = self.angle.sin_cos();
+        let (s, c) = self.angle.det_sin_cos();
         let (dx, dy) = (p.x - self.c.x, p.y - self.c.y);
         let q = Vec2 {
             x: c * dx + s * dy,
             y: -s * dx + c * dy,
         };
         let (rx, ry) = (self.rx, self.ry);
-        let mut t = (rx * q.y).atan2(ry * q.x);
+        let mut t = (rx * q.y).det_atan2(ry * q.x);
         let k = rx * rx - ry * ry;
         for _ in 0..12 {
-            let (st, ct) = t.sin_cos();
+            let (st, ct) = t.det_sin_cos();
             let f = -rx * q.x * st + ry * q.y * ct + k * st * ct;
             let df = -rx * q.x * ct - ry * q.y * st + k * (ct * ct - st * st);
             if df.abs() < 1e-300 {
@@ -86,7 +87,7 @@ impl EllipseFit {
                 break;
             }
         }
-        let (st, ct) = t.sin_cos();
+        let (st, ct) = t.det_sin_cos();
         let ex = Vec2 {
             x: rx * ct,
             y: ry * st,
@@ -151,8 +152,8 @@ pub(crate) fn conic_to_ellipse(k: [f64; 6]) -> Option<(Point, f64, f64, f64)> {
     if f0 == 0.0 {
         return None;
     }
-    let angle = 0.5 * b.atan2(a - c);
-    let (s, cs) = angle.sin_cos();
+    let angle = 0.5 * b.det_atan2(a - c);
+    let (s, cs) = angle.det_sin_cos();
     let l1 = a * cs * cs + b * cs * s + c * s * s;
     let l2 = a * s * s - b * cs * s + c * cs * cs;
     let (r1, r2) = (-f0 / l1, -f0 / l2);
@@ -458,7 +459,7 @@ fn refine_ellipse(pts: &[Point], sigma: &[f64], init: EllipseFit) -> Option<Elli
             angle: p[4],
             chi2: 0.0,
         };
-        let (s, c) = e.angle.sin_cos();
+        let (s, c) = e.angle.det_sin_cos();
         let mut jtj = vec![vec![0.0; 5]; 5];
         let mut jtr = vec![0.0; 5];
         let mut chi2 = 0.0;
@@ -467,7 +468,7 @@ fn refine_ellipse(pts: &[Point], sigma: &[f64], init: EllipseFit) -> Option<Elli
             if !d.is_finite() {
                 return None;
             }
-            let (st, ct) = t.sin_cos();
+            let (st, ct) = t.det_sin_cos();
             let nw = Vec2 {
                 x: c * n.x - s * n.y,
                 y: s * n.x + c * n.y,

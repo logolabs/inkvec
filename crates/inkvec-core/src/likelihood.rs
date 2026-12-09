@@ -24,6 +24,7 @@
 //! down. A curve's *left* face lies on `(d.y, −d.x)` of its direction `d` (walking right, the
 //! face above; walking down, the face to the east), the planar map's convention.
 
+use crate::math::DetMath;
 use crate::Point;
 use std::f64::consts::PI;
 use std::ops::Range;
@@ -99,7 +100,7 @@ impl Piece {
         if start.dist(end) < 1e-12 || rx < 1e-12 || ry < 1e-12 {
             return Piece::Line([start, end]);
         }
-        let (sp, cp) = phi.sin_cos();
+        let (sp, cp) = phi.det_sin_cos();
         let (hx, hy) = ((start.x - end.x) / 2.0, (start.y - end.y) / 2.0);
         let (x1, y1) = (cp * hx + sp * hy, -sp * hx + cp * hy);
         let lambda = (x1 * x1) / (rx * rx) + (y1 * y1) / (ry * ry);
@@ -120,7 +121,7 @@ impl Piece {
             sp * cx1 + cp * cy1 + (start.y + end.y) / 2.0,
         );
         let angle = |ux: f64, uy: f64, vx: f64, vy: f64| -> f64 {
-            (ux * vy - uy * vx).atan2(ux * vx + uy * vy)
+            (ux * vy - uy * vx).det_atan2(ux * vx + uy * vy)
         };
         let (ux, uy) = ((x1 - cx1) / rx, (y1 - cy1) / ry);
         let (vx, vy) = ((-x1 - cx1) / rx, (-y1 - cy1) / ry);
@@ -164,12 +165,12 @@ impl EllipticalArc {
         }
         let sign = self.sweep_angle.signum();
         let scaled_err = rx.max(ry) / tolerance;
-        let n_err = (1.1163 * scaled_err).powf(1.0 / 6.0).max(3.999_999);
+        let n_err = (1.1163 * scaled_err).det_powf(1.0 / 6.0).max(3.999_999);
         let n = (n_err * self.sweep_angle.abs() * (1.0 / (2.0 * PI)))
             .ceil()
             .max(1.0);
         let step = self.sweep_angle / n;
-        let arm = (4.0 / 3.0) * (0.25 * step).abs().tan() * sign;
+        let arm = (4.0 / 3.0) * (0.25 * step).abs().det_tan() * sign;
         let mut out = Vec::with_capacity(n as usize);
         let mut a0 = self.start_angle;
         let mut p0 = rotated(self.radii, self.x_rotation, a0);
@@ -194,8 +195,8 @@ impl EllipticalArc {
 
 /// `R(rot)·(rx cos a, ry sin a)`.
 fn rotated(radii: (f64, f64), rot: f64, a: f64) -> (f64, f64) {
-    let (u, v) = (radii.0 * a.cos(), radii.1 * a.sin());
-    let (s, c) = rot.sin_cos();
+    let (u, v) = (radii.0 * a.det_cos(), radii.1 * a.det_sin());
+    let (s, c) = rot.det_sin_cos();
     (u * c - v * s, u * s + v * c)
 }
 
@@ -775,7 +776,7 @@ pub fn chi2_correlated(r: &[f64], v: &[f64], c: &[Correlated]) -> (f64, f64) {
     let (mut chi2, mut logdet) = (0.0, 0.0);
     filter(r, v, c, |nu, f| {
         chi2 += nu * nu / f;
-        logdet += f.ln();
+        logdet += f.det_ln();
     });
     (chi2, logdet)
 }
@@ -1135,7 +1136,7 @@ impl StrokeBand {
         for i in 0..m {
             let (a, b) = (pts[i.saturating_sub(1)], pts[(i + 1).min(m - 1)]);
             let (dx, dy) = (b.x - a.x, b.y - a.y);
-            let l = dx.hypot(dy).max(1e-12);
+            let l = dx.det_hypot(dy).max(1e-12);
             // Left of direction d is (d.y, −d.x).
             let (nx, ny) = (dy / l, -dx / l);
             left.push(Point::new(pts[i].x + h * nx, pts[i].y + h * ny));

@@ -24,6 +24,7 @@
 //! bisector, `h = r cos(θ/2)` to the left of the chord. `β = 0` is a straight segment.
 
 use crate::geom::Pt;
+use inkvec_core::math::DetMath;
 
 /// Deepest a cubic is halved before its biarc is taken as it is.
 const MAX_DEPTH: usize = 12;
@@ -44,7 +45,7 @@ fn cross(a: Pt, b: Pt) -> f64 {
 }
 /// Euclidean length.
 fn norm(a: Pt) -> f64 {
-    a[0].hypot(a[1])
+    a[0].det_hypot(a[1])
 }
 /// `a` scaled to length 1, or `None` when it is shorter than 1e-12.
 fn unit(a: Pt) -> Option<Pt> {
@@ -79,16 +80,16 @@ fn split(c: &[Pt; 4]) -> ([Pt; 4], [Pt; 4]) {
 /// `b − a` is half the arc's sweep, so `β = tan(θ/4) = tan(φ/2)`.
 fn bulge_leaving(a: Pt, b: Pt, t: Pt) -> f64 {
     let c = sub(b, a);
-    let half = cross(t, c).atan2(dot(t, c));
-    (half / 2.0).tan()
+    let half = cross(t, c).det_atan2(dot(t, c));
+    (half / 2.0).det_tan()
 }
 
 /// The bulge of the arc from `a` to `b` that arrives at `b` along `t` (unit): the same
 /// theorem at the other end, with the angle measured from the chord to the tangent.
 fn bulge_arriving(a: Pt, b: Pt, t: Pt) -> f64 {
     let c = sub(b, a);
-    let half = cross(c, t).atan2(dot(c, t));
-    (half / 2.0).tan()
+    let half = cross(c, t).det_atan2(dot(c, t));
+    (half / 2.0).det_tan()
 }
 
 /// Distance from `p` to the arc (or segment, at bulge 0) from `a` to `b`.
@@ -107,14 +108,14 @@ fn arc_distance(p: Pt, a: Pt, b: Pt, bulge: f64) -> f64 {
         };
         return norm(sub(p, [a[0] + t * c[0], a[1] + t * c[1]]));
     }
-    let theta = 4.0 * bulge.atan();
+    let theta = 4.0 * bulge.det_atan();
     // Signed radius; the centre sits to the chord's left for a counter-clockwise arc.
-    let r = len / (2.0 * (theta / 2.0).sin());
+    let r = len / (2.0 * (theta / 2.0).det_sin());
     let n = [-c[1] / len, c[0] / len];
     let m = [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0];
-    let h = r * (theta / 2.0).cos();
+    let h = r * (theta / 2.0).det_cos();
     let centre = [m[0] + n[0] * h, m[1] + n[1] * h];
-    let ang = |q: Pt| (q[1] - centre[1]).atan2(q[0] - centre[0]);
+    let ang = |q: Pt| (q[1] - centre[1]).det_atan2(q[0] - centre[0]);
     let tau = std::f64::consts::TAU;
     let swept = if theta > 0.0 {
         (ang(p) - ang(a)).rem_euclid(tau)
@@ -136,16 +137,19 @@ pub(crate) fn arc_at(a: Pt, b: Pt, bulge: f64, s: f64) -> Pt {
     }
     let c = sub(b, a);
     let len = norm(c);
-    let theta = 4.0 * bulge.atan();
-    let r = len / (2.0 * (theta / 2.0).sin());
+    let theta = 4.0 * bulge.det_atan();
+    let r = len / (2.0 * (theta / 2.0).det_sin());
     let n = [-c[1] / len, c[0] / len];
     let m = [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0];
-    let h = r * (theta / 2.0).cos();
+    let h = r * (theta / 2.0).det_cos();
     let centre = [m[0] + n[0] * h, m[1] + n[1] * h];
-    let start = (a[1] - centre[1]).atan2(a[0] - centre[0]);
+    let start = (a[1] - centre[1]).det_atan2(a[0] - centre[0]);
     let phi = start + s * theta;
     let rr = r.abs();
-    [centre[0] + rr * phi.cos(), centre[1] + rr * phi.sin()]
+    [
+        centre[0] + rr * phi.det_cos(),
+        centre[1] + rr * phi.det_sin(),
+    ]
 }
 
 /// The biarc for one cubic: its junction and the two bulges, or `None` when the end

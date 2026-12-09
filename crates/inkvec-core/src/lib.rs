@@ -25,8 +25,10 @@
 //! Coordinates throughout are in pixels of the input raster, `x` to the right and `y`
 //! down, as `f64`.
 
+use crate::math::DetMath;
 pub mod env;
 pub mod likelihood;
+pub mod math;
 pub mod noise;
 pub mod predicates;
 pub mod progress;
@@ -80,7 +82,7 @@ impl Vec2 {
     /// Vector length (Euclidean norm), in pixels.
     #[inline]
     pub fn norm(self) -> f64 {
-        self.x.hypot(self.y)
+        self.x.det_hypot(self.y)
     }
 
     /// 2D cross product (the z-component of the 3D cross product).
@@ -98,7 +100,7 @@ impl Vec2 {
     /// Direction of the vector, in radians, as returned by `atan2(y, x)`.
     #[inline]
     pub fn angle(self) -> f64 {
-        self.y.atan2(self.x)
+        self.y.det_atan2(self.x)
     }
 }
 

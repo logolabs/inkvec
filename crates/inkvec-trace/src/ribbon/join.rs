@@ -28,6 +28,7 @@
 //! doi:10.1145/3505246, which classifies glyph corners and junctions before choosing
 //! strokes; here the join style is chosen per face by description length instead.
 
+use inkvec_core::math::DetMath;
 use inkvec_core::{Point, Vec2};
 use inkvec_fit::curves::{arc_ellipse_center, Segment};
 
@@ -131,9 +132,9 @@ pub(crate) fn tangents(a: Point, s: &Segment) -> Option<(Vec2, Vec2)> {
                 return Some((t, t));
             }
             let sgn = f.delta.signum();
-            let (sp, cp) = f.phi.sin_cos();
+            let (sp, cp) = f.phi.det_sin_cos();
             let tan = |th: f64| -> Option<Vec2> {
-                let (x, y) = (-f.rx * th.sin() * sgn, f.ry * th.cos() * sgn);
+                let (x, y) = (-f.rx * th.det_sin() * sgn, f.ry * th.det_cos() * sgn);
                 unit(Vec2 {
                     x: cp * x - sp * y,
                     y: sp * x + cp * y,

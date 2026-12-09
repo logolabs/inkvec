@@ -57,6 +57,7 @@
 //! Coordinates are in pixels with pixel centres at integer coordinates, so pixel `(x, y)`
 //! covers `[x−0.5, x+0.5] x [y−0.5, y+0.5]` and grid node `(i, j)` is at `(i−0.5, j−0.5)`.
 
+use inkvec_core::math::DetMath;
 use std::collections::HashMap;
 
 use inkvec_core::{Point, Polyline};
@@ -1300,7 +1301,7 @@ fn vertex_sigma(ctx: &RefineCtx, axis: &UnmixAxis, p: Point, nx: f64, ny: f64) -
     } else {
         1.0
     };
-    (s.hypot(crate::coverage::DEFAULT_SIGMA_MODEL) * visibility)
+    (s.det_hypot(crate::coverage::DEFAULT_SIGMA_MODEL) * visibility)
         .max(crate::contour::SIGMA_FLOOR)
         .clamp(0.02, 2.0)
 }

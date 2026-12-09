@@ -2,6 +2,7 @@
 //! along it for the fitter to judge.
 
 use crate::fit::PER_SEGMENT;
+use inkvec_core::math::DetMath;
 use inkvec_core::Point;
 use inkvec_fit::curves::Segment;
 
@@ -123,7 +124,7 @@ fn split_cubic(a: Point, c1: Point, c2: Point, b: Point, t: f64) -> (Cubic, Cubi
 
 /// `v` scaled to length 1, or `None` when it is shorter than 1e-9.
 fn unit(v: Point) -> Option<Point> {
-    let n = v.x.hypot(v.y);
+    let n = v.x.det_hypot(v.y);
     (n > 1e-9).then(|| Point::new(v.x / n, v.y / n))
 }
 /// A subpath: consecutive segments, and whether it closes back on its start.
@@ -460,7 +461,7 @@ fn raise_quadratic(pen: Point, q: Point, p: Point) -> Segment {
 /// subpath, and any join next to a zero-length segment (no tangent), is a corner.
 pub(crate) fn corners(sp: &Subpath, corner_degrees: f64) -> Vec<bool> {
     let n = sp.segs.len();
-    let cos_limit = corner_degrees.to_radians().cos();
+    let cos_limit = corner_degrees.to_radians().det_cos();
     (0..n)
         .map(|k| {
             if k == 0 && !sp.closed {

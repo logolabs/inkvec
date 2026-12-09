@@ -31,6 +31,7 @@
 //! labelling (despeckle, gradient band merging, carving, fill fitting) run exactly as shipped,
 //! so a rule's effect is measured through the whole trace rather than on the labels alone.
 
+use inkvec_core::math::DetMath;
 use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashMap};
 
@@ -86,7 +87,7 @@ pub fn apply(idea: &str, rgb: &[[f32; 3]], labels: &mut [u16], pal: &Palette, ct
 }
 
 fn lambda_of(ctx: &Ctx) -> f64 {
-    0.5 * ((ctx.w * ctx.h).max(3) as f64).ln()
+    0.5 * ((ctx.w * ctx.h).max(3) as f64).det_ln()
 }
 
 fn lum(c: [f64; 3]) -> f64 {
@@ -631,8 +632,8 @@ fn idea3_contrast_potts(
     let n = w * h;
     let inv2s2 = 1.0 / (2.0 * sigma.max(1e-6).powi(2));
     // The existing smoother's boundary price, in the same nats-per-neighbour-pair units.
-    let price =
-        ((n.max(3)) as f64).ln() * inkvec_core::env::number("INKVEC_POTTS_SCALE").unwrap_or(1.0);
+    let price = ((n.max(3)) as f64).det_ln()
+        * inkvec_core::env::number("INKVEC_POTTS_SCALE").unwrap_or(1.0);
     // Boykov-Jolly contrast weights: beta from the mean squared neighbour difference.
     let (mut sum, mut cnt) = (0f64, 0f64);
     for i in 0..n {
@@ -650,7 +651,7 @@ fn idea3_contrast_potts(
     let wr: Vec<f64> = (0..n)
         .map(|i| {
             if i % w + 1 < w {
-                (-d2(px(rgb, i), px(rgb, i + 1)) / (2.0 * mean)).exp()
+                (-d2(px(rgb, i), px(rgb, i + 1)) / (2.0 * mean)).det_exp()
             } else {
                 0.0
             }
@@ -659,7 +660,7 @@ fn idea3_contrast_potts(
     let wd: Vec<f64> = (0..n)
         .map(|i| {
             if i / w + 1 < h {
-                (-d2(px(rgb, i), px(rgb, i + w)) / (2.0 * mean)).exp()
+                (-d2(px(rgb, i), px(rgb, i + w)) / (2.0 * mean)).det_exp()
             } else {
                 0.0
             }

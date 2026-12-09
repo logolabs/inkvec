@@ -43,6 +43,7 @@
 //! Off by default. Set `INKVEC_DECODE=1`.
 
 use inkvec_core::clock::Instant;
+use inkvec_core::math::DetMath;
 use std::collections::HashMap;
 
 use inkvec_core::{Point, Polyline};
@@ -242,7 +243,7 @@ fn turning_corners(ring: &[Point], k: usize) -> Vec<(usize, f64)> {
         }
         let cross = (ux * vy - uy * vx) / (nu * nv);
         let dot = (ux * vx + uy * vy) / (nu * nv);
-        turn[i] = cross.abs().atan2(dot).abs();
+        turn[i] = cross.abs().det_atan2(dot).abs();
     }
     // Non-maximum suppression over a window, so one corner yields one vertex.
     let win = k.max(1);

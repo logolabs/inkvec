@@ -75,6 +75,7 @@
 //! by the `occlusion_survey`, `occlusion_conflicts` and `zrank_dump` examples, which
 //! measure whether its verdicts could order faces for painting.
 
+use inkvec_core::math::DetMath;
 use std::collections::HashMap;
 
 use inkvec_core::{Point, Vec2};
@@ -274,7 +275,7 @@ fn straightest_face(arms: &[(u16, u16, Vec2)]) -> Option<(u16, f64, [usize; 2])>
         // directions, so the angle between their outward tangents is near 180 deg,
         // not 0.
         let cos = (a.dot(b) / (a.norm() * b.norm())).clamp(-1.0, 1.0);
-        let bend = 180.0 - cos.acos().to_degrees();
+        let bend = 180.0 - cos.det_acos().to_degrees();
         if best.map(|(_, bb, _)| bend < bb).unwrap_or(true) {
             best = Some((f, bend, [idx[0], idx[1]]));
         }

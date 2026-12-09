@@ -52,6 +52,7 @@
 //! stronger [`Preference`] on each finished edge. In: a fitted path and the measured polyline it was
 //! fitted to, in px. Out: the same path, its smooth runs rewritten as cubics.
 
+use inkvec_core::math::DetMath;
 use inkvec_core::{Point, Polyline, Vec2};
 use kurbo::{CubicBez, ParamCurveNearest, Point as KPoint};
 
@@ -876,7 +877,7 @@ fn refine_nodes(poly: &Polyline, nodes: &mut [Node], cyclic: bool, lambda: f64) 
                             continue;
                         }
                         let saved = nodes[k];
-                        let (s, co) = da.sin_cos();
+                        let (s, co) = da.det_sin_cos();
                         nodes[k].p = Point::new(saved.p.x + dx, saved.p.y + dy);
                         nodes[k].t = Vec2 {
                             x: co * saved.t.x - s * saved.t.y,
@@ -1042,7 +1043,7 @@ fn break_cost_of(turn: f64, lambda: f64) -> f64 {
     if !turn.is_finite() {
         return 0.0;
     }
-    let (s, c) = turn.sin_cos();
+    let (s, c) = turn.det_sin_cos();
     break_cost(Vec2 { x: 1.0, y: 0.0 }, Vec2 { x: c, y: s }, lambda)
 }
 
@@ -1112,8 +1113,8 @@ fn tangent_at(seg: &Segment, start: Point, t: f64) -> Option<Vec2> {
                 return unit(end - start);
             }
             let th = f.theta1 + f.delta * t;
-            let (sp, cp) = f.phi.sin_cos();
-            let (dx, dy) = (-f.rx * th.sin(), f.ry * th.cos());
+            let (sp, cp) = f.phi.det_sin_cos();
+            let (dx, dy) = (-f.rx * th.det_sin(), f.ry * th.det_cos());
             let sgn = f.delta.signum();
             unit(Vec2 {
                 x: sgn * (cp * dx - sp * dy),
@@ -1260,7 +1261,7 @@ fn dist2_to(seg: &Segment, start: Point, p: Point) -> f64 {
                     .fold(ends, f64::min);
             }
             let v = p - f.c;
-            let rel = (v.y.atan2(v.x) - f.theta1).rem_euclid(std::f64::consts::TAU);
+            let rel = (v.y.det_atan2(v.x) - f.theta1).rem_euclid(std::f64::consts::TAU);
             let inside = if f.delta >= 0.0 {
                 rel <= f.delta
             } else {

@@ -7,6 +7,7 @@
 //! own cell, onto a sharp bend the coarse polygon would otherwise cut.
 
 use crate::FitConfig;
+use inkvec_core::math::DetMath;
 use inkvec_core::Polyline;
 
 /// Keep a bounded sampling grid, moving each sample within its own cell to a bend
@@ -76,7 +77,7 @@ pub(crate) fn indices(poly: &Polyline, stride: usize, cfg: &FitConfig) -> Vec<us
             // Restrict relocation to the same sharp-turn class used by vertex repair.
             let norm = v.norm() * outgoing.norm();
             if norm < 1e-12
-                || (v.dot(outgoing) / norm).clamp(-1.0, 1.0).acos()
+                || (v.dot(outgoing) / norm).clamp(-1.0, 1.0).det_acos()
                     < crate::multimodel::g1_break_radians()
             {
                 continue;

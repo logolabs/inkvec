@@ -43,7 +43,7 @@ jobs:
   # long before the slow matrix would.
   check:
     name: check
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
 
@@ -159,7 +159,7 @@ jobs:
           - os: ubuntu-24.04
             denoiser: true
             bundles: deb,rpm,appimage
-          - os: macos-14 # arm64
+          - os: macos-15 # arm64
             denoiser: true
             bundles: app,dmg
           - os: windows-latest

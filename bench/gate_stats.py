@@ -23,7 +23,11 @@ icon on one axis, plus each icon's family. Only icons present in both are compar
 1. **Aggregate.** The gate's number for a set: the *macro* mean (each family's plain mean,
    then the mean of those, so every family has one vote) or the *micro* mean (the plain
    mean over icons). dE00 and the parameter ratio use macro, turning uses micro, as
-   `bench/svgeval.py` and the 09-19 gate defined them.
+   `bench/svgeval.py` and the 09-19 gate defined them. Trace time uses *geo*, the macro
+   mean taken in log space and exponentiated (each family's geometric mean, then the
+   geometric mean of those), so A(candidate) / A(baseline) is the geometric mean of the
+   per-icon ratios: an icon that takes 40 s and one that takes 0.1 s each count by how many
+   times slower they got, not by how many seconds. Values are floored at `GEO_FLOOR`.
 2. **Relative change.** r = A(candidate) / A(baseline) - 1, with A the aggregate.
 3. **Paired, family-stratified bootstrap** of r (Koehn 2004). Resample icons with
    replacement *within each family*, keeping each family's size, and take the same resampled
@@ -117,7 +121,9 @@ Z_80 = 0.8416212335729143
 #: only a reporting band; the decision uses the bootstrap, not the counts.
 TIE = 1e-4
 
-AGGREGATES = ("macro", "micro")
+AGGREGATES = ("macro", "micro", "geo")
+#: Smallest value the "geo" aggregate takes the log of (a time in seconds: 1 ms).
+GEO_FLOOR = 1e-3
 
 
 @dataclass(frozen=True)
@@ -166,7 +172,8 @@ def compare(base: dict[str, float], cur: dict[str, float], family: dict[str, str
 
     `base` and `cur` map an icon key to its value on one axis; `family` maps the key to its
     family. Keys present in only one of `base` / `cur` are ignored (the caller reports
-    them). `aggregate` is "macro" (mean of family means) or "micro" (mean over icons).
+    them). `aggregate` is "macro" (mean of family means), "micro" (mean over icons) or
+    "geo" (macro in log space, then exp: the family-macro geometric mean, for times).
 
     For each family f with n_f paired icons, `reps` index vectors of length n_f are drawn
     uniformly with replacement; the same vector selects from both builds. Family means of
@@ -184,14 +191,18 @@ def compare(base: dict[str, float], cur: dict[str, float], family: dict[str, str
     for k in keys:
         fams.setdefault(family[k], []).append(k)
     order = sorted(fams)
-    b_by = [np.array([base[k] for k in fams[f]], dtype=np.float64) for f in order]
-    c_by = [np.array([cur[k] for k in fams[f]], dtype=np.float64) for f in order]
+    geo = aggregate == "geo"
+    tf = (lambda v: math.log(max(v, GEO_FLOOR))) if geo else float
+    b_by = [np.array([tf(base[k]) for k in fams[f]], dtype=np.float64) for f in order]
+    c_by = [np.array([tf(cur[k]) for k in fams[f]], dtype=np.float64) for f in order]
     sizes = np.array([len(fams[f]) for f in order], dtype=np.float64)
 
     def combine(means: np.ndarray) -> np.ndarray:
         # means: (families, ...) -> aggregate over axis 0.
         if aggregate == "macro":
             return means.mean(axis=0)
+        if geo:
+            return np.exp(means.mean(axis=0))
         return (means * sizes.reshape((-1,) + (1,) * (means.ndim - 1))).sum(axis=0) / sizes.sum()
 
     a_base = float(combine(np.array([v.mean() for v in b_by])))

@@ -34,7 +34,7 @@ and compressed on the way, and a tracer tuned on exact renders alone can fit tha
 
 Axes and the decision
 ---------------------
-Per condition, four axes are gated against the per-icon baseline of the same condition:
+Per condition, five axes are gated against the per-icon baseline of the same condition:
 
 * **dE00**    colour error against the artist's render, family-macro mean, margin `MARGINS`
 * **turning_gap** distance from the artist's control-polygon turning: |the trace's turning
@@ -49,6 +49,9 @@ Per condition, four axes are gated against the per-icon baseline of the same con
               where the two files, drawn flat in the artist's colours, disagree, over the
               length of the artist's edges (`inkvec_bench/geomatch.py`). An edge moved by
               `δ` reads `δ`; the artist's own file reads 0
+* **time**    the tracer's wall time per icon, family-macro geometric mean (so the change is
+              the geometric mean of the per-icon slowdowns), normalised by the machine's
+              speed; margin 25 %. See "Trace time" below
 
 and the raw `turning` (plain mean) and `ratio` (family-macro mean), `self_res` and
 `geom_far` (the part of `geom` more than an input pixel from any artist edge: missing or
@@ -72,6 +75,37 @@ not even scored: each SVG is hashed as soon as it is traced, and a match skips t
 (`svgeval.score_one`; `--rescore` scores every icon, to check the scorer). What the artist's
 file contributes (its reference render, its side of `geom`, its design profile) is cached in
 `bench/data/_cache` by the file's hash; each condition's line says where the CPU went.
+
+Trace time
+----------
+So that run time cannot grow a lot between versions, the gate also times the tracer. What
+is timed is the wall time of each tracer process (`svgeval._trace`: start to exit, so
+process start and file writing included), for every icon, including the icons whose SVG is
+byte-identical to the baseline's: those are still traced, only their scoring is skipped.
+Wall time and not CPU time because CPU time of a child process is not measured on Windows
+(`svgeval._children_cpu` reads 0 there) and a slowdown that waits (a lock, a sleep, I/O)
+burns no CPU; under the pool each tracer runs on one thread (`RAYON_NUM_THREADS=1`) and
+`--workers` stays at or below the core count, so wall time is close to its CPU time.
+
+The baseline may come from another machine (CI runners vary). Before the conditions run,
+every pool worker runs a fixed workload that does not involve the tracer at all (resvg
+renders and CIEDE2000 of three committed artist files, `CALIBRATION_ICONS`, three times,
+median; `calibrate`); the median over the workers is recorded in the baseline's `timing`
+block. Current times are multiplied by baseline calibration / current calibration before
+the comparison. The workload must not use the tracer under test: a slower build would slow
+the calibration as much and divide its own regression out. Per-icon times are aggregated
+as a family-macro geometric mean (`gate_stats`, "geo") and judged by the same paired
+bootstrap and margin rule as the other axes, with a generous margin (`MARGINS["time"]`).
+A time gain never re-baselines (a faster runner is not a better tracer).
+
+Residual risk. The calibration is Python, numpy and resvg, not the tracer's own Rust, so
+a machine relatively faster at one than at the other (cache size, SIMD width, memory
+bandwidth) shifts the normalised times, and so does load that changes during a run. The
+bootstrap interval covers only the per-icon spread, not such whole-run shifts; only the
+margin absorbs them. A baseline recorded single-threaded (`--workers 1`, the tracer on
+every core) is not compared with a pooled run, nor the reverse: time is then not gated, with
+a note. A baseline without trace times (written before 2026-12-11) loads as before; time is
+not gated until it is re-recorded.
 
 Human statistics
 ----------------
@@ -123,6 +157,7 @@ import math
 import os
 import platform
 import re
+import statistics
 import subprocess
 import sys
 import time
@@ -167,7 +202,8 @@ BY_NAME = {c.name: c for c in CONDITIONS}
 
 #: How each axis is aggregated over the set (see gate_stats.compare).
 AGGREGATE = {"de00": "macro", "turning": "micro", "ratio": "macro", "self_res": "micro",
-             "geom": "macro", "geom_far": "macro", "turning_gap": "macro", "ratio_gap": "macro"}
+             "geom": "macro", "geom_far": "macro", "turning_gap": "macro", "ratio_gap": "macro",
+             "time": "geo"}
 #: The relative rise each gated axis may show at its one-sided 95 % upper bound. Chosen on
 #: the replay of the 0.2.4 decisions through this rule (REPORT of agent w2-gate,
 #: 2026-10-02): at 2 % every recorded 0.2.4 change passes at every condition, while at 1 %
@@ -188,14 +224,25 @@ AGGREGATE = {"de00": "macro", "turning": "micro", "ratio": "macro", "self_res": 
 #: material-icons and simple-icons traces turn less than their artists do; noto-emoji on
 #: `web` writes fewer numbers), and a trace moving toward the artist must not read as a
 #: regression. The raw values stay reported. Same margins as the raw axes had.
-MARGINS = {"de00": 0.01, "turning_gap": 0.02, "ratio_gap": 0.03, "geom": 0.02}
+#:
+#: Trace time (`time`, the family-macro geometric mean of the per-icon wall times, normalised
+#: by the calibration workload) is gated since 2026-12-11, when the project owner asked that
+#: run time must not grow massively between versions. 25 % is deliberately generous: timing
+#: is noisy and the baseline may come from another machine (module docstring, "Trace time").
+#: The owner may tune it.
+MARGINS = {"de00": 0.01, "turning_gap": 0.02, "ratio_gap": 0.03, "geom": 0.02, "time": 0.25}
 GATED_AXES = tuple(MARGINS)
+#: The axis that is not a score of the SVG: compared from the current run's rows even when
+#: the SVG is byte-identical to the baseline's, and stored apart from the score rows.
+TIME_AXIS = "time"
+#: The gated axes that score the SVG itself.
+SCORE_AXES = tuple(ax for ax in GATED_AXES if ax != TIME_AXIS)
 #: The Ladder's step (gate_stats.decide): a "better" verdict, the only one that moves a
 #: baseline, needs its one-sided upper bound below -0.1 %. Comparing the Linux and Windows
 #: builds of v0.2.4 read "better" on fast-512ss dE00 at -0.00 % (two icons, both a hair
 #: lower) without it.
 LADDER_STEP = 0.001
-REPORTED_AXES = GATED_AXES + ("turning", "ratio", "self_res", "geom_far")
+REPORTED_AXES = SCORE_AXES + ("turning", "ratio", "self_res", "geom_far")
 
 #: Side of each committed raster tier, in px (every screen raster is square:
 #: `tests/test_ci_gate.py` checks it). An opaque tier `<base>op` has its base tier's side.
@@ -294,8 +341,9 @@ def score_condition(exe: Path, cond: Condition, items: list[dict], workers: int,
                     base_rows: dict | None = None, pool=None) -> tuple[dict, list[str]]:
     """Trace and score every icon under one condition.
 
-    Returns ({"family/stem": {"corpus", *ROW_AXES, "sha256", "reused", "human", "cpu"}},
-    failures). The score cache is off: the gate must measure this build, not remember one.
+    Returns ({"family/stem": {"corpus", *ROW_AXES, "sha256", "reused", "human", "cpu",
+    "time"}}, failures), `time` being the tracer's wall seconds (measured for reused icons
+    too). The score cache is off: the gate must measure this build, not remember one.
     An icon whose SVG is byte-identical to `base_rows`' is traced but not scored again: it
     takes the baseline's numbers, which `compare_condition` would substitute anyway.
     """
@@ -310,7 +358,7 @@ def score_condition(exe: Path, cond: Condition, items: list[dict], workers: int,
                                      "ratio": i.ratio, "self_res": i.self_res,
                                      "geom": i.geom, "geom_far": i.geom_far,
                                      "sha256": i.sha256[:SHA_CHARS], "reused": i.reused,
-                                     "human": i.human, "cpu": i.cpu}
+                                     "human": i.human, "cpu": i.cpu, "time": i.seconds}
             for i in ss.images}
     print(f"  {cond.name}: {len(rows)} icons in {time.time() - t0:.0f} s"
           + (f", {len(ss.failures)} failed" if ss.failures else "") + "; " + cpu_line(rows),
@@ -338,6 +386,9 @@ def summarise(rows: dict) -> dict:
         vals = {k: r[ax] for k, r in rows.items()}
         c = gate_stats.compare(vals, vals, fam, AGGREGATE[ax])
         out[ax] = c.base
+    times = {k: r[TIME_AXIS] for k, r in rows.items() if r.get(TIME_AXIS) is not None}
+    if times:
+        out[TIME_AXIS] = gate_stats.compare(times, times, fam, AGGREGATE[TIME_AXIS]).base
     out["n"] = len(rows)
     return out
 
@@ -368,21 +419,42 @@ def unpack_rows(packed: dict) -> dict:
             for k, v in packed.items()}
 
 
-def baseline_document(exe: Path, results: dict) -> dict:
-    """A per-platform baseline: every scored condition's summary and per-icon rows."""
-    return {
+#: Significant digits kept per trace time (seconds): 0.1 ms on a 1 s trace, far below the
+#: run-to-run noise.
+TIME_DIGITS = 4
+
+
+def pack_times(rows: dict) -> dict:
+    """Per-icon tracer wall seconds, {key: seconds}, for the condition's `trace_s` block.
+    Kept apart from the score rows: times differ on every run, so a re-baseline would
+    otherwise rewrite every row of the file."""
+    return {k: float(f"{r[TIME_AXIS]:.{TIME_DIGITS}g}") for k, r in sorted(rows.items())
+            if r.get(TIME_AXIS) is not None}
+
+
+def baseline_document(exe: Path, results: dict, timing: dict | None = None) -> dict:
+    """A per-platform baseline: every scored condition's summary and per-icon rows, the
+    per-icon trace times and, when given, the calibration they were measured under."""
+    conditions = {}
+    for name, rows in results.items():
+        cond = {"tier": BY_NAME[name].tier, "args": list(BY_NAME[name].args),
+                "summary": summarise(rows), "icons": pack_rows(rows)}
+        times = pack_times(rows)
+        if times and timing:
+            cond["trace_s"] = times
+        conditions[name] = cond
+    doc = {
         "_note": ("Per-icon regression-gate baseline written by bench/ci_gate.py. Recording "
                   "a new one is a decision: say why in the commit that does it."),
         "format": BASELINE_FORMAT,
         "scorer_version": svgeval.SCORER_VERSION,
         "platform": platform_tag(),
         "_provenance": provenance(exe),
-        "conditions": {
-            name: {"tier": BY_NAME[name].tier, "args": list(BY_NAME[name].args),
-                   "summary": summarise(rows), "icons": pack_rows(rows)}
-            for name, rows in results.items()
-        },
     }
+    if timing:
+        doc["timing"] = timing
+    doc["conditions"] = conditions
+    return doc
 
 
 def dumps(doc: dict) -> str:
@@ -394,7 +466,7 @@ def dumps(doc: dict) -> str:
         if isinstance(obj, dict):
             out = {}
             for k, v in obj.items():
-                if k == "icons" and isinstance(v, dict):
+                if k in ("icons", "trace_s") and isinstance(v, dict):
                     tag = f"@@icons{len(rows)}@@"
                     rows[tag] = v
                     out[k] = tag
@@ -438,6 +510,73 @@ def compare_condition(base_rows: dict, cur_rows: dict, margins: dict) -> dict:
     return out
 
 
+#: The calibration workload's inputs: three committed artist files, rendered and compared,
+#: never traced (a slower tracer must not slow its own yardstick). Detailed files, so one pass
+#: takes about a second; fixed by name so the workload never changes with the screen set.
+CALIBRATION_ICONS = ("noto-emoji/emoji_u1f36a", "twemoji/1f1f8", "openmoji/1F361")
+#: Passes per worker; the median is kept.
+CALIBRATION_REPS = 3
+
+
+def calibration_pass() -> float:
+    """Wall seconds of one pass of the fixed workload in this process: each calibration file
+    rendered twice at 1024 px by resvg (the second with a margin, so the images differ) and
+    compared by CIEDE2000 (numpy)."""
+    from inkvec_bench import render
+    from inkvec_bench.metrics import color
+    svgs = [(ROOT / "bench" / "data" / "corpus_svg" / f"{k}.svg").read_text(encoding="utf-8")
+            for k in CALIBRATION_ICONS]
+    t0 = time.perf_counter()
+    for svg in svgs:
+        a = render.composite(render.render(svg, 1024, 1024))
+        b = render.composite(render.render(svg, 1024, 1024, margin=0.01))
+        color.delta_e00(a, b)
+    return time.perf_counter() - t0
+
+
+def calibration_job(_: int = 0) -> float:
+    """Median of CALIBRATION_REPS passes (top-level, so a pool worker can run it)."""
+    return statistics.median(calibration_pass() for _ in range(CALIBRATION_REPS))
+
+
+def calibrate(workers: int, pool=None) -> dict:
+    """How fast this machine is, under the load the gate puts on it: every pool worker runs
+    the calibration at once (so the cores are as busy as while tracing), and the median over
+    workers is kept. Without a pool it runs once, in this process. Returns the `timing`
+    block of a baseline."""
+    per = list(pool.map(calibration_job, range(workers))) if pool is not None else [calibration_job()]
+    return {"clock": "wall", "calibration_s": round(statistics.median(per), 4),
+            "calibration_per_worker_s": [round(x, 4) for x in per], "workers": workers,
+            "tracer_threads": "1" if pool is not None else "all"}
+
+
+def compare_time(cond_base: dict, base_timing: dict | None, cur_rows: dict, cur_timing: dict,
+                 margin: float) -> tuple[tuple | None, str]:
+    """The time axis of one condition: (Comparison, Verdict), or None when it cannot be
+    gated, and a note for the report. Current wall times are scaled by baseline calibration
+    / current calibration (machine speed), then compared icon by icon as a family-macro
+    geometric mean. Every icon counts, byte-identical ones included: they were traced."""
+    base_t = cond_base.get("trace_s")
+    if not base_t or not base_timing or not base_timing.get("calibration_s"):
+        return None, "time not gated: the baseline holds no trace times (re-record it to gate time)"
+    if base_timing.get("tracer_threads") != cur_timing.get("tracer_threads"):
+        return None, (f"time not gated: the baseline ran the tracer on "
+                      f"{base_timing.get('tracer_threads')} thread(s), this run on "
+                      f"{cur_timing.get('tracer_threads')} (match --workers 1 or > 1)")
+    scale = base_timing["calibration_s"] / cur_timing["calibration_s"]
+    cur = {k: r[TIME_AXIS] * scale for k, r in cur_rows.items() if r.get(TIME_AXIS) is not None}
+    fam = {k: k.split("/", 1)[0] for k in base_t}
+    if not set(cur) & set(base_t):
+        return None, "time not gated: no icon was timed in both runs"
+    c = gate_stats.compare(base_t, cur, fam, AGGREGATE[TIME_AXIS])
+    note = (f"time normalised by calibration {base_timing['calibration_s']:.3f} s (baseline) / "
+            f"{cur_timing['calibration_s']:.3f} s (now) = x{scale:.3f}")
+    if base_timing.get("workers") != cur_timing.get("workers"):
+        note += (f"; workers differ ({base_timing.get('workers')} in the baseline, "
+                 f"{cur_timing.get('workers')} now)")
+    return (c, gate_stats.decide(c, margin, LADDER_STEP)), note
+
+
 def legacy_check(base: dict, now: dict) -> tuple[list[str], list[str], dict]:
     """The 2026-09-19 rule, kept verbatim for the fallback: each axis's set number may rise
     by LEGACY_LIMITS of the baseline; anything 0.01 % better tightens the baseline."""
@@ -473,7 +612,7 @@ def fmt_row(cond: str, ax: str, c: gate_stats.Comparison, v: gate_stats.Verdict)
             f"{v.label.upper() if gated and not v.passed else v.label if gated else 'reported'}")
 
 
-def markdown_summary(verdicts: dict, legacy: bool) -> str:
+def markdown_summary(verdicts: dict, legacy: bool, notes: tuple[str, ...] = ()) -> str:
     lines = ["## Regression gate", "",
              "Legacy mode: quality-128ss judged by the 2026-09-19 scalar baseline; the other "
              "conditions are informational." if legacy else
@@ -489,6 +628,8 @@ def markdown_summary(verdicts: dict, legacy: bool) -> str:
             lines.append(f"| {cond} | {ax} | {c.base:.5f} | {c.cur:.5f} | {c.rel * 100:+.2f} % | "
                          f"[{c.p025 * 100:+.2f}, {c.p975 * 100:+.2f}] % | {c.p95 * 100:+.2f} % | {m} | "
                          f"{c.mde * 100:.2f} % | {c.changed} | {v.label} |")
+    if notes:
+        lines += ["", "Trace time (`time`, seconds, geometric mean):", ""] + [f"- {n}" for n in notes]
     return "\n".join(lines) + "\n"
 
 
@@ -596,6 +737,10 @@ def main() -> int:
     results, failures = {}, []
     with contextlib.ExitStack() as stack:
         pool = stack.enter_context(svgeval.scoring_pool(a.workers)) if a.workers > 1 else None
+        timing = calibrate(a.workers, pool)
+        print(f"  calibration: {timing['calibration_s']:.3f} s per pass (median of "
+              f"{len(timing['calibration_per_worker_s'])} worker(s), tracer on "
+              f"{timing['tracer_threads']} thread(s))", flush=True)
         for name in names:
             cond_base = (base_doc or {}).get("conditions", {}).get(name)
             base_rows = unpack_rows(cond_base["icons"]) if cond_base and not a.rescore else None
@@ -605,7 +750,7 @@ def main() -> int:
                 failures.append(f"{name}: only {len(rows)} of {len(items)} icons scored "
                                 f"({'; '.join(fails[:3])})")
 
-    doc = baseline_document(exe, results)
+    doc = baseline_document(exe, results, timing)
     human = human_stats.document(results)
     if a.artifact_dir:
         write_json(a.artifact_dir / f"{tag}.json", doc)
@@ -624,6 +769,7 @@ def main() -> int:
         return 0
 
     verdicts: dict = {}
+    time_notes: list[str] = []
     gate_fail: list[str] = []
     legacy_tightened = None
     if legacy:
@@ -659,6 +805,12 @@ def main() -> int:
             if len(missing) > 2 and a.sample is None:
                 gate_fail.append(f"{name}: {len(missing)} baseline icons were not scored")
             verdicts[name] = compare_condition(base_rows, rows, margins)
+            tv, note = compare_time(cond_base, base_doc.get("timing"), rows, timing,
+                                    margins[TIME_AXIS])
+            time_notes.append(f"{name}: {note}")
+            if tv is not None:
+                verdicts[name][TIME_AXIS] = tv
+            print(f"  {name:16s} {TIME_AXIS:11s} {note}")
             for ax, (c, v) in verdicts[name].items():
                 print(fmt_row(name, ax, c, v))
                 if ax in GATED_AXES and not v.passed:
@@ -669,15 +821,19 @@ def main() -> int:
 
     if a.report_json:
         write_json(a.report_json, {"platform": tag, "legacy": legacy, "failures": gate_fail,
+                                   "timing": {"now": timing,
+                                              "baseline": (base_doc or {}).get("timing"),
+                                              "notes": time_notes},
                                    "summaries": {n: d["summary"] for n, d in doc["conditions"].items()},
                                    "verdicts": verdict_json(verdicts),
-                                   "per_icon": {n: {k: {ax: r[ax] for ax in REPORTED_AXES}
+                                   "per_icon": {n: {k: {ax: r.get(ax) for ax in REPORTED_AXES + (TIME_AXIS,)}
                                                  for k, r in sorted(rows.items())}
                                              for n, rows in results.items()},
                                    "human": human})
     if os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as fh:
-            fh.write(markdown_summary(verdicts, legacy) if verdicts else levels_markdown(doc, gate_fail))
+            fh.write(markdown_summary(verdicts, legacy, tuple(time_notes)) if verdicts
+                     else levels_markdown(doc, gate_fail))
 
     if gate_fail:
         if a.bypass_gate:
@@ -709,8 +865,9 @@ def main() -> int:
             print("\nregression gate PASSED (legacy rule)")
         return 0
 
+    # A faster time is never a reason to re-baseline: a faster runner is not a better tracer.
     better = [f"{n} {ax}" for n, axes in verdicts.items() for ax, (_, v) in axes.items()
-              if ax in GATED_AXES and v.label == "better"]
+              if ax in SCORE_AXES and v.label == "better"]
     if better:
         msg = ("demonstrable gain on " + ", ".join(better) + ": the baseline is stale. "
                "Commit this run's numbers (the --artifact-dir file) so the gain cannot be given back.")

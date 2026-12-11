@@ -43,8 +43,20 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-audit
+      # Ignored here only: zip 0.6.6 (RUSTSEC-2026-0367/0368/0369/0429/0545/0548) and
+      # zstd-safe 5.0.2 (RUSTSEC-2026-0403). Cargo.lock records every optional dependency,
+      # and these two are reached only through Burn's `tch` backend (burn-tch -> tch /
+      # torch-sys -> zip 0.6 -> zstd 0.11), which no feature of any workspace crate enables,
+      # so they are never compiled: `cargo tree -i tch --all-features --target all` is empty
+      # and `cargo deny` below, which resolves the real graph, passes. Neither has a patched
+      # release in its major version. Drop the flags when Burn moves off zip 0.6, or at once
+      # if a workspace crate enables Burn's `tch` feature.
       - name: engine workspace
-        run: cargo audit --file Cargo.lock
+        run: >-
+          cargo audit --file Cargo.lock
+          --ignore RUSTSEC-2026-0367 --ignore RUSTSEC-2026-0368 --ignore RUSTSEC-2026-0369
+          --ignore RUSTSEC-2026-0429 --ignore RUSTSEC-2026-0545 --ignore RUSTSEC-2026-0548
+          --ignore RUSTSEC-2026-0403
       - name: Inkvec Studio
         if: success() || failure()
         run: cargo audit --file studio/src-tauri/Cargo.lock

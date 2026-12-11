@@ -46,4 +46,4 @@ image = { version = "0.25", default-features = false, features = [
     "bmp",
     "tiff",
 ] }
-zip = { version = "8", default-features = false, features = ["deflate"] }
+zip = { version = "9", default-features = false, features = ["deflate"] }

@@ -21,9 +21,9 @@ import ci_gate  # noqa: E402
 ITEMS = [{"corpus": f, "stem": f"s{i}"} for f in ("lucide", "noto-emoji") for i in range(12)]
 
 
-def rows(scale: float = 1.0, changed: tuple[str, ...] | None = None) -> dict:
+def rows(scale: float = 1.0, changed: tuple[str, ...] | None = None, slow: float = 1.0) -> dict:
     """Synthetic per-icon scores; icons in `changed` (default: all) get scaled values and a
-    different SVG hash."""
+    different SVG hash. Every icon's trace time is multiplied by `slow`."""
     out = {}
     for n, it in enumerate(ITEMS):
         k = f"{it['corpus']}/{it['stem']}"
@@ -32,8 +32,14 @@ def rows(scale: float = 1.0, changed: tuple[str, ...] | None = None) -> dict:
         digest = hashlib.sha256(f"{k}-{s if hit else 1.0}".encode()).hexdigest()
         out[k] = {"corpus": it["corpus"], "de00": 0.1 * (1 + n % 5) * s, "turning": 0.04 * s,
                   "ratio": 1.2 * s, "self_res": 0.003, "geom": 0.02 * s, "geom_far": 0.001 * s,
-                  "sha256": digest}
+                  "sha256": digest, "time": (0.5 + 0.25 * (n % 4)) * slow}
     return out
+
+
+def timing(calibration_s: float = 1.0, threads: str = "1") -> dict:
+    """A `calibrate` result: this machine's calibration pass took `calibration_s`."""
+    return {"clock": "wall", "calibration_s": calibration_s,
+            "calibration_per_worker_s": [calibration_s], "workers": 4, "tracer_threads": threads}
 
 
 class Run:
@@ -41,6 +47,7 @@ class Run:
 
     def __init__(self, tmp: Path, scores: dict):
         self.tmp, self.scores = tmp, scores
+        self.timing = timing()
         self.exe = tmp / "inkvec.exe"
         self.exe.write_bytes(b"fake")
 
@@ -52,6 +59,7 @@ class Run:
                 patch.object(ci_gate, "BASELINE", self.tmp / "legacy.json"), \
                 patch.object(ci_gate, "BASELINE_DIR", self.tmp / "baselines"), \
                 patch.object(ci_gate, "command_output", return_value=None), \
+                patch.object(ci_gate, "calibrate", side_effect=lambda *a, **k: dict(self.timing)), \
                 patch.dict(ci_gate.os.environ, {"CI": "", "GITHUB_STEP_SUMMARY": ""}), \
                 patch.object(sys, "argv", ["ci_gate.py", "--exe", str(self.exe), *args]), \
                 redirect_stdout(buf):
@@ -186,6 +194,77 @@ class GateFlowTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("WORSE", out)
 
+    def test_slower_tracer_fails_time_alone(self):
+        # Same SVG bytes (so every score axis is identical), every trace 50 % slower.
+        run = Run(self.tmp, {c.name: rows() for c in ci_gate.CONDITIONS})
+        run("--write-baseline")
+        run.scores["quality-512ss"] = rows(slow=1.5)
+        code, out = run("--conditions", "quality-512ss")
+        self.assertEqual(code, 1, out)
+        self.assertIn("quality-512ss time: worse", out)
+        self.assertRegex(out, r"quality-512ss\s+de00 .* identical")
+        self.assertNotIn("de00: worse", out)
+
+    def test_slower_machine_is_normalised_by_the_calibration(self):
+        run = Run(self.tmp, {c.name: rows() for c in ci_gate.CONDITIONS})
+        run("--write-baseline")
+        run.scores["quality-512ss"] = rows(slow=1.5)
+        run.timing = timing(1.5)       # the calibration slowed as much: the machine, not the build
+        code, out = run("--conditions", "quality-512ss")
+        self.assertEqual(code, 0, out)
+        self.assertRegex(out, r"quality-512ss\s+time .* identical")
+
+    def test_small_time_noise_passes(self):
+        run = Run(self.tmp, {c.name: rows() for c in ci_gate.CONDITIONS})
+        run("--write-baseline")
+        noisy = rows()
+        for n, r in enumerate(noisy.values()):
+            r["time"] *= 1.1 if n % 2 else 0.95
+        run.scores["quality-512ss"] = noisy
+        code, out = run("--conditions", "quality-512ss")
+        self.assertEqual(code, 0, out)
+
+    def test_time_gain_never_tightens_the_baseline(self):
+        run = Run(self.tmp, {c.name: rows() for c in ci_gate.CONDITIONS})
+        run("--write-baseline")
+        before = self.baseline_path().read_bytes()
+        run.scores = {c.name: rows(slow=0.5) for c in ci_gate.CONDITIONS}
+        code, out = run()
+        self.assertEqual(code, 0, out)
+        self.assertRegex(out, r"time .* better")
+        self.assertEqual(self.baseline_path().read_bytes(), before)
+
+    def test_baseline_without_times_is_not_gated_on_time(self):
+        run = Run(self.tmp, {c.name: rows() for c in ci_gate.CONDITIONS})
+        run("--write-baseline")
+        doc = json.loads(self.baseline_path().read_text(encoding="utf-8"))
+        doc.pop("timing")
+        for c in doc["conditions"].values():
+            c.pop("trace_s")
+        self.baseline_path().write_text(json.dumps(doc), encoding="utf-8")
+        run.scores["quality-512ss"] = rows(slow=3.0)
+        code, out = run("--conditions", "quality-512ss")
+        self.assertEqual(code, 0, out)
+        self.assertIn("time not gated: the baseline holds no trace times", out)
+
+    def test_thread_mode_mismatch_is_not_gated_on_time(self):
+        run = Run(self.tmp, {c.name: rows() for c in ci_gate.CONDITIONS})
+        run("--write-baseline")
+        run.scores["quality-512ss"] = rows(slow=3.0)
+        run.timing = timing(threads="all")
+        code, out = run("--conditions", "quality-512ss")
+        self.assertEqual(code, 0, out)
+        self.assertIn("time not gated", out)
+
+    def test_baseline_stores_times_apart_from_the_score_rows(self):
+        run = Run(self.tmp, {c.name: rows() for c in ci_gate.CONDITIONS})
+        run("--write-baseline")
+        doc = json.loads(self.baseline_path().read_text(encoding="utf-8"))
+        self.assertEqual(doc["timing"]["calibration_s"], 1.0)
+        cond = doc["conditions"]["quality-512ss"]
+        self.assertEqual(set(cond["trace_s"]), set(cond["icons"]))
+        self.assertEqual(len(next(iter(cond["icons"].values()))), len(ci_gate.ROW_AXES) + 1)
+
     def test_stale_scorer_version_refuses_to_compare(self):
         run = Run(self.tmp, {c.name: rows() for c in ci_gate.CONDITIONS})
         run("--write-baseline")
@@ -199,3 +278,11 @@ class GateFlowTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_fast_conditions_get_the_wider_time_margin():
+    m = dict(ci_gate.MARGINS)
+    assert ci_gate.time_margin("fast-128ss", m, overridden=False) == ci_gate.FAST_TIME_MARGIN
+    assert ci_gate.time_margin("quality-512ss", m, overridden=False) == m["time"]
+    m["time"] = 0.1
+    assert ci_gate.time_margin("fast-web", m, overridden=True) == 0.1

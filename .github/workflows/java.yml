@@ -80,7 +80,7 @@ jobs:
             work=$(mktemp -d)
             case "$archive" in
               *.tar.gz) tar -xzf "$archive" -C "$work" ;;
-              *.zip) unzip -q "$archive" -d "$work" ;;
+              *.zip) python -m zipfile -e "$archive" "$work" ;;
             esac
             local staged dest
             staged=$(find "$work" -maxdepth 1 -mindepth 1 -type d | head -1)

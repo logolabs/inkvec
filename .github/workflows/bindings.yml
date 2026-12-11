@@ -317,7 +317,7 @@ jobs:
           archive=$(find dl -type f \( -name '*.tar.gz' -o -name '*.zip' \))
           case "$archive" in
             *.tar.gz) tar -xzf "$archive" -C dl ;;
-            *.zip) unzip -q "$archive" -d dl ;;
+            *.zip) python -m zipfile -e "$archive" dl ;;
           esac
           find dl -name "${{ matrix.native }}" -exec cp {} "packages/dotnet/runtimes/${{ matrix.rid }}/native/" \;
       - run: dotnet test packages/dotnet/test/LogoLabs.Inkvec.Tests -c Release
@@ -353,7 +353,7 @@ jobs:
             archive=$(find "$dir" -type f \( -name '*.tar.gz' -o -name '*.zip' \))
             case "$archive" in
               *.tar.gz) tar -xzf "$archive" -C "$dir" ;;
-              *.zip) unzip -q "$archive" -d "$dir" ;;
+              *.zip) python -m zipfile -e "$archive" "$dir" ;;
             esac
             find "$dir" \( -name 'inkvec_ffi.dll' -o -name 'libinkvec_ffi.so' -o -name 'libinkvec_ffi.dylib' \) \
               -exec cp {} "packages/dotnet/runtimes/$rid/native/" \;

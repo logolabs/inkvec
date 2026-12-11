@@ -478,7 +478,7 @@ fn interior_fraction_counts_pixels_whose_four_neighbours_are_claimed() {
     let f = interior_fraction(&right, 5, 5, lab(c), &near_r, 1);
     assert!((f - 0.5).abs() < 1e-6, "{f}");
     // Nothing claimed: zero. No geometry: solid.
-    let f0 = interior_fraction(&top, 5, 5, lab(GREEN), &vec![0.0; 25], 1);
+    let f0 = interior_fraction(&top, 5, 5, lab(GREEN), &[0.0; 25], 1);
     assert_eq!(f0, 0.0);
     assert_eq!(interior_fraction(&top, 0, 0, lab(c), &near, 1), 1.0);
 }

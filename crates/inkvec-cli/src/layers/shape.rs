@@ -297,7 +297,12 @@ mod tests {
             segments: vec![Segment::Line(Point::new(20.0, 10.0))],
             closed: false,
         };
-        let band = stroke_band(&[line.clone()], 4.0, EndCap::Round, JoinKind::Round);
+        let band = stroke_band(
+            std::slice::from_ref(&line),
+            4.0,
+            EndCap::Round,
+            JoinKind::Round,
+        );
         let want = 20.0 * 4.0 + std::f64::consts::PI * 4.0;
         assert!(
             (band.area() - want).abs() < 0.6,

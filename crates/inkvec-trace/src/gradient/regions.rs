@@ -283,7 +283,7 @@ mod tests {
         absorb_counts(&mut c, 0, 1);
         assert_eq!(c[0].get(&2), Some(&6));
         assert_eq!(c[2].get(&0), Some(&6));
-        assert!(c[0].get(&1).is_none() && c[1].is_empty() && c[2].get(&1).is_none());
+        assert!(!c[0].contains_key(&1) && c[1].is_empty() && !c[2].contains_key(&1));
     }
 
     #[test]

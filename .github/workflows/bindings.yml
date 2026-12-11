@@ -50,7 +50,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-24.04, windows-latest, macos-latest]
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@1.98.0
@@ -70,7 +70,7 @@ jobs:
     # Everything generated from inkvec::Options must be committed up to date: the schema
     # (checked by `cargo test -p inkvec` above), the language stubs and tables, and the header.
     name: generated files
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -97,10 +97,10 @@ jobs:
           # Rust's own minimum, so the archive runs on anything still getting updates.
           # Everywhere else the field is empty and the ordinary cargo build applies.
           - { name: windows-x64, os: windows-latest, target: x86_64-pc-windows-msvc, glibc: "" }
-          - { name: linux-x64, os: ubuntu-latest, target: x86_64-unknown-linux-gnu, glibc: "2.17" }
+          - { name: linux-x64, os: ubuntu-24.04, target: x86_64-unknown-linux-gnu, glibc: "2.17" }
           # Native arm64 runner, as in release.yml. NOT verified locally.
           - { name: linux-arm64, os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu, glibc: "2.17" }
-          - { name: macos-arm64, os: macos-14, target: aarch64-apple-darwin, glibc: "" }
+          - { name: macos-arm64, os: macos-15, target: aarch64-apple-darwin, glibc: "" }
           - { name: macos-x64, os: macos-15-intel, target: x86_64-apple-darwin, glibc: "" }
     steps:
       - uses: actions/checkout@v7
@@ -110,7 +110,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ffi-${{ matrix.target }}
-      # The runner's own glibc is not the floor this should ship against. `ubuntu-latest` is
+      # The runner's own glibc is not the floor this should ship against. `ubuntu-24.04` is
       # 24.04, so a plain build leaves the library asking for GLIBC_2.39, and it then fails
       # to load on Debian 11 and 12, Ubuntu 20.04 and 22.04, and RHEL 8 and 9. Every C ABI
       # consumer inherits that -- PHP, Go, Java, .NET and Swift alike -- while the wheels job
@@ -242,9 +242,9 @@ jobs:
       matrix:
         include:
           - { name: windows-x64, os: windows-latest, target: x86_64-pc-windows-msvc }
-          - { name: linux-x64, os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
+          - { name: linux-x64, os: ubuntu-24.04, target: x86_64-unknown-linux-gnu }
           - { name: linux-arm64, os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu }
-          - { name: macos-arm64, os: macos-14, target: aarch64-apple-darwin }
+          - { name: macos-arm64, os: macos-15, target: aarch64-apple-darwin }
           - { name: macos-x64, os: macos-15-intel, target: x86_64-apple-darwin }
     steps:
       - uses: actions/checkout@v7
@@ -270,7 +270,7 @@ jobs:
 
   sdist:
     name: sdist
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
       - uses: PyO3/maturin-action@v1
@@ -298,8 +298,8 @@ jobs:
       matrix:
         include:
           - { name: windows-x64, os: windows-latest, rid: win-x64, native: inkvec_ffi.dll }
-          - { name: linux-x64, os: ubuntu-latest, rid: linux-x64, native: libinkvec_ffi.so }
-          - { name: macos-arm64, os: macos-14, rid: osx-arm64, native: libinkvec_ffi.dylib }
+          - { name: linux-x64, os: ubuntu-24.04, rid: linux-x64, native: libinkvec_ffi.so }
+          - { name: macos-arm64, os: macos-15, rid: osx-arm64, native: libinkvec_ffi.dylib }
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-dotnet@v6
@@ -330,7 +330,7 @@ jobs:
     # skips whichever RIDs are absent rather than failing).
     name: .NET pack
     needs: [c-library, dotnet-test]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-dotnet@v6
@@ -380,7 +380,7 @@ jobs:
     name: publish to PyPI
     needs: [wheels, sdist]
     if: startsWith(github.ref, 'refs/tags/v') && vars.PUBLISH_PYPI == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     environment: pypi
     permissions:
       id-token: write
@@ -404,7 +404,7 @@ jobs:
     name: publish to NuGet
     needs: dotnet-pack
     if: startsWith(github.ref, 'refs/tags/v') && vars.PUBLISH_NUGET == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     env:
       NUGET_API_KEY: ${{ secrets.NUGET_API_KEY }}
     steps:
@@ -428,7 +428,7 @@ jobs:
     name: publish to crates.io
     needs: [facade, generated]
     if: startsWith(github.ref, 'refs/tags/v') && vars.PUBLISH_CRATES == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     env:
       CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
     steps:
@@ -444,7 +444,7 @@ jobs:
     name: attach C libraries to the release
     needs: c-library
     if: startsWith(github.ref, 'refs/tags/v')
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:

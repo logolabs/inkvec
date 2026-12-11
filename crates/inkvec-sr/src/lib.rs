@@ -29,6 +29,7 @@
 pub mod clean;
 pub mod detect;
 pub mod external;
+mod vello_render;
 
 use inkvec_trace::Rgba;
 

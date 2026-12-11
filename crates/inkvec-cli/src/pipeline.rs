@@ -631,6 +631,160 @@ fn scaled(cfg: &FitConfig, scale: f64) -> FitConfig {
     }
 }
 
+#[cfg(feature = "restore-model")]
+type NodePlacerHandle = std::sync::Arc<inkvec_restore::node_placer_onnx::OnnxNodePlacer>;
+#[cfg(not(feature = "restore-model"))]
+type NodePlacerHandle = ();
+
+/// Whether any interior point of `poly` lies directly on the image frame (`-0.5` or `w-0.5`/`h-0.5`).
+fn touches_canvas_frame(poly: &inkvec_core::Polyline, w: usize, h: usize) -> bool {
+    let x1 = w as f64 - 0.5;
+    let y1 = h as f64 - 0.5;
+    poly.points.iter().any(|p| {
+        (p.x + 0.5).abs() < 0.05
+            || (p.y + 0.5).abs() < 0.05
+            || (p.x - x1).abs() < 0.05
+            || (p.y - y1).abs() < 0.05
+    })
+}
+
+/// Parse optional `INKVEC_NODE_PLACER_CFG="thr=0.25,bonus=1.0,slack=0.08,chi2r=1.15,pdelta=2.0"` overrides.
+#[cfg(feature = "restore-model")]
+fn node_placer_options() -> inkvec_fit::node_placer::NodePlacerOptions {
+    let mut opts = inkvec_fit::node_placer::NodePlacerOptions::default();
+    if let Some(cfg) = inkvec_core::env::text("INKVEC_NODE_PLACER_CFG") {
+        for item in cfg.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+            if let Some((k, v)) = item.split_once('=') {
+                let k = k.trim();
+                let v = v.trim();
+                match k {
+                    "thr" => {
+                        if let Ok(x) = v.parse() {
+                            opts.threshold = x;
+                        }
+                    }
+                    "bonus" => {
+                        if let Ok(x) = v.parse() {
+                            opts.human_bonus = x;
+                        }
+                    }
+                    "slack" => {
+                        if let Ok(x) = v.parse() {
+                            opts.max_dev_slack_px = x;
+                        }
+                    }
+                    "chi2r" => {
+                        if let Ok(x) = v.parse() {
+                            opts.max_chi2_ratio = x;
+                        }
+                    }
+                    "pdelta" => {
+                        if let Ok(x) = v.parse() {
+                            opts.max_param_delta = x;
+                        }
+                    }
+                    "snap" => {
+                        if let Ok(x) = v.parse() {
+                            opts.axis_snap_deg = x;
+                        }
+                    }
+                    "min_pts" => {
+                        if let Ok(x) = v.parse() {
+                            opts.min_points = x;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    opts
+}
+
+#[allow(unused_variables)]
+fn load_node_placer(
+    args: &Args,
+    fast: bool,
+) -> Option<(NodePlacerHandle, inkvec_fit::node_placer::NodePlacerOptions)> {
+    if !args.node_placer || fast {
+        return None;
+    }
+    #[cfg(feature = "restore-model")]
+    {
+        use inkvec_restore::node_placer_onnx::{default_onnx_path, OnnxNodePlacer};
+        use std::path::PathBuf;
+        use std::sync::{Arc, Mutex, OnceLock};
+
+        let path = args
+            .node_placer_weights
+            .clone()
+            .or_else(default_onnx_path)?;
+        static CACHE: OnceLock<Mutex<Option<(PathBuf, Arc<OnnxNodePlacer>)>>> = OnceLock::new();
+        let cache = CACHE.get_or_init(|| Mutex::new(None));
+        let handle = {
+            let mut guard = cache.lock().ok()?;
+            if let Some((ref p, ref h)) = *guard {
+                if *p == path {
+                    Arc::clone(h)
+                } else {
+                    let loaded = Arc::new(OnnxNodePlacer::load(&path).ok()?);
+                    *guard = Some((path.clone(), Arc::clone(&loaded)));
+                    loaded
+                }
+            } else {
+                let loaded = Arc::new(OnnxNodePlacer::load(&path).ok()?);
+                *guard = Some((path.clone(), Arc::clone(&loaded)));
+                loaded
+            }
+        };
+        Some((handle, node_placer_options()))
+    }
+    #[cfg(not(feature = "restore-model"))]
+    {
+        diag::warn(|| {
+            "warning: --node-placer requires a binary built with `--features restore-model`".into()
+        });
+        None
+    }
+}
+
+#[allow(unused_variables)]
+fn try_node_placer(
+    placer: &NodePlacerHandle,
+    poly: &inkvec_core::Polyline,
+    raster_extent: f64,
+    baseline: &FittedPath,
+    cfg: &FitConfig,
+    opts: inkvec_fit::node_placer::NodePlacerOptions,
+    proposed: &std::sync::atomic::AtomicUsize,
+) -> Option<FittedPath> {
+    #[cfg(feature = "restore-model")]
+    {
+        use inkvec_fit::node_placer::{
+            build_geometry_features, propose_and_guard, resample_polyline, NodePlacerPredictions,
+        };
+        if poly.points.len() < opts.min_points {
+            return None;
+        }
+        let rc = resample_polyline(poly, raster_extent)?;
+        let (geom, valid, local) = build_geometry_features(&rc);
+        let raw = placer.predict(&geom, &valid, None).ok()?;
+        proposed.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let pred = NodePlacerPredictions {
+            seq_len: raw.seq_len,
+            lab_logits: raw.lab_logits,
+            segk_logits: raw.segk_logits,
+            tangent_out: raw.tangent_out,
+            handles_out: raw.handles_out,
+        };
+        propose_and_guard(poly, &rc, &local, &pred, baseline, cfg, &opts)
+    }
+    #[cfg(not(feature = "restore-model"))]
+    {
+        None
+    }
+}
+
 /// Stage 2: fit every boundary once, on every core.
 ///
 /// Each boundary is fitted exactly once, with a mixed line/cubic alphabet chosen by
@@ -696,6 +850,10 @@ fn fit_boundaries(
     use rayon::prelude::*;
     let ring_timing = inkvec_core::env::flag("INKVEC_TIMING");
     let ring_times: std::sync::Mutex<Vec<(f64, usize)>> = std::sync::Mutex::new(Vec::new());
+    let np_ctx = load_node_placer(args, fast);
+    let np_proposed = std::sync::atomic::AtomicUsize::new(0);
+    let np_accepted = std::sync::atomic::AtomicUsize::new(0);
+    let raster_extent = map.width.max(map.height) as f64;
     inkvec_core::progress::step("boundaries fitted", 0, map.edges.len() as u64);
     let live = inkvec_core::progress::handle();
     let results: Vec<(FittedPath, Option<PrimitiveFit>)> = if fast {
@@ -729,11 +887,27 @@ fn fit_boundaries(
                         live.scoped(|| multimodel::optimal_multimodel(p, &cfg_k))
                     };
                     let mirrors = symmetry.self_mirrors(k);
-                    let curve = if mirrors.is_empty() {
+                    let mut curve = if mirrors.is_empty() {
                         plain(&poly)
                     } else {
                         mirror_fit::choose(&poly, &mirrors, &cfg_k, &plain)
                     };
+                    if mirrors.is_empty() && !touches_canvas_frame(&poly, map.width, map.height) {
+                        if let Some((ref placer, opts)) = np_ctx {
+                            if let Some(better) = try_node_placer(
+                                placer,
+                                &poly,
+                                raster_extent,
+                                &curve,
+                                &cfg_k,
+                                opts,
+                                &np_proposed,
+                            ) {
+                                curve = better;
+                                np_accepted.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            }
+                        }
+                    }
                     if ring_timing {
                         ring_times
                             .lock()
@@ -747,6 +921,18 @@ fn fit_boundaries(
             })
             .collect()
     };
+    if np_ctx.is_some() {
+        let prop = np_proposed.load(std::sync::atomic::Ordering::Relaxed);
+        let acc = np_accepted.load(std::sync::atomic::Ordering::Relaxed);
+        diag::stage(args.quiet, || {
+            let pct = if prop > 0 {
+                100.0 * acc as f64 / prop as f64
+            } else {
+                0.0
+            };
+            format!("  node-placer   accepted {acc}/{prop} boundaries ({pct:.1}%)")
+        });
+    }
     let mut prims: Vec<Option<PrimitiveFit>> = Vec::with_capacity(results.len());
     let mut fitted: Vec<FittedPath> = Vec::with_capacity(results.len());
     for (f, pr) in results {

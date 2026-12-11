@@ -235,10 +235,13 @@ fn test_price_in_raster_units_variations() {
 fn test_sr_and_restore_error_recovery_paths() {
     let sq = make_square();
 
-    // Restore Auto with threshold -1.0 forcing Restore decision; since tools/inkvec_restore does not exist, recovers gracefully
+    // Restore Auto with threshold -1.0 forcing Restore decision; point at nonexistent weights so
+    // the error-recovery path is exercised whether or not `restore-model` + local weights exist.
     let args_restore = Args {
         restore: Some(inkvec_restore::Mode::Auto),
         restore_threshold: -1.0,
+        restore_weights: Some(PathBuf::from("nonexistent_restorer_weights_12345.onnx")),
+        intake_gate: Some(inkvec_restore::Mode::Off),
         // A lossy container, the sign of compression `auto` needs besides the residual.
         lossy: inkvec_sr::Mode::On,
         ..Args::default()
@@ -263,9 +266,12 @@ fn test_build_upscaler_and_restorer_command_parsing() {
     };
     assert!(build_upscaler(&valid_sr).is_ok());
 
-    // When no restore_command is given, restore_tools_dir returns error because tools/inkvec_restore does not exist in checkout
-    let default_res = Args::default();
-    assert!(build_restorer(&default_res).is_err());
+    // Missing weights returns Err regardless of whether `restore-model` is compiled in
+    let missing_res = Args {
+        restore_weights: Some(PathBuf::from("nonexistent_restorer_weights_12345.onnx")),
+        ..Args::default()
+    };
+    assert!(build_restorer(&missing_res).is_err());
 
     // Valid restore_command returns Ok
     let valid_res = Args {

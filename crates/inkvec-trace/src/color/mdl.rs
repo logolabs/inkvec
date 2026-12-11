@@ -15,9 +15,10 @@ use rayon::prelude::*;
 
 use super::distinct::{side_of, Claim, ColourIds, DistinctImage, Neighbourhoods};
 use super::{
-    de00, oklab_to_rgb, represent, rgb_to_oklab, same_ink_as_accepted, srgb_to_linear, to_hex,
-    Oklab, Palette, PaletteEvidence, BLEND_INTERIOR_FRACTION, BLEND_STRADDLE_FRACTION, BLEND_TMIN,
-    JND_FLOOR, MIN_INK_WEIGHT, PARAMS_PER_INK, STRADDLE_STEP,
+    de00, label_reps, oklab_to_rgb, oklab_to_rgb_par, represent, rgb_to_oklab_indexed,
+    same_ink_as_accepted, srgb_to_linear, srgb_to_linear_rgb_par, to_hex, Oklab, Palette,
+    PaletteEvidence, BLEND_INTERIOR_FRACTION, BLEND_STRADDLE_FRACTION, BLEND_TMIN, JND_FLOOR,
+    MIN_INK_WEIGHT, PARAMS_PER_INK, STRADDLE_STEP,
 };
 
 /// Distinct colours per parallel task in the per-colour conversions.
@@ -50,12 +51,7 @@ fn linear3(r: [f32; 3]) -> [f32; 3] {
 impl<'a> ClassicView<'a> {
     /// Convert the distinct colours of `rgb` (sRGB `[0, 1]`, numbered by `ids`).
     pub(crate) fn new(rgb: &[[f32; 3]], ids: &'a ColourIds, width: usize, height: usize) -> Self {
-        let lab: Vec<Oklab> = ids
-            .reps
-            .par_iter()
-            .with_min_len(PAR_MIN_COLOURS)
-            .map(|&i| rgb_to_oklab(rgb[i]))
-            .collect();
+        let lab = rgb_to_oklab_indexed(rgb, &ids.reps);
         Self::from_lab(lab, ids, width, height)
     }
 
@@ -66,16 +62,8 @@ impl<'a> ClassicView<'a> {
         width: usize,
         height: usize,
     ) -> Self {
-        let srgb: Vec<[f32; 3]> = lab
-            .par_iter()
-            .with_min_len(PAR_MIN_COLOURS)
-            .map(|&p| oklab_to_rgb(p))
-            .collect();
-        let lin: Vec<[f32; 3]> = srgb
-            .par_iter()
-            .with_min_len(PAR_MIN_COLOURS)
-            .map(|&r| linear3(r))
-            .collect();
+        let srgb = oklab_to_rgb_par(&lab);
+        let lin = srgb_to_linear_rgb_par(&srgb);
         ClassicView {
             img: DistinctImage::new(ids, width, height),
             lab,
@@ -468,13 +456,30 @@ pub(crate) fn frequency_modes(view: &ClassicView) -> Vec<(u32, u32, Oklab)> {
         })
         .collect();
     let mut dense: Vec<(u32, f64, f64, f64)> = vec![(0, 0.0, 0.0, 0.0); BINS * BINS * BINS];
-    for &id in view.img.cid {
-        let c = view.lab[id as usize];
-        let e = &mut dense[key[id as usize] as usize];
-        e.0 += 1;
-        e.1 += c.l as f64;
-        e.2 += c.a as f64;
-        e.3 += c.b as f64;
+    if let Some(&first_id) = view.img.cid.first() {
+        // Hold the active bin accumulator in registers across consecutive pixels while keeping
+        // the exact pixel-order f64 summation untouched.
+        let mut prev_id = first_id;
+        let mut prev_k = key[first_id as usize] as usize;
+        let mut prev_c = view.lab[first_id as usize];
+        let mut cur = dense[prev_k];
+        for &id in view.img.cid {
+            if id != prev_id {
+                let k = key[id as usize] as usize;
+                if k != prev_k {
+                    dense[prev_k] = cur;
+                    prev_k = k;
+                    cur = dense[k];
+                }
+                prev_id = id;
+                prev_c = view.lab[id as usize];
+            }
+            cur.0 += 1;
+            cur.1 += prev_c.l as f64;
+            cur.2 += prev_c.a as f64;
+            cur.3 += prev_c.b as f64;
+        }
+        dense[prev_k] = cur;
     }
     let mut modes: Vec<(u32, u32, Oklab)> = dense
         .into_iter()
@@ -530,15 +535,39 @@ fn refine_to_members(
         .map(|&c| member_of(c, colors, merge_distance))
         .collect();
     let mut acc = vec![(0.0f64, 0.0f64, 0.0f64, 0u32); colors.len()];
-    for &id in view.img.cid {
-        let k = chosen[id as usize];
-        if k != u32::MAX {
-            let c = view.lab[id as usize];
-            let e = &mut acc[k as usize];
-            e.0 += c.l as f64;
-            e.1 += c.a as f64;
-            e.2 += c.b as f64;
-            e.3 += 1;
+    if let Some(&first_id) = view.img.cid.first() {
+        let mut prev_id = first_id;
+        let mut prev_k = chosen[first_id as usize];
+        let mut prev_c = view.lab[first_id as usize];
+        let mut cur = if prev_k != u32::MAX {
+            acc[prev_k as usize]
+        } else {
+            (0.0, 0.0, 0.0, 0)
+        };
+        for &id in view.img.cid {
+            if id != prev_id {
+                let k = chosen[id as usize];
+                if k != prev_k {
+                    if prev_k != u32::MAX {
+                        acc[prev_k as usize] = cur;
+                    }
+                    prev_k = k;
+                    if k != u32::MAX {
+                        cur = acc[k as usize];
+                    }
+                }
+                prev_id = id;
+                prev_c = view.lab[id as usize];
+            }
+            if prev_k != u32::MAX {
+                cur.0 += prev_c.l as f64;
+                cur.1 += prev_c.a as f64;
+                cur.2 += prev_c.b as f64;
+                cur.3 += 1;
+            }
+        }
+        if prev_k != u32::MAX {
+            acc[prev_k as usize] = cur;
         }
     }
     let mut weight = Vec::with_capacity(colors.len());
@@ -559,12 +588,7 @@ fn refine_to_members(
 /// Every pixel's nearest palette entry in OKLab (ties to the lower index), found once per
 /// distinct colour and read back through the pixel's id.
 pub(crate) fn label(rgb: &[[f32; 3]], ids: &ColourIds, pal: &Palette) -> Vec<u16> {
-    let per_colour: Vec<u16> = ids
-        .reps
-        .par_iter()
-        .with_min_len(PAR_MIN_COLOURS)
-        .map(|&i| pal.nearest(rgb_to_oklab(rgb[i])).0 as u16)
-        .collect();
+    let per_colour = label_reps(rgb, &ids.reps, pal);
     ids.cid
         .par_iter()
         .with_min_len(1 << 16)

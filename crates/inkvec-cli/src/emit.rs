@@ -279,6 +279,20 @@ pub(crate) fn emit_color(doc: &ColorDoc, opts: &EmitOptions) -> String {
 
     write_layers(doc, decimals, &mut body);
 
+    if !opts.no_background && canvas_background(doc, &nest).is_none() {
+        let corner_bgs = corner_background_faces(doc, &nest);
+        if corner_bgs.len() > 1 {
+            if let Some(c) = flat_colour(doc, corner_bgs[0]) {
+                let hex = inkvec_trace::color::to_hex(c);
+                let (w_f, h_f) = (doc.w as f64, doc.h as f64);
+                let bg_rect = format!(
+                    "<rect id=\"canvas-bg\" x=\"-0.50\" y=\"-0.50\" width=\"{w_f:.2}\" height=\"{h_f:.2}\" fill=\"{hex}\"/>"
+                );
+                body.insert_str(0, &bg_rect);
+            }
+        }
+    }
+
     let defs_block = if defs.is_empty() {
         String::new()
     } else {
@@ -350,6 +364,20 @@ fn stack_faces(doc: &ColorDoc, opts: &EmitOptions, nest: &Nesting) -> Stacking {
         stack.dropped[bg] = true;
         if !is_clear(doc, bg) {
             punch_background_coloured(doc, nest, bg, &mut stack);
+        }
+    } else {
+        let corner_bgs = corner_background_faces(doc, nest);
+        if opts.no_background {
+            for &bg in &corner_bgs {
+                stack.dropped[bg] = true;
+                if !is_clear(doc, bg) {
+                    punch_background_coloured(doc, nest, bg, &mut stack);
+                }
+            }
+        } else if corner_bgs.len() > 1 {
+            for &bg in &corner_bgs {
+                stack.dropped[bg] = true;
+            }
         }
     }
     punch_transparent(doc, opts, nest, &mut stack);
@@ -475,6 +503,55 @@ fn canvas_background(doc: &ColorDoc, nest: &Nesting) -> Option<usize> {
             has_corner(x0, y0) && has_corner(x1, y0) && has_corner(x1, y1) && has_corner(x0, y1)
         })
     })
+}
+
+/// The top-level faces that together touch all four canvas corners with matching flat colour,
+/// representing a canvas background that was fragmented into multiple corner faces by a foreground shape.
+fn corner_background_faces(doc: &ColorDoc, nest: &Nesting) -> Vec<usize> {
+    let (order, outer, pts) = (doc.order, &nest.outer, &nest.pts);
+    let (x0, y0) = (-0.5, -0.5);
+    let (x1, y1) = (doc.w as f64 - 0.5, doc.h as f64 - 0.5);
+    let corners = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)];
+    let mut corner_faces = [None; 4];
+
+    for i in 0..order.len() {
+        if nest.parent[i].is_some() || outer[i].is_empty() || is_clear(doc, i) {
+            continue;
+        }
+        for (c_idx, &(cx, cy)) in corners.iter().enumerate() {
+            if corner_faces[c_idx].is_none() {
+                let touches = outer[i].iter().any(|&k| {
+                    pts[i][k].iter().any(|p| (p.x - cx).abs() <= 0.5 && (p.y - cy).abs() <= 0.5)
+                });
+                if touches {
+                    corner_faces[c_idx] = Some(i);
+                }
+            }
+        }
+    }
+
+    let [Some(f0), Some(f1), Some(f2), Some(f3)] = corner_faces else {
+        return Vec::new();
+    };
+
+    let Some(c0) = flat_colour(doc, f0) else {
+        return Vec::new();
+    };
+    let c1 = flat_colour(doc, f1);
+    let c2 = flat_colour(doc, f2);
+    let c3 = flat_colour(doc, f3);
+
+    if c1.is_some_and(|c| same_rgb(c0, c))
+        && c2.is_some_and(|c| same_rgb(c0, c))
+        && c3.is_some_and(|c| same_rgb(c0, c))
+    {
+        let mut set = vec![f0, f1, f2, f3];
+        set.sort_unstable();
+        set.dedup();
+        return set;
+    }
+
+    Vec::new()
 }
 
 /// With the canvas face `bg` knocked out, the faces of its colour that are holes in a

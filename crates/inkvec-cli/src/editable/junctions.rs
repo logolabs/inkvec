@@ -20,7 +20,7 @@ use inkvec_fit::curves::Segment;
 use inkvec_fit::primitives::PrimitiveFit;
 use inkvec_fit::FittedPath;
 
-use super::{chain_starts, guarded, EditStats};
+use super::EditStats;
 use crate::faces::FaceRings;
 
 /// Largest turn (degrees) at a junction that the pass makes smooth. The artists' joins
@@ -51,6 +51,35 @@ impl Side {
         match self.end {
             End::Start => fps[self.edge].start,
             End::Finish => fps[self.edge].end(),
+        }
+    }
+
+    fn set_node(&self, fps: &mut [FittedPath], p: Point) {
+        let fp = &mut fps[self.edge];
+        match self.end {
+            End::Start => fp.start = p,
+            End::Finish => {
+                if let Some(last) = fp.segments.last_mut() {
+                    match last {
+                        Segment::Line(e) => *e = p,
+                        Segment::Cubic(_, _, e) => *e = p,
+                        Segment::Arc { end, .. } => *end = p,
+                    }
+                }
+            }
+        }
+    }
+
+    fn other_node(&self, fps: &[FittedPath]) -> Option<Point> {
+        let fp = &fps[self.edge];
+        let (_, seg, start) = self.segment(fp)?;
+        let node = self.node(fps);
+        match (seg, self.end) {
+            (&Segment::Cubic(c1, _, e), End::Start) => first_distinct(node, &[c1, e]),
+            (&Segment::Cubic(_, c2, _), End::Finish) => first_distinct(node, &[c2, start]),
+            (&Segment::Line(e), End::Start) => first_distinct(node, &[e]),
+            (Segment::Line(_), End::Finish) => first_distinct(node, &[start]),
+            (Segment::Arc { .. }, _) => None,
         }
     }
 
@@ -211,13 +240,24 @@ pub(super) fn pass_junctions(
 fn smooth_join(a: Side, b: Side, fps: &mut [FittedPath], polys: &[Polyline], st: &mut EditStats) {
     let debug = inkvec_core::env::flag("INKVEC_EDIT_DEBUG");
     let gap = a.node(fps).dist(b.node(fps));
-    if gap > 1e-6 {
+    if gap > 0.5 {
         crate::diag::debug(debug, || {
             format!("    junction: ends {gap:.3} px apart -- skipped")
         });
         return;
     }
+    let saved = (fps[a.edge].clone(), fps[b.edge].clone());
+    if gap > 1e-6 {
+        let mid = Point::new(
+            0.5 * (a.node(fps).x + b.node(fps).x),
+            0.5 * (a.node(fps).y + b.node(fps).y),
+        );
+        a.set_node(fps, mid);
+        b.set_node(fps, mid);
+    }
     let (Some(da), Some(db)) = (a.direction(fps), b.direction(fps)) else {
+        fps[a.edge] = saved.0;
+        fps[b.edge] = saved.1;
         return;
     };
     let cos = (da.x * db.x + da.y * db.y).clamp(-1.0, 1.0);
@@ -230,13 +270,90 @@ fn smooth_join(a: Side, b: Side, fps: &mut [FittedPath], polys: &[Polyline], st:
         )
     });
     if turn <= 1e-6 || turn > JUNCTION_G1_DEG {
+        fps[a.edge] = saved.0;
+        fps[b.edge] = saved.1;
         return;
     }
+    let check = |fps: &[FittedPath]| -> bool {
+        let (na, nb) = (&fps[a.edge], &fps[b.edge]);
+        let mut rings = vec![super::Touched {
+            pts: &polys[a.edge].points,
+            sigma: &polys[a.edge].sigma,
+            before: (saved.0.start, &saved.0.segments),
+            after: (na.start, &na.segments),
+        }];
+        if b.edge != a.edge {
+            rings.push(super::Touched {
+                pts: &polys[b.edge].points,
+                sigma: &polys[b.edge].sigma,
+                before: (saved.1.start, &saved.1.segments),
+                after: (nb.start, &nb.segments),
+            });
+        }
+        let slack = super::CURVE_SLACK;
+        let credit = if turn <= super::G1_SNAP_DEG { 3.0 } else { 2.5 };
+        super::priced(super::price::SMOOTH, &rings, credit).unwrap_or(false)
+            || [a.edge, b.edge].iter().all(|&e| {
+                let saved_fp = if e == a.edge { &saved.0 } else { &saved.1 };
+                let old = super::stray(
+                    &saved_fp.segments,
+                    &super::chain_starts(saved_fp),
+                    &polys[e].points,
+                    &polys[e].sigma,
+                );
+                let new = super::stray(
+                    &fps[e].segments,
+                    &super::chain_starts(&fps[e]),
+                    &polys[e].points,
+                    &polys[e].sigma,
+                );
+                new <= old.max(slack)
+            })
+    };
+
+    if a.is_line(fps) && b.is_line(fps) {
+        if turn > 15.0 {
+            fps[a.edge] = saved.0;
+            fps[b.edge] = saved.1;
+            return;
+        }
+        let (Some(p_a), Some(p_b)) = (a.other_node(fps), b.other_node(fps)) else {
+            fps[a.edge] = saved.0;
+            fps[b.edge] = saved.1;
+            return;
+        };
+        let c_x = p_b.x - p_a.x;
+        let c_y = p_b.y - p_a.y;
+        let c_len2 = c_x * c_x + c_y * c_y;
+        if c_len2 <= 1e-9 {
+            fps[a.edge] = saved.0;
+            fps[b.edge] = saved.1;
+            return;
+        }
+        let v = Point::new(
+            0.5 * (a.node(fps).x + b.node(fps).x),
+            0.5 * (a.node(fps).y + b.node(fps).y),
+        );
+        let t = ((v.x - p_a.x) * c_x + (v.y - p_a.y) * c_y) / c_len2;
+        let t_proj = t.clamp(0.01, 0.99);
+        let p_proj = Point::new(p_a.x + t_proj * c_x, p_a.y + t_proj * c_y);
+        a.set_node(fps, p_proj);
+        b.set_node(fps, p_proj);
+        if check(fps) {
+            st.junction_g1 += 1;
+        } else {
+            fps[a.edge] = saved.0;
+            fps[b.edge] = saved.1;
+            st.reverted += 1;
+        }
+        return;
+    }
+
     // A line's direction is fixed; a handle already exactly on an axis (the handle snaps ran
     // before this pass) keeps its snap; otherwise the two meet half way.
     let on_axis = |d: Vec2| d.x.abs() < 1e-12 || d.y.abs() < 1e-12;
     let target = match (a.is_line(fps), b.is_line(fps)) {
-        (true, true) => return,
+        (true, true) => unreachable!(),
         (true, false) => da,
         (false, true) => db,
         (false, false) if on_axis(da) && !on_axis(db) => da,
@@ -246,10 +363,13 @@ fn smooth_join(a: Side, b: Side, fps: &mut [FittedPath], polys: &[Polyline], st:
             y: da.y + db.y,
         }) {
             Some(t) => t,
-            None => return,
+            None => {
+                fps[a.edge] = saved.0;
+                fps[b.edge] = saved.1;
+                return;
+            }
         },
     };
-    let saved = (fps[a.edge].clone(), fps[b.edge].clone());
     let both_cubic = !a.is_line(fps) && !b.is_line(fps);
     let eq_len = if both_cubic {
         if let (Some(la), Some(lb)) = (a.handle_len(fps), b.handle_len(fps)) {
@@ -267,41 +387,19 @@ fn smooth_join(a: Side, b: Side, fps: &mut [FittedPath], polys: &[Polyline], st:
         None
     };
 
-    let check = |fps: &[FittedPath]| -> bool {
-        let (na, nb) = (&fps[a.edge], &fps[b.edge]);
-        let mut rings = vec![super::Touched {
-            pts: &polys[a.edge].points,
-            sigma: &polys[a.edge].sigma,
-            before: (saved.0.start, &saved.0.segments),
-            after: (na.start, &na.segments),
-        }];
-        if b.edge != a.edge {
-            rings.push(super::Touched {
-                pts: &polys[b.edge].points,
-                sigma: &polys[b.edge].sigma,
-                before: (saved.1.start, &saved.1.segments),
-                after: (nb.start, &nb.segments),
-            });
-        }
-        super::priced(super::price::SMOOTH, &rings, 1.0).unwrap_or_else(|| {
-            [a.edge, b.edge].iter().all(|&e| {
-                guarded(
-                    &fps[e].segments,
-                    &chain_starts(&fps[e]),
-                    &polys[e].points,
-                    &polys[e].sigma,
-                )
-            })
-        })
-    };
-
     let mut ok = false;
     if let Some(m) = eq_len {
-        if a.turn_to_len(fps, target, Some(m)) && b.turn_to_len(fps, target, Some(m)) && check(fps) {
-            ok = true;
-        } else {
-            fps[a.edge] = saved.0.clone();
-            fps[b.edge] = saved.1.clone();
+        if let (Some(la), Some(lb)) = (a.handle_len(fps), b.handle_len(fps)) {
+            for frac in [1.0, 0.75, 0.50] {
+                let target_a = la + frac * (m - la);
+                let target_b = lb + frac * (m - lb);
+                if a.turn_to_len(fps, target, Some(target_a)) && b.turn_to_len(fps, target, Some(target_b)) && check(fps) {
+                    ok = true;
+                    break;
+                }
+                fps[a.edge] = saved.0.clone();
+                fps[b.edge] = saved.1.clone();
+            }
         }
     }
     if !ok {

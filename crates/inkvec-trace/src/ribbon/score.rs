@@ -33,7 +33,7 @@ use inkvec_fit::curves::{arc_ellipse_center, Segment};
 use inkvec_fit::FittedPath;
 
 use super::boundary::Boundary;
-use super::grid::SegGrid;
+use super::grid::{point_segment, SegGrid};
 use super::join::Style;
 use super::refine::distances;
 use super::Centreline;
@@ -54,14 +54,17 @@ pub struct Score {
     pub outliers: usize,
 }
 
-/// Append `path` to `out` as line segments no longer than `step` px (closed paths get
-/// their closing segment when the last segment does not already end at the start).
+/// Append `path` to `out` as curvature-adaptive line chords calibrated to `step` px
+/// (closed paths get their closing segment when the last segment does not already end at
+/// the start).
 ///
-/// Lines are one segment; cubics are evaluated at `n = ceil(L/step)` equal steps of `t`,
-/// with `L` the control polygon's length (an upper bound on the arc length); arcs are
-/// converted to centre form (SVG appendix F.6.5, [`arc_ellipse_center`]) and stepped in
-/// angle by the same rule on their span.
+/// Lines are one segment; cubics adaptively subdivide via de Casteljau + Wang's formula
+/// so nearly-straight cubics collapse to a single chord while curved spans stay within
+/// chord tolerance `(0.002 * step).clamp(1e-6, 0.02)` px; arcs convert to centre form
+/// (SVG appendix F.6.5, [`arc_ellipse_center`]) and step in equal angles bounded by the
+/// same sagitta tolerance.
 pub(crate) fn flatten(path: &FittedPath, step: f64, out: &mut Vec<(Point, Point)>) {
+    let tol = (0.002 * step.max(1e-6)).clamp(1e-6, 0.02);
     let mut cur = path.start;
     let mut push = |a: Point, b: Point| {
         if a.dist(b) > 1e-12 {
@@ -75,21 +78,7 @@ pub(crate) fn flatten(path: &FittedPath, step: f64, out: &mut Vec<(Point, Point)
                 cur = p;
             }
             Segment::Cubic(c1, c2, p) => {
-                let l = cur.dist(c1) + c1.dist(c2) + c2.dist(p);
-                let n = ((l / step).ceil() as usize).clamp(1, 4096);
-                let mut prev = cur;
-                for i in 1..=n {
-                    let t = i as f64 / n as f64;
-                    let mt = 1.0 - t;
-                    let (b0, b1, b2, b3) =
-                        (mt * mt * mt, 3.0 * mt * mt * t, 3.0 * mt * t * t, t * t * t);
-                    let q = Point::new(
-                        b0 * cur.x + b1 * c1.x + b2 * c2.x + b3 * p.x,
-                        b0 * cur.y + b1 * c1.y + b2 * c2.y + b3 * p.y,
-                    );
-                    push(prev, q);
-                    prev = q;
-                }
+                flatten_cubic(cur, c1, c2, p, tol, &mut push);
                 cur = p;
             }
             Segment::Arc {
@@ -101,7 +90,13 @@ pub(crate) fn flatten(path: &FittedPath, step: f64, out: &mut Vec<(Point, Point)
                 end,
             } => {
                 let f = arc_ellipse_center(cur, rx, ry, phi, large_arc, sweep, end);
-                let n = ((arc_length(&f) / step).ceil() as usize).clamp(1, 4096);
+                let r = f.rx.abs().max(f.ry.abs());
+                let n = if f.delta == 0.0 || r <= tol {
+                    1
+                } else {
+                    let s = 2.0 * (1.0 - tol / r).clamp(-1.0, 1.0).acos();
+                    ((f.delta.abs() / s).ceil() as usize).clamp(1, 4096)
+                };
                 let mut prev = cur;
                 for i in 1..n {
                     let q = f.at(f.theta1 + f.delta * i as f64 / n as f64);
@@ -118,27 +113,69 @@ pub(crate) fn flatten(path: &FittedPath, step: f64, out: &mut Vec<(Point, Point)
     }
 }
 
-/// The length of the arc `f`, px, for choosing a step count: exactly `rx·|δ|` for a
-/// circle's, and for an ellipse's the length of the 32-chord polygon inscribed in it
-/// (short of the arc by about `κ·ℓ³/24` per chord of length `ℓ`, negligible here).
-///
-/// `ArcFrame::span`, `max(rx, ry)·|δ|`, bounds the length from above but by the ratio of the
-/// radii: the curve fitter's elliptical arcs on lucide `vegan` at 512 px (rx 5461 px, ry
-/// 704 px) flattened into ten thousand quarter-pixel pieces each, most of them a few
-/// hundredths of a pixel long, and every measurement of the boundary walked them.
-fn arc_length(f: &inkvec_fit::curves::ArcFrame) -> f64 {
-    if (f.rx - f.ry).abs() <= 1e-9 * f.rx.abs().max(1.0) {
-        return f.span();
+/// Flatten cubic `[p0, c1, c2, p3]` within chord error `tol` using a hybrid of
+/// de Casteljau flatness subdivision and Wang's analytical derivative bound.
+fn flatten_cubic(
+    p0: Point,
+    c1: Point,
+    c2: Point,
+    p3: Point,
+    tol: f64,
+    push: &mut impl FnMut(Point, Point),
+) {
+    const MAX_DEPTH: u8 = 14;
+    let mut stack = [([Point::new(0.0, 0.0); 4], 0u8); 16];
+    stack[0] = ([p0, c1, c2, p3], 0);
+    let mut sp = 1usize;
+    let mut prev = p0;
+
+    while sp > 0 {
+        sp -= 1;
+        let (q, depth) = stack[sp];
+        let flat = point_segment(q[1], q[0], q[3])
+            .0
+            .max(point_segment(q[2], q[0], q[3]).0);
+        if 0.75 * flat <= tol || !flat.is_finite() {
+            push(prev, q[3]);
+            prev = q[3];
+            continue;
+        }
+        let d1x = q[0].x - 2.0 * q[1].x + q[2].x;
+        let d1y = q[0].y - 2.0 * q[1].y + q[2].y;
+        let d2x = q[1].x - 2.0 * q[2].x + q[3].x;
+        let d2y = q[1].y - 2.0 * q[2].y + q[3].y;
+        let max_d = (d1x * d1x + d1y * d1y).max(d2x * d2x + d2y * d2y).sqrt();
+        let n_wang = ((0.75 * max_d / tol).sqrt().ceil() as usize).clamp(1, 4096);
+        if n_wang <= 8 || depth >= MAX_DEPTH {
+            let n = if depth >= MAX_DEPTH {
+                n_wang.min(64)
+            } else {
+                n_wang
+            };
+            for i in 1..n {
+                let t = i as f64 / n as f64;
+                let mt = 1.0 - t;
+                let (b0, b1, b2, b3) =
+                    (mt * mt * mt, 3.0 * mt * mt * t, 3.0 * mt * t * t, t * t * t);
+                let pt = Point::new(
+                    b0 * q[0].x + b1 * q[1].x + b2 * q[2].x + b3 * q[3].x,
+                    b0 * q[0].y + b1 * q[1].y + b2 * q[2].y + b3 * q[3].y,
+                );
+                push(prev, pt);
+                prev = pt;
+            }
+            push(prev, q[3]);
+            prev = q[3];
+            continue;
+        }
+        let mid = |a: Point, b: Point| Point::new(0.5 * (a.x + b.x), 0.5 * (a.y + b.y));
+        let (p01, p12, p23) = (mid(q[0], q[1]), mid(q[1], q[2]), mid(q[2], q[3]));
+        let (p012, p123) = (mid(p01, p12), mid(p12, p23));
+        let m = mid(p012, p123);
+        stack[sp] = ([m, p123, p23, q[3]], depth + 1);
+        stack[sp + 1] = ([q[0], p01, p012, m], depth + 1);
+        sp += 2;
     }
-    let m = 32;
-    let mut prev = f.at(f.theta1);
-    let mut len = 0.0;
-    for i in 1..=m {
-        let q = f.at(f.theta1 + f.delta * i as f64 / m as f64);
-        len += prev.dist(q);
-        prev = q;
-    }
-    len
 }
 
 /// Score the centrelines `lines` (joined by `join`) against boundary `b`, starting from
@@ -372,5 +409,290 @@ mod tests {
         // A round join leaves the outer corner (22, -2) at sqrt(8) - 2 = 0.83 px.
         let r = score(&b, &[line], 4.0, Some(2.0), Join::Round.into());
         assert!((r.worst - (8f64.sqrt() - 2.0)).abs() < 1e-6, "round {r:?}");
+    }
+
+    fn flatten_uniform_ref(path: &FittedPath, step: f64, out: &mut Vec<(Point, Point)>) {
+        let mut cur = path.start;
+        let mut push = |a: Point, b: Point| {
+            if a.dist(b) > 1e-12 {
+                out.push((a, b));
+            }
+        };
+        for s in &path.segments {
+            match *s {
+                Segment::Line(p) => {
+                    push(cur, p);
+                    cur = p;
+                }
+                Segment::Cubic(c1, c2, p) => {
+                    let l = cur.dist(c1) + c1.dist(c2) + c2.dist(p);
+                    let n = ((l / step).ceil() as usize).clamp(1, 4096);
+                    let mut prev = cur;
+                    for i in 1..=n {
+                        let t = i as f64 / n as f64;
+                        let mt = 1.0 - t;
+                        let (b0, b1, b2, b3) =
+                            (mt * mt * mt, 3.0 * mt * mt * t, 3.0 * mt * t * t, t * t * t);
+                        let q = Point::new(
+                            b0 * cur.x + b1 * c1.x + b2 * c2.x + b3 * p.x,
+                            b0 * cur.y + b1 * c1.y + b2 * c2.y + b3 * p.y,
+                        );
+                        push(prev, q);
+                        prev = q;
+                    }
+                    cur = p;
+                }
+                Segment::Arc {
+                    rx,
+                    ry,
+                    phi,
+                    large_arc,
+                    sweep,
+                    end,
+                } => {
+                    let f = arc_ellipse_center(cur, rx, ry, phi, large_arc, sweep, end);
+                    let span = if (f.rx - f.ry).abs() <= 1e-9 * f.rx.abs().max(1.0) {
+                        f.span()
+                    } else {
+                        let mut prev = f.at(f.theta1);
+                        let mut len = 0.0;
+                        for i in 1..=32 {
+                            let q = f.at(f.theta1 + f.delta * i as f64 / 32.0);
+                            len += prev.dist(q);
+                            prev = q;
+                        }
+                        len
+                    };
+                    let n = ((span / step).ceil() as usize).clamp(1, 4096);
+                    let mut prev = cur;
+                    for i in 1..n {
+                        let q = f.at(f.theta1 + f.delta * i as f64 / n as f64);
+                        push(prev, q);
+                        prev = q;
+                    }
+                    push(prev, end);
+                    cur = end;
+                }
+            }
+        }
+        if path.closed {
+            push(cur, path.start);
+        }
+    }
+
+    fn path_chi2_ref(pts: &[Point], sigma: &[f64], path: &FittedPath) -> f64 {
+        let mut segs = Vec::new();
+        flatten_uniform_ref(path, 0.1, &mut segs);
+        if segs.is_empty() {
+            return f64::INFINITY;
+        }
+        let grid = SegGrid::new(&segs, 2.0);
+        pts.iter()
+            .enumerate()
+            .map(|(k, &p)| {
+                let d = grid.nearest(p, 1e6).map_or(1e6, |n| n.d);
+                let s = sigma.get(k).copied().unwrap_or(0.5).max(1e-3);
+                (d / s) * (d / s)
+            })
+            .sum()
+    }
+
+    fn eval_cubic(p0: Point, c1: Point, c2: Point, p3: Point, t: f64) -> Point {
+        let mt = 1.0 - t;
+        let (b0, b1, b2, b3) = (mt * mt * mt, 3.0 * mt * mt * t, 3.0 * mt * t * t, t * t * t);
+        Point::new(
+            b0 * p0.x + b1 * c1.x + b2 * c2.x + b3 * p3.x,
+            b0 * p0.y + b1 * c1.y + b2 * c2.y + b3 * p3.y,
+        )
+    }
+
+    fn sample_cubic_pts(
+        p0: Point,
+        c1: Point,
+        c2: Point,
+        p3: Point,
+        n: usize,
+        jitter: f64,
+    ) -> Vec<Point> {
+        (0..n)
+            .map(|i| {
+                let p = eval_cubic(p0, c1, c2, p3, i as f64 / (n - 1) as f64);
+                Point::new(
+                    p.x + 0.04,
+                    p.y + jitter * if i % 2 == 0 { 1.0 } else { -1.0 },
+                )
+            })
+            .collect()
+    }
+
+    fn sample_test_paths() -> Vec<(&'static str, FittedPath, Vec<Point>, Vec<f64>)> {
+        let straight = FittedPath {
+            start: Point::new(0.0, 0.0),
+            segments: vec![Segment::Cubic(
+                Point::new(40.0, 13.0),
+                Point::new(80.0, 26.0),
+                Point::new(120.0, 39.0),
+            )],
+            closed: false,
+        };
+        let straight_pts: Vec<Point> = (0..120)
+            .map(|i| {
+                let t = i as f64 / 119.0;
+                Point::new(120.0 * t + 0.08 * (i as f64 * 0.7).sin(), 39.0 * t - 0.08)
+            })
+            .collect();
+
+        let (p0, c1, c2, p3) = (
+            Point::new(0.0, 0.0),
+            Point::new(30.0, 0.6),
+            Point::new(70.0, 0.8),
+            Point::new(100.0, 0.0),
+        );
+        let (d1, d2, q3) = (
+            Point::new(120.0, 12.0),
+            Point::new(140.0, -12.0),
+            Point::new(160.0, 0.0),
+        );
+        let gentle = FittedPath {
+            start: p0,
+            segments: vec![Segment::Cubic(c1, c2, p3), Segment::Cubic(d1, d2, q3)],
+            closed: false,
+        };
+        let mut gentle_pts = sample_cubic_pts(p0, c1, c2, p3, 80, 0.07);
+        gentle_pts.extend(sample_cubic_pts(p3, d1, d2, q3, 80, -0.06));
+
+        let closed_mix = FittedPath {
+            start: Point::new(10.0, 10.0),
+            segments: vec![
+                Segment::Cubic(
+                    Point::new(40.0, 10.0),
+                    Point::new(70.0, 14.0),
+                    Point::new(90.0, 30.0),
+                ),
+                Segment::Arc {
+                    rx: 25.0,
+                    ry: 15.0,
+                    phi: 0.3,
+                    large_arc: false,
+                    sweep: true,
+                    end: Point::new(40.0, 50.0),
+                },
+                Segment::Line(Point::new(10.0, 40.0)),
+            ],
+            closed: true,
+        };
+        let mix_pts: Vec<Point> = (0..100)
+            .map(|i| {
+                let a = std::f64::consts::TAU * i as f64 / 100.0;
+                Point::new(48.0 + 36.0 * a.cos(), 30.0 + 18.0 * a.sin())
+            })
+            .collect();
+
+        let mixed_arcs = FittedPath {
+            start: Point::new(0.0, 0.0),
+            segments: vec![
+                Segment::Cubic(
+                    Point::new(50.0, 0.1),
+                    Point::new(99.0, 0.2),
+                    Point::new(100.0, 10.0),
+                ),
+                Segment::Arc {
+                    rx: 300.0,
+                    ry: 120.0,
+                    phi: 0.0,
+                    large_arc: false,
+                    sweep: true,
+                    end: Point::new(0.0, 40.0),
+                },
+            ],
+            closed: false,
+        };
+        let arc_pts: Vec<Point> = (0..90)
+            .map(|i| {
+                let t = i as f64 / 89.0;
+                Point::new(100.0 * t, 10.0 + 25.0 * t + 0.1 * (i as f64).cos())
+            })
+            .collect();
+
+        let sigma = vec![0.05; 200];
+        vec![
+            ("straight_cubic", straight, straight_pts, sigma.clone()),
+            ("gentle_plus_s", gentle, gentle_pts, sigma.clone()),
+            ("closed_mix", closed_mix, mix_pts, sigma.clone()),
+            ("hook_plus_large_arc", mixed_arcs, arc_pts, sigma),
+        ]
+    }
+
+    #[test]
+    fn adaptive_flatten_matches_uniform_chi2_and_reduces_segments() {
+        // Straight cubic collapses to 1 segment instead of hundreds.
+        let straight = FittedPath {
+            start: Point::new(0.0, 0.0),
+            segments: vec![Segment::Cubic(
+                Point::new(40.0, 13.0),
+                Point::new(80.0, 26.0),
+                Point::new(120.0, 39.0),
+            )],
+            closed: false,
+        };
+        let mut adaptive = Vec::new();
+        let mut uniform = Vec::new();
+        flatten(&straight, 0.1, &mut adaptive);
+        flatten_uniform_ref(&straight, 0.1, &mut uniform);
+        assert_eq!(adaptive.len(), 1);
+        assert!(uniform.len() > 1000, "uniform len={}", uniform.len());
+
+        // Foldback / self-loop cubic preserves geometric overshoot outside chord [0, 10].
+        let foldback = FittedPath {
+            start: Point::new(0.0, 0.0),
+            segments: vec![Segment::Cubic(
+                Point::new(40.0, 0.0),
+                Point::new(-30.0, 0.0),
+                Point::new(10.0, 0.0),
+            )],
+            closed: false,
+        };
+        let mut fb_segs = Vec::new();
+        flatten(&foldback, 0.1, &mut fb_segs);
+        let max_x = fb_segs
+            .iter()
+            .flat_map(|&(a, b)| [a.x, b.x])
+            .fold(f64::MIN, f64::max);
+        assert!(max_x > 12.5, "foldback should preserve overshoot: {max_x}");
+
+        let cases = sample_test_paths();
+        let mut max_rel_chi2 = 0.0f64;
+        for (name, path, pts, sigma) in &cases {
+            let mut s_new = Vec::new();
+            let mut s_old = Vec::new();
+            flatten(path, 0.1, &mut s_new);
+            flatten_uniform_ref(path, 0.1, &mut s_old);
+            assert!(
+                s_new.len() < s_old.len(),
+                "{name}: new {} >= old {}",
+                s_new.len(),
+                s_old.len()
+            );
+
+            let c_new = path_chi2(pts, sigma, path);
+            let c_old = path_chi2_ref(pts, sigma, path);
+            let rel = (c_new - c_old).abs() / c_old.max(1.0);
+            max_rel_chi2 = max_rel_chi2.max(rel);
+            assert!(
+                rel < 5e-3,
+                "{name}: path_chi2 diff too high: new={c_new} old={c_old} rel={rel:.4e}"
+            );
+
+            // Model-selection objective agreement against a single-chord baseline path.
+            let alt = FittedPath {
+                start: path.start,
+                segments: vec![Segment::Line(pts[pts.len() / 2])],
+                closed: path.closed,
+            };
+            let d_new = (0.5 * c_new + 4.0) < (0.5 * path_chi2(pts, sigma, &alt) + 2.0);
+            let d_old = (0.5 * c_old + 4.0) < (0.5 * path_chi2_ref(pts, sigma, &alt) + 2.0);
+            assert_eq!(d_new, d_old, "{name}: decision mismatch");
+        }
+        assert!(max_rel_chi2 < 5e-3);
     }
 }

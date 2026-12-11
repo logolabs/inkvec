@@ -153,6 +153,25 @@ pub struct Args {
     /// a re-saved screenshot, an export from a chat app -- where the file no longer
     /// admits what was done to it.
     pub lossy: inkvec_sr::Mode,
+    /// True when the caller explicitly passed `--lossy` on the command line (so an automatic
+    /// intake gate respects an explicit `--lossy off`).
+    pub lossy_explicit: bool,
+    /// Trained forensic intake gate (`SpecPhaseIntakeNet v2`): scores 16 native-resolution
+    /// `64x64` patches to distinguish clean vector renders from JPEG/WebP/VAE/blur/dither
+    /// inputs (even when re-saved as PNG), steering `--lossy auto` and `--restore auto`
+    /// without a probe trace. `None` defaults to `Auto` in Quality mode when compiled with
+    /// `restore-model` and weights are present, else `Off`.
+    pub intake_gate: Option<inkvec_restore::Mode>,
+    /// Explicit path to `intake_gate_v2.onnx`; falls back to `INKVEC_INTAKE_GATE_ONNX`,
+    /// beside the executable, or `crates/inkvec-restore/models/intake_gate_v2.onnx`.
+    pub intake_gate_weights: Option<PathBuf>,
+    /// Use the trained neural node placer (`node_placer_v2.onnx`) to propose artist-style
+    /// anchor placement and tangents on each boundary, refitted analytically and strictly
+    /// guarded by exact two-sided MDL + max-deviation against the baseline fit.
+    pub node_placer: bool,
+    /// Explicit path to `node_placer_v2.onnx`; falls back to `INKVEC_NODE_PLACER_ONNX`,
+    /// beside the executable, or `crates/inkvec-restore/models/node_placer_v2.onnx`.
+    pub node_placer_weights: Option<PathBuf>,
     /// Set by the restorer pre-pass, never on the command line: the raster being traced came
     /// out of the restorer, so the codec damage `lossy` stands for is gone (see
     /// `inkvec_trace::ColorOptions::restored`).
@@ -261,6 +280,16 @@ impl Args {
             None => inkvec_restore::Mode::Off,
         }
     }
+    /// The forensic intake gate's mode: `intake_gate` when given, else `Auto` in Quality
+    /// mode when this build has ONNX Runtime (`restore-model`) and `Off` otherwise.
+    pub fn intake_gate_mode(&self) -> inkvec_restore::Mode {
+        let can_gate = cfg!(feature = "restore-model");
+        match self.intake_gate {
+            Some(m) => m,
+            None if self.mode == TraceMode::Quality && can_gate => inkvec_restore::Mode::Auto,
+            None => inkvec_restore::Mode::Off,
+        }
+    }
 }
 
 impl Default for Args {
@@ -299,6 +328,11 @@ impl Default for Args {
             merge_colors: Vec::new(),
             quiet: true,
             lossy: inkvec_sr::Mode::Auto,
+            lossy_explicit: false,
+            intake_gate: None,
+            intake_gate_weights: None,
+            node_placer: false,
+            node_placer_weights: None,
             restored: false,
             sr: inkvec_sr::Mode::Off,
             sr_threshold: inkvec_sr::detect::DEGRADED_RESIDUAL,
@@ -583,6 +617,14 @@ RESTORER PRE-PASS:
                             and `{out}` are replaced with PNG paths; the command
                             must write a same-size image. Quote a program path
                             that contains spaces.
+        --intake-gate <mode>      auto  run SpecPhaseIntakeNet v2 when weights exist
+                                        (default in quality mode with restore-model)
+                                  on    require SpecPhaseIntakeNet v2
+                                  off   disable the neural intake gate
+        --intake-gate-weights <file>  Path to intake_gate_v2.onnx; else INKVEC_INTAKE_GATE_ONNX
+        --node-placer       Propose artist-style Bézier anchors with node_placer_v2.onnx,
+                            strictly guarded by exact two-sided MDL fidelity
+        --node-placer-weights <file>  Path to node_placer_v2.onnx; else INKVEC_NODE_PLACER_ONNX
 
 INTAKE SCALE (opt-in; trades structural accuracy for speed):
     Thresholds here are in pixels and were tuned where one pixel was one unit of
@@ -661,7 +703,30 @@ pub(crate) fn parse_args_from(mut it: impl Iterator<Item = String>) -> Result<Ar
                 let v = it.next().ok_or("--lossy needs auto, on or off")?;
                 a.lossy = v
                     .parse()
-                    .map_err(|_| format!("unknown lossy mode {v:?}; want auto, on or off"))?
+                    .map_err(|_| format!("unknown lossy mode {v:?}; want auto, on or off"))?;
+                a.lossy_explicit = true;
+            }
+            "--intake-gate" => {
+                a.intake_gate = Some(
+                    it.next()
+                        .ok_or("--intake-gate needs auto, on or off")?
+                        .parse()?,
+                )
+            }
+            "--intake-gate-weights" => {
+                a.intake_gate_weights = Some(
+                    it.next()
+                        .ok_or("--intake-gate-weights needs a file")?
+                        .into(),
+                )
+            }
+            "--node-placer" => a.node_placer = true,
+            "--node-placer-weights" => {
+                a.node_placer_weights = Some(
+                    it.next()
+                        .ok_or("--node-placer-weights needs a file")?
+                        .into(),
+                )
             }
             "--sr" => a.sr = it.next().ok_or("--sr needs auto, on or off")?.parse()?,
             "--sr-threshold" => a.sr_threshold = parse_value(&mut it, "--sr-threshold")?,
@@ -1008,6 +1073,10 @@ mod tests {
             --restore-threshold 0.03 \
             --restore-weights w.onnx \
             --restore-command my_restore \
+            --intake-gate on \
+            --intake-gate-weights ig.onnx \
+            --node-placer \
+            --node-placer-weights np.onnx \
             --no-gradients \
             --no-repair \
             --merge 0.02";
@@ -1040,6 +1109,10 @@ mod tests {
         assert_eq!(a.restore_threshold, 0.03);
         assert_eq!(a.restore_weights, Some(PathBuf::from("w.onnx")));
         assert_eq!(a.restore_command.as_deref(), Some("my_restore"));
+        assert!(matches!(a.intake_gate, Some(inkvec_restore::Mode::On)));
+        assert_eq!(a.intake_gate_weights, Some(PathBuf::from("ig.onnx")));
+        assert!(a.node_placer);
+        assert_eq!(a.node_placer_weights, Some(PathBuf::from("np.onnx")));
         assert!(a.no_gradients && a.no_repair);
         assert_eq!(a.merge_distance, 0.02);
     }

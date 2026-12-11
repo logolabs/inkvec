@@ -12,28 +12,8 @@ fn band_problem<'a>(
     rgb: &'a [[f32; 3]],
     face: &'a [FillModel],
 ) -> Problem<'a> {
-    let (w, h) = (map.width, map.height);
-    let mut p = Problem {
-        map,
-        vars,
-        rgb,
-        face,
-        w,
-        h,
-        pieces: Vec::new(),
-        head: vec![-1; w * h],
-        vhead: vec![-1; h],
-        touched: Vec::new(),
-        spare: Vec::new(),
-        scratch: Scratch::default(),
-        alpha: None,
-        w_kink: 0.0,
-        w_anchor: 0.0,
-        band: None,
-        bscratch: Default::default(),
-        band_norm: (0.0, 0.0),
-        active: None,
-    };
+    let mut p = Problem::new(map, vars, rgb, face, None);
+    p.data.w_kink = 0.0;
     assert!(
         super::setup(&mut p),
         "a small map is within the table budget"
@@ -49,28 +29,9 @@ fn bare_problem<'a>(
     face: &'a [FillModel],
     alpha: Option<(&'a [f32], &'a [f32])>,
 ) -> Problem<'a> {
-    let (w, h) = (map.width, map.height);
-    Problem {
-        map,
-        vars,
-        rgb,
-        face,
-        w,
-        h,
-        pieces: Vec::new(),
-        head: vec![-1; w * h],
-        vhead: vec![-1; h],
-        touched: Vec::new(),
-        spare: Vec::new(),
-        scratch: Scratch::default(),
-        alpha,
-        w_kink: 0.0,
-        w_anchor: 0.0,
-        band: None,
-        bscratch: Default::default(),
-        band_norm: (0.0, 0.0),
-        active: None,
-    }
+    let mut p = Problem::new(map, vars, rgb, face, alpha);
+    p.data.w_kink = 0.0;
+    p
 }
 
 /// One-pixel vertical stripes of `k` alternating faces: the shape whose band covers whole
@@ -100,7 +61,7 @@ fn the_table_budget_counts_exactly_what_is_allocated() {
         for alpha in [None, Some((&img_a[..], &opacity[..]))] {
             let mut p = bare_problem(map, vars, rgb, face, alpha);
             assert!(super::setup_within(&mut p, u64::MAX));
-            let band = p.band.as_ref().unwrap();
+            let band = p.data.band.as_ref().unwrap();
             let counted: u64 = band
                 .runs
                 .iter()
@@ -120,7 +81,7 @@ fn a_band_over_the_table_budget_is_not_set_up() {
     let (map, vars, rgb, face) = stripes(40, 12, 40);
     let mut p = bare_problem(&map, &vars, &rgb, &face, None);
     assert!(super::setup_within(&mut p, u64::MAX));
-    let band = p.band.as_ref().unwrap();
+    let band = p.data.band.as_ref().unwrap();
     let total: u64 = band
         .runs
         .iter()
@@ -142,7 +103,7 @@ fn a_band_over_the_table_budget_is_not_set_up() {
         !super::setup_within(&mut over, total - 1),
         "one byte over is refused"
     );
-    assert!(over.band.is_none());
+    assert!(over.data.band.is_none());
 }
 
 /// The budget is its floor up to about 2900 x 2900 px, then 32 bytes a pixel, and the
@@ -291,8 +252,8 @@ fn the_band_gradient_matches_finite_differences() {
     for _ in 0..3 {
         let (map, vars, rgb, face) = three_faces(&mut rng);
         let mut prob = band_problem(&map, &vars, &rgb, &face);
-        prob.w_kink = 0.2;
-        prob.w_anchor = 0.1;
+        prob.data.w_kink = 0.2;
+        prob.data.w_anchor = 0.1;
         let n = vars.start.len();
         let pos: Vec<Point> = vars
             .start
@@ -395,8 +356,8 @@ fn stretches_summed_at_once_equal_the_pixel_by_pixel_sum() {
             .collect();
         let mut g_fast = vec![Point::new(0.0, 0.0); n];
         prob.bucket_band(&pos);
-        let band = prob.band.take().unwrap();
-        let mut bs = std::mem::take(&mut prob.bscratch);
+        let band = prob.data.band.take().unwrap();
+        let mut bs = std::mem::take(&mut prob.eval.bscratch);
         let e_fast = prob.band_data(&band, &pos, &mut bs, Some(&mut g_fast));
         let mut g_cells = vec![Point::new(0.0, 0.0); n];
         let e_cells = prob.band_data_cells(&band, &pos, Some(&mut g_cells));
@@ -410,5 +371,198 @@ fn stretches_summed_at_once_equal_the_pixel_by_pixel_sum() {
                 "{a:?} vs {b:?}"
             );
         }
+    }
+}
+
+#[test]
+fn tricky_gridlines_virtual_left_and_displaced_cells_match_cell_ref() {
+    use crate::planar::Edge;
+    let (w, h) = (14usize, 10usize);
+    let mk = |pts: Vec<Point>, l: u16, r: u16, nodes: (u32, u32), closed: bool| {
+        let n = pts.len();
+        Edge {
+            points: pts,
+            sigma: vec![0.5; n],
+            left: l,
+            right: r,
+            start_node: nodes.0,
+            end_node: nodes.1,
+            closed,
+            lambda_scale: 1.0,
+        }
+    };
+    let map = PlanarMap {
+        edges: vec![
+            // Left virtual strip (`px < 0.0`) + col 0 crossing, touching gridlines.
+            mk(
+                vec![Point::new(-0.2, -0.5), Point::new(0.4, 9.5)],
+                1,
+                0,
+                (0, 1),
+                false,
+            ),
+            // Exact half-integer vertical & horizontal gridlines + grid intersection (4.5, 4.5).
+            mk(
+                vec![
+                    Point::new(4.5, 1.5),
+                    Point::new(4.5, 4.5),
+                    Point::new(7.5, 4.5),
+                    Point::new(7.5, 1.5),
+                ],
+                2,
+                0,
+                (2, 2),
+                true,
+            ),
+            // Oblique crossing through (10.5, 5.5).
+            mk(
+                vec![Point::new(9.2, 4.2), Point::new(11.8, 6.8)],
+                0,
+                2,
+                (3, 4),
+                false,
+            ),
+        ],
+        width: w,
+        height: h,
+        n_labels: 3,
+    };
+    let mut vars = build_vars(&map);
+    super::pin_frame(&map, &mut vars);
+    let rgb: Vec<[f32; 3]> = (0..w * h)
+        .map(|i| [(i % w) as f32 / w as f32, (i / w) as f32 / h as f32, 0.4])
+        .collect();
+    let face = [
+        FillModel::Flat([0.2, 0.3, 0.4]),
+        FillModel::Flat([0.9, 0.2, 0.1]),
+        FillModel::Flat([0.1, 0.8, 0.5]),
+    ];
+    let mut prob = band_problem(&map, &vars, &rgb, &face);
+    let n = vars.start.len();
+    // Perturb vertices including pushing virtual piece further left (`px < 0`) and displacing
+    // pieces onto half-integer borders up to ~0.95 px from start (hitting nearest-band fallback).
+    for step in [0.0, 0.95, -0.95] {
+        let pos: Vec<Point> = vars
+            .start
+            .iter()
+            .enumerate()
+            .map(|(v, &p)| {
+                let dx = if vars.pin[v] & 1 != 0 { 0.0 } else { step };
+                let dy = if vars.pin[v] & 2 != 0 {
+                    0.0
+                } else {
+                    0.45 * step
+                };
+                Point::new(p.x + dx, p.y + dy)
+            })
+            .collect();
+        let mut g_fast = vec![Point::new(0.0, 0.0); n];
+        prob.bucket_band(&pos);
+        let band = prob.data.band.take().unwrap();
+        let mut bs = std::mem::take(&mut prob.eval.bscratch);
+        let e_fast = prob.band_data(&band, &pos, &mut bs, Some(&mut g_fast));
+        let mut g_cells = vec![Point::new(0.0, 0.0); n];
+        let e_cells = prob.band_data_cells(&band, &pos, Some(&mut g_cells));
+        prob.data.band = Some(band);
+        prob.eval.bscratch = bs;
+        assert!(
+            (e_fast - e_cells).abs() < 1e-10 * (1.0 + e_cells.abs()),
+            "step={step}: {e_fast} vs {e_cells}"
+        );
+        for (a, b) in g_fast.iter().zip(&g_cells) {
+            assert!(
+                (a.x - b.x).abs() < 1e-9 && (a.y - b.y).abs() < 1e-9,
+                "step={step}: {a:?} vs {b:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn sparse_large_canvas_band_and_buckets_scale_with_boundary_length() {
+    use crate::planar::Edge;
+    let (w, h) = (1024usize, 1024usize);
+    let square = vec![
+        Point::new(500.2, 500.2),
+        Point::new(508.2, 500.2),
+        Point::new(508.2, 508.2),
+        Point::new(500.2, 508.2),
+    ];
+    let map = PlanarMap {
+        edges: vec![Edge {
+            sigma: vec![0.5; 4],
+            points: square,
+            left: 1,
+            right: 0,
+            start_node: 0,
+            end_node: 0,
+            closed: true,
+            lambda_scale: 1.0,
+        }],
+        width: w,
+        height: h,
+        n_labels: 2,
+    };
+    let vars = build_vars(&map);
+    let rgb = vec![[0.2f32; 3]; w * h];
+    let face = [FillModel::Flat([0.2; 3]), FillModel::Flat([0.8; 3])];
+    let mut prob = band_problem(&map, &vars, &rgb, &face);
+    let pos = vars.start.clone();
+    prob.energy(&pos, None);
+    let band = prob.data.band.as_ref().unwrap();
+    assert!(band.total_cells < 256, "cells={}", band.total_cells);
+    assert_eq!(
+        prob.eval.buckets.offsets.len(),
+        band.num_vruns + band.total_cells + 1
+    );
+    let (comps, _) = super::components_from_buckets(&prob.data, &prob.eval);
+    assert_eq!(comps.len(), 1);
+    assert_eq!(comps[0].total_cells, band.total_cells);
+}
+
+#[test]
+fn parallel_cells_band_data_matches_cell_ref() {
+    // 200x100 with 60 vertical stripes: band covers > 16,384 cells (`PARALLEL_CELLS` path).
+    let (w, h) = (200usize, 100usize);
+    let (map, vars, rgb, face) = stripes(w, h, 3);
+    let mut prob = band_problem(&map, &vars, &rgb, &face);
+    let total_cells = prob.data.band.as_ref().unwrap().total_cells;
+    assert!(total_cells >= 16_384, "total_cells={total_cells}");
+    let mut rng = Lcg(99);
+    let n = vars.start.len();
+    let pos: Vec<Point> = vars
+        .start
+        .iter()
+        .enumerate()
+        .map(|(v, &p)| {
+            let dx = if vars.pin[v] & 1 != 0 {
+                0.0
+            } else {
+                (rng.next() - 0.5) * 0.25
+            };
+            let dy = if vars.pin[v] & 2 != 0 {
+                0.0
+            } else {
+                (rng.next() - 0.5) * 0.25
+            };
+            Point::new(p.x + dx, p.y + dy)
+        })
+        .collect();
+    let mut g_fast = vec![Point::new(0.0, 0.0); n];
+    prob.bucket_band(&pos);
+    let band = prob.data.band.take().unwrap();
+    let mut bs = std::mem::take(&mut prob.eval.bscratch);
+    let e_fast = prob.band_data(&band, &pos, &mut bs, Some(&mut g_fast));
+    let mut g_cells = vec![Point::new(0.0, 0.0); n];
+    let e_cells = prob.band_data_cells(&band, &pos, Some(&mut g_cells));
+    assert!(
+        (e_fast - e_cells).abs() < 1e-9 * (1.0 + e_cells.abs()),
+        "{e_fast} vs {e_cells}"
+    );
+    for (a, b) in g_fast.iter().zip(&g_cells) {
+        assert!(
+            (a.x - b.x).abs() < 1e-8 && (a.y - b.y).abs() < 1e-8,
+            "{a:?} vs {b:?}"
+        );
     }
 }

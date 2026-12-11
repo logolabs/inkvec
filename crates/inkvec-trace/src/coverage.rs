@@ -361,22 +361,138 @@ pub fn estimate_noise(gray: &[f32], w: usize, h: usize) -> f64 {
 /// of the half-normal. The test reads the median it replaced here (it was
 /// `INKVEC_NOISE_MEDIAN=1`). The quantile is read by index `floor(n·at)` into the sorted
 /// `|L|` values, with no interpolation.
+/// Parallel threshold in pixels above which per-pixel luminance/vote/Laplacian loops fan
+/// out across Rayon workers. Below this (e.g. 128 × 128), sequential SIMD avoids thread
+/// wake-up overhead.
+const PAR_MIN_PIXELS: usize = 1 << 16;
+
+/// Compute Rec.709 luminance (`0.2126 r + 0.7152 g + 0.0722 b`) in chunk-of-8 SoA lanes,
+/// bit-identical to `0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2]`.
+fn rec709_luminance(rgb: &[[f32; 3]]) -> Vec<f32> {
+    use rayon::prelude::*;
+    let mut lum = vec![0.0f32; rgb.len()];
+    let run = |src: &[[f32; 3]], dst: &mut [f32]| {
+        let (sc_chunks, sc_rem) = src.as_chunks::<8>();
+        let (oc_chunks, oc_rem) = dst.as_chunks_mut::<8>();
+        for (sc, oc) in sc_chunks.iter().zip(oc_chunks.iter_mut()) {
+            let mut r = [0.0f32; 8];
+            let mut g = [0.0f32; 8];
+            let mut b = [0.0f32; 8];
+            for k in 0..8 {
+                r[k] = sc[k][0];
+                g[k] = sc[k][1];
+                b[k] = sc[k][2];
+            }
+            for k in 0..8 {
+                oc[k] = 0.2126 * r[k] + 0.7152 * g[k] + 0.0722 * b[k];
+            }
+        }
+        for (o, p) in oc_rem.iter_mut().zip(sc_rem) {
+            *o = 0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2];
+        }
+    };
+    if rgb.len() < PAR_MIN_PIXELS {
+        run(rgb, &mut lum);
+    } else {
+        rgb.par_chunks(PAR_MIN_PIXELS)
+            .zip(lum.par_chunks_mut(PAR_MIN_PIXELS))
+            .for_each(|(src, dst)| run(src, dst));
+    }
+    lum
+}
+
+/// Compute equal-weight luminance `(r + g + b) / 3.0` in chunk-of-8 SoA lanes,
+/// bit-identical to `(c[0] + c[1] + c[2]) / 3.0`.
+fn mean3_luminance(rgb: &[[f32; 3]]) -> Vec<f32> {
+    use rayon::prelude::*;
+    let mut lum = vec![0.0f32; rgb.len()];
+    let run = |src: &[[f32; 3]], dst: &mut [f32]| {
+        let (sc_chunks, sc_rem) = src.as_chunks::<8>();
+        let (oc_chunks, oc_rem) = dst.as_chunks_mut::<8>();
+        for (sc, oc) in sc_chunks.iter().zip(oc_chunks.iter_mut()) {
+            let mut r = [0.0f32; 8];
+            let mut g = [0.0f32; 8];
+            let mut b = [0.0f32; 8];
+            for k in 0..8 {
+                r[k] = sc[k][0];
+                g[k] = sc[k][1];
+                b[k] = sc[k][2];
+            }
+            for k in 0..8 {
+                oc[k] = (r[k] + g[k] + b[k]) / 3.0;
+            }
+        }
+        for (o, c) in oc_rem.iter_mut().zip(sc_rem) {
+            *o = (c[0] + c[1] + c[2]) / 3.0;
+        }
+    };
+    if rgb.len() < PAR_MIN_PIXELS {
+        run(rgb, &mut lum);
+    } else {
+        rgb.par_chunks(PAR_MIN_PIXELS)
+            .zip(lum.par_chunks_mut(PAR_MIN_PIXELS))
+            .for_each(|(src, dst)| run(src, dst));
+    }
+    lum
+}
+
 fn estimate_noise_at(gray: &[f32], w: usize, h: usize, at: f64, z: f64) -> f64 {
+    use rayon::prelude::*;
     if w < 3 || h < 3 || gray.len() < w * h {
         return 1.0 / 255.0;
     }
-    let mut lap = Vec::with_capacity((w - 2) * (h - 2));
-    for y in 1..h - 1 {
-        for x in 1..w - 1 {
-            let c = gray[y * w + x];
-            let v = 4.0 * c
-                - gray[y * w + x - 1]
-                - gray[y * w + x + 1]
-                - gray[(y - 1) * w + x]
-                - gray[(y + 1) * w + x];
-            lap.push(v.abs());
+    let row_w = w - 2;
+    let total = row_w * (h - 2);
+    let mut lap = vec![0.0f32; total];
+    let fill_row = |y: usize, out_row: &mut [f32]| -> usize {
+        let up = &gray[(y - 1) * w..y * w];
+        let cur = &gray[y * w..(y + 1) * w];
+        let down = &gray[(y + 1) * w..(y + 2) * w];
+        let mut zeros = 0usize;
+        let (out_chunks, out_rem) = out_row.as_chunks_mut::<8>();
+        let mut x = 0usize;
+        for oc in out_chunks {
+            let c_in = &cur[x + 1..x + 9];
+            let l_in = &cur[x..x + 8];
+            let r_in = &cur[x + 2..x + 10];
+            let u_in = &up[x + 1..x + 9];
+            let d_in = &down[x + 1..x + 9];
+            let mut vals = [0.0f32; 8];
+            for k in 0..8 {
+                let v = 4.0 * c_in[k] - l_in[k] - r_in[k] - u_in[k] - d_in[k];
+                vals[k] = v.abs();
+            }
+            for k in 0..8 {
+                zeros += usize::from(vals[k] == 0.0);
+                oc[k] = vals[k];
+            }
+            x += 8;
         }
-    }
+        for (o, k) in out_rem.iter_mut().zip(x..row_w) {
+            let v = (4.0 * cur[k + 1] - cur[k] - cur[k + 2] - up[k + 1] - down[k + 1]).abs();
+            zeros += usize::from(v == 0.0);
+            *o = v;
+        }
+        zeros
+    };
+    let zeros: usize = if total < PAR_MIN_PIXELS {
+        lap.chunks_exact_mut(row_w)
+            .enumerate()
+            .map(|(ry, row)| fill_row(ry + 1, row))
+            .sum()
+    } else {
+        let band_elems = row_w * 64;
+        lap.par_chunks_mut(band_elems)
+            .enumerate()
+            .map(|(b, band)| {
+                let ry0 = b * 64;
+                band.chunks_exact_mut(row_w)
+                    .enumerate()
+                    .map(|(dr, row)| fill_row(ry0 + dr + 1, row))
+                    .sum::<usize>()
+            })
+            .sum()
+    };
     // Read a LOW quantile, not the median, with the Gaussian factor for that quantile.
     //
     // The median is robust only while edges are rare: half the pixels are then flat, so the
@@ -391,7 +507,14 @@ fn estimate_noise_at(gray: &[f32], w: usize, h: usize, at: f64, z: f64) -> f64 {
     // absorbs. Measured over 246 icons at 128, 512 and 1024 px: every output byte-identical,
     // because on clean art both readings sit on the floor. JPEG and added grain improve.
     let k = ((lap.len() as f64) * at) as usize;
-    let mad = kth_smallest(&mut lap, k) as f64;
+    // Since every entry in `lap` came from `.abs()`, its sign bit is cleared and `+0.0`
+    // sits at the very bottom of `f32::total_cmp`. If more than `k` entries are zero,
+    // the `k`-th smallest is guaranteed to be `0.0` without running selection.
+    let mad = if zeros > k {
+        0.0
+    } else {
+        kth_smallest(&mut lap, k) as f64
+    };
     let gain = LAPLACIAN_KERNEL.iter().map(|c| c * c).sum::<f64>().sqrt();
     (mad / z / gain).max(NOISE_FLOOR)
 }
@@ -433,17 +556,13 @@ const Z10: f64 = 0.12566;
 pub fn bilevel_coverage(img: &Rgba) -> CoverageField {
     let (w, h) = (img.width, img.height);
     let rgb = img.composited([1.0, 1.0, 1.0]);
-    let lum: Vec<f32> = rgb
-        .iter()
-        .map(|c| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2])
-        .collect();
+    let lum = rec709_luminance(&rgb);
 
     // Take the extremes, but require a small plateau so a single JPEG overshoot or a
     // stray speck cannot define the colour axis for the whole image. A flat percentile
     // (2%) is too conservative: on a shape only a few pixels wide it lands inside the
     // anti-aliased ramp and reports a foreground far lighter than the truth.
     let mut sorted = lum.clone();
-    sorted.sort_by(|a, b| a.total_cmp(b));
     let n = sorted.len();
     if n == 0 {
         return CoverageField {
@@ -458,8 +577,16 @@ pub fn bilevel_coverage(img: &Rgba) -> CoverageField {
         };
     }
     let plateau = ((n as f64 * 0.001) as usize).clamp(1, n.saturating_sub(1).max(1));
-    let lo = sorted[plateau.min(n - 1)];
-    let hi = sorted[n.saturating_sub(1 + plateau)];
+    let lo_idx = plateau.min(n - 1);
+    let hi_idx = n.saturating_sub(1 + plateau);
+    let lo = kth_smallest(&mut sorted, lo_idx);
+    let hi = if hi_idx > lo_idx {
+        kth_smallest(&mut sorted[lo_idx + 1..], hi_idx - lo_idx - 1)
+    } else if hi_idx < lo_idx {
+        kth_smallest(&mut sorted[..lo_idx], hi_idx)
+    } else {
+        lo
+    };
 
     // Foreground is the darker extreme; background the lighter.
     let fg = mean_rgb_where(&rgb, &lum, |v| v <= lo + (hi - lo) * 0.15, [0.0, 0.0, 0.0]);
@@ -628,39 +755,61 @@ pub fn ringing_score(rgb: &[[f32; 3]], width: usize, height: usize) -> f64 {
     /// A gradient magnitude below this is not an edge worth measuring around.
     const EDGE_FLOOR: f32 = 24.0 / 255.0;
     /// Chamfer 3-4 distance transform: three units to a pixel.
-    const UNIT: u16 = 3;
-    const CORE_D: u16 = UNIT;
-    const RING_IN: u16 = 3 * UNIT;
-    const RING_OUT: u16 = 7 * UNIT;
+    const UNIT: i16 = 3;
+    const CORE_D: i16 = UNIT;
+    const RING_IN: i16 = 3 * UNIT;
+    const RING_OUT: i16 = 7 * UNIT;
     /// Too few samples on either side and the percentiles mean nothing.
     const MIN_SAMPLES: usize = 64;
 
     if width < 9 || height < 9 || rgb.len() < width * height {
         return 0.0;
     }
-    let lum: Vec<f32> = rgb
-        .iter()
-        .map(|p| 0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2])
-        .collect();
+    let lum = rec709_luminance(&rgb[..width * height]);
 
-    let Some(dist) = chamfer_distance_to_edges(&lum, width, height, EDGE_FLOOR) else {
+    let Some(mut dist) = chamfer_distance_to_edges(&lum, width, height, EDGE_FLOOR) else {
         return 0.0;
     };
 
     let lap = |i: usize| -> f32 {
         4.0 * lum[i] - lum[i - 1] - lum[i + 1] - lum[i - width] - lum[i + width]
     };
-    let mut core: Vec<f32> = Vec::new();
-    let mut ring: Vec<f32> = Vec::new();
-    let mut ring_idx: Vec<usize> = Vec::new();
+    let mut core: Vec<f32> = Vec::with_capacity(width * 4);
+    let mut ring: Vec<f32> = Vec::with_capacity(width * 4);
+    let mut ring_idx: Vec<usize> = Vec::with_capacity(width * 4);
     for y in 1..height - 1 {
-        for x in 1..width - 1 {
-            let i = y * width + x;
-            let d = dist[i];
+        let row_off = y * width;
+        let d_row = &dist[row_off..row_off + width];
+        let (d_chunks, d_rem) = d_row[1..width - 1].as_chunks::<8>();
+        let mut x = 1usize;
+        for &dc in d_chunks {
+            if (dc[0] <= RING_OUT)
+                | (dc[1] <= RING_OUT)
+                | (dc[2] <= RING_OUT)
+                | (dc[3] <= RING_OUT)
+                | (dc[4] <= RING_OUT)
+                | (dc[5] <= RING_OUT)
+                | (dc[6] <= RING_OUT)
+                | (dc[7] <= RING_OUT)
+            {
+                for (k, &d) in dc.iter().enumerate() {
+                    let i = row_off + x + k;
+                    if d <= CORE_D {
+                        core.push(lap(i).abs());
+                    } else if d > RING_IN && d <= RING_OUT {
+                        ring.push(lap(i));
+                        ring_idx.push(i);
+                    }
+                }
+            }
+            x += 8;
+        }
+        for (k, &d) in d_rem.iter().enumerate() {
+            let i = row_off + x + k;
             if d <= CORE_D {
                 core.push(lap(i).abs());
             } else if d > RING_IN && d <= RING_OUT {
-                ring.push(lap(i).abs());
+                ring.push(lap(i));
                 ring_idx.push(i);
             }
         }
@@ -675,7 +824,7 @@ pub fn ringing_score(rgb: &[[f32; 3]], width: usize, height: usize) -> f64 {
     let at = |len: usize, q: f64| ((len - 1) as f64 * q).round() as usize;
     let k50 = at(core.len(), 0.50);
     let core_med = (kth_smallest(&mut core, k50) as f64).max(1e-9);
-    let mut ring_sel = ring.clone();
+    let mut ring_sel: Vec<f32> = ring.iter().map(|v| v.abs()).collect();
     let (k90, k60) = (at(ring_sel.len(), 0.90), at(ring_sel.len(), 0.60));
     let ring_p90 = kth_smallest(&mut ring_sel, k90) as f64;
     let ring_p60 = (kth_smallest(&mut ring_sel[..=k90], k60) as f64).max(1e-9);
@@ -684,24 +833,28 @@ pub fn ringing_score(rgb: &[[f32; 3]], width: usize, height: usize) -> f64 {
         return 0.0;
     }
 
-    // Sign alternation among the ring pixels that actually carry energy. A pixel is only
-    // paired with a neighbour when both are hot, so flat zeros cannot drift the rate.
-    let mut hot = vec![false; width * height];
-    for (&i, &a) in ring_idx.iter().zip(ring.iter()) {
-        if a as f64 > ring_p60 {
-            hot[i] = true;
+    // Reuse `dist` in place (every entry is >= 0 from chamfer) to store hot status and
+    // Laplacian sign (`-1` if `< 0`, `-2` if `> 0`) with zero `width * height` allocation or
+    // Laplacian recomputation. `ring_p60 >= 1e-9`, so hot pixels have nonzero Laplacian.
+    for (&i, &v) in ring_idx.iter().zip(ring.iter()) {
+        if (v.abs() as f64) > ring_p60 {
+            dist[i] = if v < 0.0 { -1 } else { -2 };
         }
     }
     let (mut flips, mut pairs) = (0usize, 0usize);
     for &i in &ring_idx {
-        if !hot[i] {
+        let di = dist[i];
+        if di >= 0 {
             continue;
         }
         for j in [i + 1, i + width] {
-            if j < hot.len() && hot[j] {
-                pairs += 1;
-                if lap(i) * lap(j) < 0.0 {
-                    flips += 1;
+            if j < dist.len() {
+                let dj = dist[j];
+                if dj < 0 {
+                    pairs += 1;
+                    if di != dj {
+                        flips += 1;
+                    }
                 }
             }
         }
@@ -712,6 +865,57 @@ pub fn ringing_score(rgb: &[[f32; 3]], width: usize, height: usize) -> f64 {
     ratio * (flips as f64 / pairs as f64)
 }
 
+/// Decoupled vertical SIMD pass (`min` over `nbr[x]+3`, `nbr[x-1]+4`, `nbr[x+1]+4` using
+/// signed `i16` so SSE2 emits `pminsw` / `paddsw`) followed by a branchless horizontal sweep,
+/// matching the combined chamfer 3-4 recurrence identically within `32767` units.
+#[inline]
+fn chamfer_sweep_row(cur: &mut [i16], nbr: &[i16], forward: bool) {
+    let w = cur.len();
+    cur[0] = cur[0]
+        .min(nbr[0].saturating_add(3))
+        .min(nbr[1].saturating_add(4));
+    let (cur_chunks, cur_rem) = cur[1..w - 1].as_chunks_mut::<8>();
+    let (c_chunks, c_rem) = nbr[1..w - 1].as_chunks::<8>();
+    let (l_chunks, l_rem) = nbr[0..w - 2].as_chunks::<8>();
+    let (r_chunks, r_rem) = nbr[2..w].as_chunks::<8>();
+    for (((cc, nc), lc), rc) in cur_chunks
+        .iter_mut()
+        .zip(c_chunks)
+        .zip(l_chunks)
+        .zip(r_chunks)
+    {
+        for k in 0..8 {
+            cc[k] = cc[k]
+                .min(nc[k].saturating_add(3))
+                .min(lc[k].saturating_add(4))
+                .min(rc[k].saturating_add(4));
+        }
+    }
+    for (((c, &n), &l), &r) in cur_rem.iter_mut().zip(c_rem).zip(l_rem).zip(r_rem) {
+        *c = (*c)
+            .min(n.saturating_add(3))
+            .min(l.saturating_add(4))
+            .min(r.saturating_add(4));
+    }
+    cur[w - 1] = cur[w - 1]
+        .min(nbr[w - 1].saturating_add(3))
+        .min(nbr[w - 2].saturating_add(4));
+
+    if forward {
+        let mut left = cur[0];
+        for cell in &mut cur[1..] {
+            left = (*cell).min(left.saturating_add(3));
+            *cell = left;
+        }
+    } else {
+        let mut right = cur[w - 1];
+        for cell in cur[..w - 1].iter_mut().rev() {
+            right = (*cell).min(right.saturating_add(3));
+            *cell = right;
+        }
+    }
+}
+
 /// Chamfer 3-4 distance from every pixel to the nearest strong edge of `lum`.
 ///
 /// A pixel is an edge (distance 0) when its central-difference gradient
@@ -720,8 +924,7 @@ pub fn ringing_score(rgb: &[[f32; 3]], width: usize, height: usize) -> f64 {
 /// forward raster pass taking the minimum over the already-visited N, NW, NE and W
 /// neighbours, then a backward pass over S, SW, SE and E, with axial steps costing 3 and
 /// diagonal steps 4. The result approximates Euclidean distance times 3 (3 units to a
-/// pixel), in integers. Pixels with no edge anywhere keep `u16::MAX / 2`, so the additions
-/// cannot overflow.
+/// pixel), in saturating non-negative `i16` (capped at `i16::MAX`).
 ///
 /// Returns `None` when the image has no edge at all. Needs `width, height >= 3`.
 fn chamfer_distance_to_edges(
@@ -729,62 +932,157 @@ fn chamfer_distance_to_edges(
     width: usize,
     height: usize,
     edge_floor: f32,
-) -> Option<Vec<u16>> {
-    let mut dist = vec![u16::MAX / 2; width * height];
-    let mut any_edge = false;
-    for y in 1..height - 1 {
-        for x in 1..width - 1 {
-            let i = y * width + x;
-            let gx = lum[i + 1] - lum[i - 1];
-            let gy = lum[i + width] - lum[i - width];
+) -> Option<Vec<i16>> {
+    use rayon::prelude::*;
+    let mut dist = vec![i16::MAX; width * height];
+    // Slightly below exact `edge_floor^2` so the quick 8-lane filter never drops a lane
+    // whose `.sqrt()` rounds strictly above `edge_floor`.
+    let floor_sq_guard = (edge_floor * edge_floor) * 0.999_9;
+    let mark_row = |y: usize, d_row: &mut [i16]| -> bool {
+        let up = &lum[(y - 1) * width..y * width];
+        let row = &lum[y * width..(y + 1) * width];
+        let down = &lum[(y + 1) * width..(y + 2) * width];
+        let mut found = false;
+        let (d_chunks, _) = d_row[1..width - 1].as_chunks_mut::<8>();
+        let mut x = 1usize;
+        for dc in d_chunks {
+            let mut g2 = [0.0f32; 8];
+            for k in 0..8 {
+                let gx = row[x + k + 1] - row[x + k - 1];
+                let gy = down[x + k] - up[x + k];
+                g2[k] = gx * gx + gy * gy;
+            }
+            if (g2[0] > floor_sq_guard)
+                | (g2[1] > floor_sq_guard)
+                | (g2[2] > floor_sq_guard)
+                | (g2[3] > floor_sq_guard)
+                | (g2[4] > floor_sq_guard)
+                | (g2[5] > floor_sq_guard)
+                | (g2[6] > floor_sq_guard)
+                | (g2[7] > floor_sq_guard)
+            {
+                for k in 0..8 {
+                    if g2[k].sqrt() > edge_floor {
+                        dc[k] = 0;
+                        found = true;
+                    }
+                }
+            }
+            x += 8;
+        }
+        for k in x..width - 1 {
+            let gx = row[k + 1] - row[k - 1];
+            let gy = down[k] - up[k];
             if (gx * gx + gy * gy).sqrt() > edge_floor {
-                dist[i] = 0;
-                any_edge = true;
+                d_row[k] = 0;
+                found = true;
             }
         }
-    }
+        found
+    };
+    let interior = &mut dist[width..(height - 1) * width];
+    let any_edge = if width * height < PAR_MIN_PIXELS {
+        interior
+            .chunks_exact_mut(width)
+            .enumerate()
+            .fold(false, |acc, (ry, d_row)| acc | mark_row(ry + 1, d_row))
+    } else {
+        let band_elems = width * 64;
+        interior
+            .par_chunks_mut(band_elems)
+            .enumerate()
+            .map(|(b, band)| {
+                let ry0 = b * 64;
+                band.chunks_exact_mut(width)
+                    .enumerate()
+                    .fold(false, |acc, (dr, d_row)| {
+                        acc | mark_row(ry0 + dr + 1, d_row)
+                    })
+            })
+            .reduce(|| false, |a, b| a | b)
+    };
     if !any_edge {
         return None;
     }
-    for y in 0..height {
-        for x in 0..width {
-            let i = y * width + x;
-            let mut best = dist[i];
-            if y > 0 {
-                best = best.min(dist[i - width] + 3);
-                if x > 0 {
-                    best = best.min(dist[i - width - 1] + 4);
-                }
-                if x + 1 < width {
-                    best = best.min(dist[i - width + 1] + 4);
-                }
-            }
-            if x > 0 {
-                best = best.min(dist[i - 1] + 3);
-            }
-            dist[i] = best;
-        }
+
+    let mut left = dist[0];
+    for cell in &mut dist[1..width] {
+        left = (*cell).min(left.saturating_add(3));
+        *cell = left;
     }
-    for y in (0..height).rev() {
-        for x in (0..width).rev() {
-            let i = y * width + x;
-            let mut best = dist[i];
-            if y + 1 < height {
-                best = best.min(dist[i + width] + 3);
-                if x > 0 {
-                    best = best.min(dist[i + width - 1] + 4);
-                }
-                if x + 1 < width {
-                    best = best.min(dist[i + width + 1] + 4);
-                }
-            }
-            if x + 1 < width {
-                best = best.min(dist[i + 1] + 3);
-            }
-            dist[i] = best;
-        }
+    for y in 1..height {
+        let (head, tail) = dist.split_at_mut(y * width);
+        let prev = &head[(y - 1) * width..];
+        let cur = &mut tail[..width];
+        chamfer_sweep_row(cur, prev, true);
+    }
+
+    let last_row = &mut dist[(height - 1) * width..];
+    let mut right = last_row[width - 1];
+    for cell in last_row[..width - 1].iter_mut().rev() {
+        right = (*cell).min(right.saturating_add(3));
+        *cell = right;
+    }
+    for y in (0..height - 1).rev() {
+        let (head, tail) = dist.split_at_mut((y + 1) * width);
+        let cur = &mut head[y * width..];
+        let next = &tail[..width];
+        chamfer_sweep_row(cur, next, false);
     }
     Some(dist)
+}
+
+/// Collect edge-width votes `(first / second).clamp(min_w, max_w)` across triples `(a[x],
+/// b[x], c[x])`, skipping 8-lane chunks whose maximum first difference stays at or below
+/// `edge_floor` without dividing.
+#[inline]
+fn push_triple_votes(a: &[f32], b: &[f32], c: &[f32], edge_floor: f32, out: &mut Vec<f32>) {
+    const MAX_W: f32 = 64.0;
+    const MIN_W: f32 = 0.25;
+    let len = a.len().min(b.len()).min(c.len());
+    let (ac, a_rem) = a[..len].as_chunks::<8>();
+    let (bc, b_rem) = b[..len].as_chunks::<8>();
+    let (cc, c_rem) = c[..len].as_chunks::<8>();
+    for ((a8, b8), c8) in ac.iter().zip(bc).zip(cc) {
+        let mut d0 = [0.0f32; 8];
+        let mut d1 = [0.0f32; 8];
+        let mut first = [0.0f32; 8];
+        for k in 0..8 {
+            d0[k] = b8[k] - a8[k];
+            d1[k] = c8[k] - b8[k];
+            first[k] = d0[k].abs().max(d1[k].abs());
+        }
+        if (first[0] > edge_floor)
+            | (first[1] > edge_floor)
+            | (first[2] > edge_floor)
+            | (first[3] > edge_floor)
+            | (first[4] > edge_floor)
+            | (first[5] > edge_floor)
+            | (first[6] > edge_floor)
+            | (first[7] > edge_floor)
+        {
+            for k in 0..8 {
+                let second = (d1[k] - d0[k]).abs();
+                if first[k] > edge_floor && second > 1e-6 {
+                    let r = first[k] / second;
+                    if r.is_finite() {
+                        out.push(r.clamp(MIN_W, MAX_W));
+                    }
+                }
+            }
+        }
+    }
+    for ((&av, &bv), &cv) in a_rem.iter().zip(b_rem).zip(c_rem) {
+        let (d0, d1) = (bv - av, cv - bv);
+        let first = d0.abs().max(d1.abs());
+        let second = (d1 - d0).abs();
+        if first > edge_floor && second > 1e-6 {
+            let r = first / second;
+            if r.is_finite() {
+                out.push(r.clamp(MIN_W, MAX_W));
+            }
+        }
+    }
 }
 
 /// How many raster pixels one unit of genuine detail occupies — the intake's
@@ -832,53 +1130,55 @@ fn chamfer_distance_to_edges(
 pub fn intake_scale(rgb: &[[f32; 3]], width: usize, height: usize) -> f64 {
     /// Below this a first difference is noise rather than an edge.
     const EDGE_FLOOR: f32 = 2.0 / 255.0;
-    /// A vanishing second difference means a straight ramp, where the ratio blows
-    /// up and says nothing; and nothing here is wider than this many pixels.
-    const MAX_W: f64 = 64.0;
-    const MIN_W: f64 = 0.25;
 
     if width < 3 || height < 3 || rgb.len() < width * height {
         return 1.0;
     }
     use rayon::prelude::*;
-    let lum: Vec<f32> = rgb[..width * height]
-        .par_iter()
-        .map(|c| (c[0] + c[1] + c[2]) / 3.0)
-        .collect();
-    // One run of three pixels `a, b, c`: |first difference| / |second difference|.
-    let vote = |a: f32, b: f32, c: f32| -> Option<f64> {
-        let (d0, d1) = (b - a, c - b);
-        let first = d0.abs().max(d1.abs());
-        let second = (d1 - d0).abs();
-        if first > EDGE_FLOOR && second > 1e-6 {
-            let r = (first / second) as f64;
-            if r.is_finite() {
-                return Some(r.clamp(MIN_W, MAX_W));
+    let lum = mean3_luminance(&rgb[..width * height]);
+    let row_band = 64usize;
+    let collect_band = |y0: usize, y1: usize| -> Vec<f32> {
+        let mut local = Vec::new();
+        for y in y0..y1 {
+            let row = &lum[y * width..(y + 1) * width];
+            push_triple_votes(
+                &row[..width - 2],
+                &row[1..width - 1],
+                &row[2..width],
+                EDGE_FLOOR,
+                &mut local,
+            );
+            if y + 2 < height {
+                let r0 = row;
+                let r1 = &lum[(y + 1) * width..(y + 2) * width];
+                let r2 = &lum[(y + 2) * width..(y + 3) * width];
+                push_triple_votes(r0, r1, r2, EDGE_FLOOR, &mut local);
             }
         }
-        None
+        local
     };
-    // Every run of three along a row and along a column votes once. The median below does
-    // not depend on the order the votes arrive in, so the columns are walked row by row too
-    // (a column-major walk jumps a whole row per step), and the rows in parallel.
-    let rows = lum
-        .par_chunks(width)
-        .flat_map_iter(|row| row.windows(3).filter_map(move |t| vote(t[0], t[1], t[2])));
-    let cols = (0..height - 2).into_par_iter().flat_map_iter(|y| {
-        let (r0, r1, r2) = (
-            &lum[y * width..(y + 1) * width],
-            &lum[(y + 1) * width..(y + 2) * width],
-            &lum[(y + 2) * width..(y + 3) * width],
-        );
-        (0..width).filter_map(move |x| vote(r0[x], r1[x], r2[x]))
-    });
-    let mut w_obs: Vec<f64> = rows.chain(cols).collect();
+    let mut w_obs: Vec<f32> = if width * height < PAR_MIN_PIXELS {
+        collect_band(0, height)
+    } else {
+        let bands: Vec<Vec<f32>> = (0..height)
+            .step_by(row_band)
+            .collect::<Vec<_>>()
+            .into_par_iter()
+            .map(|y0| collect_band(y0, (y0 + row_band).min(height)))
+            .collect();
+        let total: usize = bands.iter().map(Vec::len).sum();
+        let mut merged = Vec::with_capacity(total);
+        for b in bands {
+            merged.extend_from_slice(&b);
+        }
+        merged
+    };
     if w_obs.len() < 16 {
         return 1.0;
     }
     let mid = w_obs.len() / 2;
-    w_obs.select_nth_unstable_by(mid, |a, b| a.total_cmp(b));
-    w_obs[mid].max(1.0)
+    w_obs.select_nth_unstable_by(mid, f32::total_cmp);
+    f64::from(w_obs[mid]).max(1.0)
 }
 
 #[cfg(test)]
@@ -1337,5 +1637,296 @@ mod tests {
         nan_rgb[25] = [0.5, f32::INFINITY, 0.5];
         let scale = intake_scale(&nan_rgb, 32, 32);
         assert!(scale.is_finite() && scale >= 1.0);
+    }
+
+    #[test]
+    fn large_parallel_coverage_paths_match_serial_reference() {
+        // 260 x 260 = 67_600 pixels > PAR_MIN_PIXELS (65_536) and non-multiple-of-8 width.
+        let (w, h) = (260, 260);
+        let img = blurred_step(w, h, 130.0, 2.0);
+        assert_eq!(
+            intake_scale(&img, w, h).to_bits(),
+            intake_scale_reference(&img, w, h).to_bits()
+        );
+
+        let mut ringing_img = vec![[0.1f32, 0.1, 0.1]; w * h];
+        for y in 0..h {
+            for x in 130..w {
+                ringing_img[y * w + x] = [0.9, 0.9, 0.9];
+            }
+            for x in 134..139 {
+                let s = if x % 2 == 0 { 0.06 } else { -0.06 };
+                ringing_img[y * w + x] = [0.9 + s, 0.9 + s, 0.9 + s];
+            }
+        }
+        let r_score = ringing_score(&ringing_img, w, h);
+        assert!(
+            r_score > 0.05,
+            "expected ringing score on 260x260, got {r_score}"
+        );
+
+        let clean = ramp(w, h, 130.0, 1.0);
+        let lum_clean = rec709_luminance(&clean);
+        assert!((estimate_noise(&lum_clean, w, h) - NOISE_FLOOR).abs() < 1e-12);
+
+        let mut noisy = vec![0.5f32; w * h];
+        for (i, n) in normals(w * h, 7).into_iter().enumerate() {
+            noisy[i] = 0.5 + 0.05 * n;
+        }
+        let est = estimate_noise(&noisy, w, h);
+        assert!((est - 0.05).abs() < 0.005, "noisy 260x260 sigma={est}");
+    }
+
+    fn bench_avg_ms<R>(iters: usize, mut f: impl FnMut() -> R) -> f64 {
+        let t0 = std::time::Instant::now();
+        for _ in 0..iters {
+            std::hint::black_box(f());
+        }
+        t0.elapsed().as_secs_f64() * 1000.0 / iters as f64
+    }
+
+    fn bench_synth_art(w: usize, h: usize) -> Vec<[f32; 3]> {
+        let pal = [
+            [0.95, 0.95, 0.92],
+            [0.12, 0.14, 0.18],
+            [0.85, 0.22, 0.18],
+            [0.18, 0.52, 0.82],
+            [0.92, 0.72, 0.12],
+            [0.22, 0.68, 0.38],
+        ];
+        let mut out = vec![[0.0; 3]; w * h];
+        for y in 0..h {
+            for x in 0..w {
+                let cx = (x as f32 - w as f32 * 0.5) / (w as f32 * 0.25);
+                let cy = (y as f32 - h as f32 * 0.5) / (h as f32 * 0.25);
+                let band =
+                    (((cx * cx + cy * cy).sqrt() - 1.0) * (w as f32 * 0.08)).clamp(-1.0, 1.0);
+                let t = (band * 0.5 + 0.5).clamp(0.0, 1.0);
+                let a = pal[0];
+                let b = pal[((x / 64 + y / 64) % (pal.len() - 1)) + 1];
+                out[y * w + x] = [
+                    ((a[0] * (1.0 - t) + b[0] * t) * 255.0).round() / 255.0,
+                    ((a[1] * (1.0 - t) + b[1] * t) * 255.0).round() / 255.0,
+                    ((a[2] * (1.0 - t) + b[2] * t) * 255.0).round() / 255.0,
+                ];
+            }
+        }
+        out
+    }
+
+    fn bench_grad_image(w: usize, h: usize) -> Vec<[f32; 3]> {
+        let mut out = Vec::with_capacity(w * h);
+        let mut s: u32 = 0x1234_5678;
+        for y in 0..h {
+            for x in 0..w {
+                s = s.wrapping_mul(1664525).wrapping_add(1013904223);
+                let jitter = ((s >> 24) as f32) / (255.0 * 64.0);
+                let r = ((x as f32 / w as f32) + jitter).clamp(0.0, 1.0);
+                let g = ((y as f32 / h as f32) + jitter).clamp(0.0, 1.0);
+                let b = (0.5 * (r + g)).clamp(0.0, 1.0);
+                out.push([
+                    (r * 255.0).round() / 255.0,
+                    (g * 255.0).round() / 255.0,
+                    (b * 255.0).round() / 255.0,
+                ]);
+            }
+        }
+        out
+    }
+
+    fn bench_grad_kernels(grad: &[[f32; 3]]) {
+        use crate::color::distinct::ColourIds;
+        use crate::color::{
+            extract_palette_mdl, label_image, linear_to_srgb, linear_to_srgb_slice, oklab_to_rgb,
+            oklab_to_rgb_batch, rgb_to_oklab, rgb_to_oklab_batch, srgb_to_linear,
+            srgb_to_linear_slice, PaletteEvidence,
+        };
+        use std::hint::black_box;
+
+        println!(
+            "grad 512x512 ColourIds::of_rgb: {:.3}ms",
+            bench_avg_ms(5, || ColourIds::of_rgb(black_box(grad)))
+        );
+        let rgba_view = Rgba {
+            data: grad.iter().flat_map(|c| [c[0], c[1], c[2], 0.85]).collect(),
+            width: 512,
+            height: 512,
+        };
+        println!(
+            "grad 512x512 Rgba::composited: {:.3}ms",
+            bench_avg_ms(5, || rgba_view.composited([1.0, 1.0, 1.0]))
+        );
+        println!(
+            "grad 512x512 scalar rgb_to_oklab x262k: {:.3}ms",
+            bench_avg_ms(5, || {
+                black_box(grad)
+                    .iter()
+                    .map(|&c| rgb_to_oklab(c))
+                    .collect::<Vec<_>>()
+            })
+        );
+        let mut labs_batch = vec![
+            crate::color::Oklab {
+                l: 0.0,
+                a: 0.0,
+                b: 0.0
+            };
+            grad.len()
+        ];
+        println!(
+            "grad 512x512 batch rgb_to_oklab_batch x262k: {:.3}ms",
+            bench_avg_ms(5, || rgb_to_oklab_batch(black_box(grad), &mut labs_batch))
+        );
+        let labs_src: Vec<_> = grad.iter().map(|&c| rgb_to_oklab(c)).collect();
+        println!(
+            "grad 512x512 scalar oklab_to_rgb x262k: {:.3}ms",
+            bench_avg_ms(5, || {
+                black_box(&labs_src)
+                    .iter()
+                    .map(|&c| oklab_to_rgb(c))
+                    .collect::<Vec<_>>()
+            })
+        );
+        let mut rgbs_batch = vec![[0.0f32; 3]; labs_src.len()];
+        println!(
+            "grad 512x512 batch oklab_to_rgb_batch x262k: {:.3}ms",
+            bench_avg_ms(5, || {
+                oklab_to_rgb_batch(black_box(&labs_src), &mut rgbs_batch)
+            })
+        );
+        let ch: Vec<f32> = grad.iter().flat_map(|c| *c).collect();
+        let mut ch_out = vec![0.0f32; ch.len()];
+        println!(
+            "grad 512x512 scalar srgb_to_linear x786k: {:.3}ms",
+            bench_avg_ms(5, || {
+                black_box(&ch)
+                    .iter()
+                    .map(|&c| srgb_to_linear(c))
+                    .collect::<Vec<_>>()
+            })
+        );
+        println!(
+            "grad 512x512 batch srgb_to_linear_slice x786k: {:.3}ms",
+            bench_avg_ms(5, || srgb_to_linear_slice(black_box(&ch), &mut ch_out))
+        );
+        println!(
+            "grad 512x512 scalar linear_to_srgb x786k: {:.3}ms",
+            bench_avg_ms(5, || {
+                black_box(&ch)
+                    .iter()
+                    .map(|&c| linear_to_srgb(c))
+                    .collect::<Vec<_>>()
+            })
+        );
+        println!(
+            "grad 512x512 batch linear_to_srgb_slice x786k: {:.3}ms",
+            bench_avg_ms(5, || linear_to_srgb_slice(black_box(&ch), &mut ch_out))
+        );
+        let t0 = std::time::Instant::now();
+        let pal_g = extract_palette_mdl(grad, 512, 512, 0.04, 16, PaletteEvidence::default());
+        let dt_mdl = t0.elapsed().as_secs_f64() * 1000.0;
+        println!(
+            "grad 512x512 extract_palette_mdl (many distinct): {dt_mdl:.3}ms (inks={})",
+            pal_g.len()
+        );
+        let dt_lbl = bench_avg_ms(1, || label_image(black_box(grad), black_box(&pal_g)));
+        println!("grad 512x512 label_image: {dt_lbl:.3}ms");
+    }
+
+    fn bench_equiv_metrics() {
+        use crate::color::{linear_to_srgb, oklab_to_rgb, rgb_to_oklab, srgb_to_linear, Oklab};
+        let ref_s2l = |c: f32| {
+            if c <= 0.04045 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        let ref_l2s = |c: f32| {
+            if c <= 0.003_130_8 {
+                c * 12.92
+            } else {
+                1.055 * c.powf(1.0 / 2.4) - 0.055
+            }
+        };
+        let (mut max_s2l, mut max_l2s) = (0.0f32, 0.0f32);
+        for i in 0..=10_000 {
+            let x = i as f32 / 10_000.0;
+            max_s2l = max_s2l.max((srgb_to_linear(x) - ref_s2l(x)).abs());
+            max_l2s = max_l2s.max((linear_to_srgb(x) - ref_l2s(x)).abs());
+        }
+        let (mut max_dl, mut max_da, mut max_db, mut max_rt) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+        for ir in 0..40 {
+            for ig in 0..40 {
+                for ib in 0..40 {
+                    let c = [ir as f32 / 39.0, ig as f32 / 39.0, ib as f32 / 39.0];
+                    let (r, g, b) = (ref_s2l(c[0]), ref_s2l(c[1]), ref_s2l(c[2]));
+                    let l_ = (0.412_221_47 * r + 0.536_332_55 * g + 0.051_445_995 * b).cbrt();
+                    let m_ = (0.211_903_5 * r + 0.680_699_5 * g + 0.107_396_96 * b).cbrt();
+                    let s_ = (0.088_302_46 * r + 0.281_718_85 * g + 0.629_978_7 * b).cbrt();
+                    let ro = Oklab {
+                        l: 0.210_454_26 * l_ + 0.793_617_8 * m_ - 0.004_072_047 * s_,
+                        a: 1.977_998_5 * l_ - 2.428_592_2 * m_ + 0.450_593_7 * s_,
+                        b: 0.025_904_037 * l_ + 0.782_771_77 * m_ - 0.808_675_77 * s_,
+                    };
+                    let fo = rgb_to_oklab(c);
+                    max_dl = max_dl.max((fo.l - ro.l).abs());
+                    max_da = max_da.max((fo.a - ro.a).abs());
+                    max_db = max_db.max((fo.b - ro.b).abs());
+                    let rt = oklab_to_rgb(fo);
+                    max_rt = max_rt
+                        .max((rt[0] - c[0]).abs())
+                        .max((rt[1] - c[1]).abs())
+                        .max((rt[2] - c[2]).abs());
+                }
+            }
+        }
+        println!(
+            "equiv: max_s2l={max_s2l:.3e} max_l2s={max_l2s:.3e} max_dL={max_dl:.3e} max_da={max_da:.3e} max_db={max_db:.3e} max_roundtrip={max_rt:.3e}"
+        );
+    }
+
+    #[test]
+    #[ignore = "microbenchmark harness"]
+    fn bench_color_and_coverage() {
+        use crate::color::distinct::ColourIds;
+        use crate::color::{extract_palette_mdl, label_image, PaletteEvidence};
+        use std::hint::black_box;
+
+        // Warm Rayon pool and caches before timing steady-state kernels.
+        let warm = bench_synth_art(256, 256);
+        let _ = black_box(ringing_score(&warm, 256, 256));
+        let _ = black_box(intake_scale(&warm, 256, 256));
+        let _ = black_box(ColourIds::of_rgb(&warm));
+
+        for (w, h) in [(128, 128), (512, 512), (1024, 1024)] {
+            let art = bench_synth_art(w, h);
+            let lum: Vec<f32> = art
+                .iter()
+                .map(|c| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2])
+                .collect();
+            let iters = if w <= 128 {
+                50
+            } else if w <= 512 {
+                10
+            } else {
+                5
+            };
+            let dt_ring = bench_avg_ms(iters, || ringing_score(black_box(&art), w, h));
+            let dt_intake = bench_avg_ms(iters, || intake_scale(black_box(&art), w, h));
+            let dt_noise = bench_avg_ms(iters, || estimate_noise(black_box(&lum), w, h));
+            let dt_ids = bench_avg_ms(iters, || ColourIds::of_rgb(black_box(&art)));
+            let dt_mdl = bench_avg_ms(iters, || {
+                extract_palette_mdl(black_box(&art), w, h, 0.04, 16, PaletteEvidence::default())
+            });
+            let pal = extract_palette_mdl(&art, w, h, 0.04, 16, PaletteEvidence::default());
+            let dt_lbl = bench_avg_ms(iters, || label_image(black_box(&art), black_box(&pal)));
+            println!(
+                "art {w}x{h}: ringing={dt_ring:.3}ms intake={dt_intake:.3}ms noise={dt_noise:.3}ms ids={dt_ids:.3}ms mdl={dt_mdl:.3}ms label={dt_lbl:.3}ms"
+            );
+        }
+
+        bench_grad_kernels(&bench_grad_image(512, 512));
+        bench_equiv_metrics();
     }
 }

@@ -1,0 +1,103 @@
+# Configuration for Illustrator's Depth -> ZipDepth Layer Order Distillation
+project: logolabs_inkvec_zipdepth_order
+prepared: "2026-11-13"
+
+paths:
+  arrhenius_root: "/nobackup/proj/disk/ehpc-aif-2026pg01-907/shared/svg_depth"
+  filtered_parquet_dir: "/nobackup/proj/disk/ehpc-aif-2026pg01-907/shared/svg_depth/filtered"
+  corpus_svg_dir: "/nobackup/proj/disk/ehpc-aif-2026pg01-907/shared/svg_depth/zipdepth_order/corpus_svg"
+  work_dir: "/nobackup/proj/disk/ehpc-aif-2026pg01-907/shared/svg_depth/zipdepth_order"
+  manifest_path: "/nobackup/proj/disk/ehpc-aif-2026pg01-907/shared/svg_depth/zipdepth_order/data_manifest.jsonl"
+  cache_dir_384: "/nobackup/proj/disk/ehpc-aif-2026pg01-907/shared/svg_depth/zipdepth_order/cache_384"
+  cache_dir_512: "/nobackup/proj/disk/ehpc-aif-2026pg01-907/shared/svg_depth/zipdepth_order/cache_512"
+  teacher_repo: "/nobackup/proj/disk/ehpc-aif-2026pg01-907/shared/svg_depth/external/illustrators_depth"
+  teacher_ckpt: "/nobackup/proj/disk/ehpc-aif-2026pg01-907/shared/svg_depth/external/illustrators_depth/checkpoints/mmsvg_model/checkpoints/id_model.ckpt"
+  zipdepth_repo: "/nobackup/proj/disk/ehpc-aif-2026pg01-907/shared/svg_depth/external/ZipDepth"
+  student_ckpt_gpu: "/nobackup/proj/disk/ehpc-aif-2026pg01-907/shared/svg_depth/external/ZipDepth/checkpoints/zipdepth_base.pth"
+  student_ckpt_npu: "/nobackup/proj/disk/ehpc-aif-2026pg01-907/shared/svg_depth/external/ZipDepth/checkpoints/zipdepth_base_npu.pth"
+
+renderer:
+  version: "1.0.0"
+  target_resolution: 384
+  supersample_factor: 4
+  min_interior_agreement: 0.875
+  min_overlap_px: 2
+  min_visible_px: 4
+  boundary_dilation_px: 3
+  same_color_l2_threshold: 6.0
+  max_operations: 64
+
+student:
+  variant: "base"
+  global_mode: "balanced"
+  upsample_unfold: false     # false = Mobile/NPU-compatible where_conv path (6.10M params)
+  apply_output_relu: false   # Bypass final ReLU so continuous ordinal scores are unconstrained
+  reinit_head: false         # Evaluated against true in pilot ablation
+
+losses:
+  norm_eps: 0.0001
+  order_weight: 1.0
+  order_margin: 0.2
+  max_edges_per_image: 256
+  boundary_pair_weight: 0.20
+  teacher_weight: 0.25
+  teacher_ramp_fraction: 0.10
+  teacher_smooth_l1_beta: 1.0
+  teacher_conflict_gate: true
+  flat_weight: 0.10
+  dag_weight: 0.0
+
+training:
+  input_size: 384
+  optimizer: "AdamW"
+  learning_rate: 0.0001
+  weight_decay: 0.01
+  effective_batch_size: 64
+  physical_batch_size_per_gpu: 64
+  gradient_clip_norm: 1.0
+  schedule: "cosine"
+  warmup_fraction: 0.05
+  pilot_steps: 20000
+  precision: "bf16"
+  loss_reduction_precision: "fp32"
+  validation_every: 1000
+  checkpoint_metric: "observable_edge_accuracy"
+  secondary_metric: "valid_next_peel_accuracy"
+  seed: 1234
+
+# Combined From-Scratch / Direct SVG Training Recipe:
+# Adapts Illustrator's Depth (arXiv:2511.17454) + ZipDepth (arXiv:2607.08771) + perf_kit
+from_scratch_id_zipdepth:
+  papers:
+    - "Illustrator's Depth (arXiv:2511.17454): compacted visible SVG depth target + Median/MAD L1 + RandomInvert(0.3) + ColorJitter(0.2) + GaussianBlur(11, [0.01, 2.0])"
+    - "ZipDepth (arXiv:2607.08771): Median/MAD L1 (alpha_ssi=1.0) + 4-scale pyramid L1 spatial gradient matching (alpha_grad=2.0, grad_scales=4) + OneCycleLR(max_lr=1e-3, wd=0.05, bs=96)"
+  perf_kit:
+    repo: "/nobackup/proj/disk/ehpc-aif-2026pg01-907/shared/perf_kit_rel/repo"
+    hbm_resident_bank: true
+    cuda_side_stream_prefetcher: true
+    channels_last: true
+    torch_compile: true
+    fused_adamw_0d_lr_tensor: true
+    zero_host_sync_epoch_loop: true
+  losses:
+    w_id_ssi: 1.0
+    w_id_grad: 2.0
+    grad_scales: 4
+    w_order: 1.0
+    w_flat: 0.10
+    w_teacher_max: 0.0
+  optimizer:
+    name: "AdamW"
+    fused: true
+    max_lr: 0.001
+    weight_decay: 0.05
+    schedule: "onecycle"
+    pct_start: 0.05
+    div_factor: 25.0
+    final_div_factor: 1000.0
+    batch_size_per_gpu: 96
+  augmentations_gpu_side_stream:
+    random_invert_p: 0.30
+    color_jitter: [0.2, 0.2, 0.2, 0.2]
+    gaussian_blur_kernel: 11
+    gaussian_blur_sigma: [0.01, 2.0]

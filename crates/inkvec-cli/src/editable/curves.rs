@@ -192,7 +192,7 @@ pub(super) fn pass_extrema(
         fp,
         &poly.points,
         &poly.sigma,
-        0.0,
+        EDIT_PREFERENCE.credit * runs as f64,
     ) {
         st.extrema_runs += runs;
     } else {

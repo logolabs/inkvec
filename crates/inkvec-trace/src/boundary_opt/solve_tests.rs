@@ -41,28 +41,8 @@ fn problem_alpha<'a>(
     face: &'a [FillModel],
     alpha: Option<(&'a [f32], &'a [f32])>,
 ) -> Problem<'a> {
-    let (w, h) = (map.width, map.height);
-    let mut p = Problem {
-        map,
-        vars,
-        rgb,
-        face,
-        w,
-        h,
-        pieces: Vec::new(),
-        head: vec![-1; w * h],
-        vhead: vec![-1; h],
-        touched: Vec::new(),
-        spare: Vec::new(),
-        scratch: Scratch::default(),
-        alpha,
-        w_kink: 0.0,
-        w_anchor: 0.0,
-        band: None,
-        bscratch: Default::default(),
-        band_norm: (0.0, 0.0),
-        active: None,
-    };
+    let mut p = Problem::new(map, vars, rgb, face, alpha);
+    p.data.w_kink = 0.0;
     band::setup(&mut p);
     p
 }
@@ -386,8 +366,8 @@ fn the_gradient_through_vertical_gridline_crossings_is_exact() {
     ];
     let rgb: Vec<[f32; 3]> = (0..9).map(|i| [0.2 + 0.07 * i as f32, 0.5, 0.4]).collect();
     let mut prob = problem(&map, &vars, &rgb, &face);
-    prob.w_kink = 0.4;
-    prob.w_anchor = 0.25;
+    prob.data.w_kink = 0.4;
+    prob.data.w_anchor = 0.25;
     let pos: Vec<Point> = vars
         .start
         .iter()
@@ -426,15 +406,15 @@ fn the_kink_prior_sums_absolute_second_differences_around_a_ring() {
     );
     let rgb = vec![[0.0f32; 3]; 25];
     let mut prob = problem(&map, &vars, &rgb, &WHITE_BLACK);
-    prob.w_kink = 0.5;
+    prob.data.w_kink = 0.5;
     let pos = vars.start.clone();
     let want = 4.0 * 0.5 * (8.0f64 + 1e-4).sqrt();
-    assert!((prob.priors(&pos, None) - want).abs() < 1e-12);
+    assert!((prob.data.priors(&pos, None) - want).abs() < 1e-12);
     // The anchor: every point 0.1 right of where it was measured.
-    prob.w_kink = 0.0;
-    prob.w_anchor = 2.0;
+    prob.data.w_kink = 0.0;
+    prob.data.w_anchor = 2.0;
     let moved: Vec<Point> = pos.iter().map(|p| Point::new(p.x + 0.1, p.y)).collect();
-    assert!((prob.priors(&moved, None) - 4.0 * 2.0 * 0.01).abs() < 1e-12);
+    assert!((prob.data.priors(&moved, None) - 4.0 * 2.0 * 0.01).abs() < 1e-12);
 }
 
 #[test]
@@ -460,11 +440,11 @@ fn junction_points_are_anchored_four_times_harder() {
     assert_eq!(vars.junction, vec![true, false, true]);
     let rgb = vec![[0.0f32; 3]; 8];
     let mut prob = problem(&map, &vars, &rgb, &WHITE_BLACK);
-    prob.w_anchor = 1.0;
+    prob.data.w_anchor = 1.0;
     let shift = |v: usize| {
         let mut p = vars.start.clone();
         p[v].y += 0.1;
-        prob.priors(&p, None)
+        prob.data.priors(&p, None)
     };
     assert!((shift(1) - 0.01).abs() < 1e-12);
     assert!((shift(0) - 4.0 * 0.01).abs() < 1e-12);
@@ -689,4 +669,260 @@ fn the_local_fold_guard_reverts_a_boundary_that_folds_at_every_scale() {
     let (cur, share) = fold_guard_local(&map, &vars, &pos, false);
     assert_eq!(cur, vars.start);
     assert_eq!(share, 0.0);
+}
+
+/// Build an `(nx * ny)` grid of spatially isolated boundary components (spaced >= 12 px
+/// Multi-component test scene returned by [`multi_component_scene`].
+struct MultiScene {
+    map: PlanarMap,
+    rgb: Vec<[f32; 3]>,
+    face: Vec<FillModel>,
+    alpha: Option<(Vec<f32>, Vec<f32>)>,
+}
+
+/// Build an `(nx * ny)` grid of spatially isolated boundary components (spaced >= 12 px
+/// apart so every tile forms its own independent component) with an exact subpixel target.
+fn multi_component_scene(nx: usize, ny: usize, tile: usize, with_alpha: bool) -> MultiScene {
+    let (w, h) = (nx * tile + 4, ny * tile + 4);
+    let mut rgb = vec![[0.0f32; 3]; w * h];
+    let mut img_a = if with_alpha {
+        vec![0.2f32; w * h]
+    } else {
+        Vec::new()
+    };
+    let mut edges = Vec::new();
+    let mut node_id = 0u32;
+    let face = vec![
+        FillModel::Flat([0.0, 0.0, 0.0]),
+        FillModel::Flat([1.0, 1.0, 1.0]),
+        FillModel::Linear {
+            p0: (0.0, 0.0),
+            p1: (w as f64, h as f64),
+            c0: [0.2, 0.4, 0.8],
+            c1: [0.9, 0.3, 0.2],
+            interp: crate::gradient::Interp::Srgb,
+            mids: Vec::new(),
+        },
+        FillModel::Flat([0.0, 0.0, 0.0]),
+    ];
+    let face_evals: Vec<_> = face.iter().map(|f| f.eval()).collect();
+    let opacity = vec![0.2f32, 0.9, 0.8, 0.85];
+    for ty in 0..ny {
+        for tx in 0..nx {
+            let idx = ty * nx + tx;
+            let (ox, oy) = ((tx * tile + 4) as f64, (ty * tile + 4) as f64);
+            let truth_x = ox + 5.73 + 0.07 * ((idx % 5) as f64);
+            let start_x = ox + 5.2;
+            let len = tile - 8;
+            let f_l = if with_alpha && idx % 3 == 2 {
+                3
+            } else if idx.is_multiple_of(2) {
+                1
+            } else {
+                2
+            };
+            for yy in (ty * tile + 2)..(ty * tile + tile - 2) {
+                for xx in (tx * tile + 2)..(tx * tile + 10) {
+                    let cov = ((xx as f64 + 0.5) - truth_x).clamp(0.0, 1.0) as f32;
+                    let c_l = face_evals[f_l].color_at(xx as f64, yy as f64);
+                    let cell = yy * w + xx;
+                    for k in 0..3 {
+                        rgb[cell][k] = cov * c_l[k];
+                    }
+                    if with_alpha {
+                        img_a[cell] = cov * opacity[f_l] + (1.0 - cov) * opacity[0];
+                    }
+                }
+            }
+            let pts: Vec<Point> = (0..len)
+                .map(|j| Point::new(start_x + 0.04 * (j as f64 % 3.0), oy + j as f64))
+                .collect();
+            edges.push(edge(pts, f_l as u16, 0, (node_id, node_id + 1), false));
+            node_id += 2;
+        }
+    }
+    let map = PlanarMap {
+        edges,
+        width: w,
+        height: h,
+        n_labels: 4,
+    };
+    let alpha = if with_alpha {
+        Some((img_a, opacity))
+    } else {
+        None
+    };
+    MultiScene {
+        map,
+        rgb,
+        face,
+        alpha,
+    }
+}
+
+#[test]
+fn sequential_and_parallel_multi_component_solves_are_bit_identical() {
+    for with_alpha in [false, true] {
+        let MultiScene {
+            map,
+            rgb,
+            face,
+            alpha,
+        } = multi_component_scene(4, 3, 20, with_alpha);
+        let alpha_ref = alpha.as_ref().map(|(a, op)| (&a[..], &op[..]));
+        let mut vars_seq = build_vars(&map);
+        band::pin_frame(&map, &mut vars_seq);
+        let mut vars_par = build_vars(&map);
+        band::pin_frame(&map, &mut vars_par);
+        let mut prob_seq = Problem::new(&map, &vars_seq, &rgb, &face, alpha_ref);
+        let mut prob_par = Problem::new(&map, &vars_par, &rgb, &face, alpha_ref);
+        assert!(band::setup(&mut prob_seq));
+        assert!(band::setup(&mut prob_par));
+        let (comps, _) = band::components_from_buckets(&prob_par.data, &prob_par.eval);
+        assert_eq!(
+            comps.len(),
+            12,
+            "each tile must be an independent component"
+        );
+        let (r_seq, pos_seq) =
+            lbfgs::descend_with_mode(&mut prob_seq, &vars_seq, None, None, false, false).unwrap();
+        let (r_par, pos_par) =
+            lbfgs::descend_with_mode(&mut prob_par, &vars_par, None, None, false, true).unwrap();
+        assert!(r_par.after < r_par.before);
+        assert!(r_par.iters > 1);
+        assert_eq!(r_seq.before.to_bits(), r_par.before.to_bits());
+        assert_eq!(r_seq.after.to_bits(), r_par.after.to_bits());
+        assert_eq!(r_seq.iters, r_par.iters);
+        assert_eq!(pos_seq.len(), pos_par.len());
+        for (v, (a, b)) in pos_seq.iter().zip(&pos_par).enumerate() {
+            assert_eq!(a.x.to_bits(), b.x.to_bits(), "alpha={with_alpha} v={v} x");
+            assert_eq!(a.y.to_bits(), b.y.to_bits(), "alpha={with_alpha} v={v} y");
+        }
+        // End-to-end optimise_alpha_capped agrees bit-for-bit with fold guard + write_back.
+        let mut map_end = map.clone();
+        let rep_end =
+            optimise_alpha_capped(&mut map_end, &rgb, &face, None, alpha_ref, None).unwrap();
+        assert_eq!(rep_end.before.to_bits(), r_par.before.to_bits());
+        assert_eq!(rep_end.after.to_bits(), r_par.after.to_bits());
+        assert_eq!(rep_end.iters, r_par.iters);
+    }
+}
+
+#[test]
+fn sequential_and_parallel_equivalence_with_junctions_loops_and_virtual_left() {
+    // Three independent components of distinct topology on a 40x16 canvas:
+    // (0) open edge at x = 0.25 with left-image virtual coverage (`x0 == 0`),
+    // (1) closed 4-vertex ring at x = 14..18,
+    // (2) 3-edge Y-junction centred at (30.5, 8.0).
+    let (w, h) = (40usize, 16usize);
+    let mut rgb = vec![[0.0f32; 3]; w * h];
+    for y in 0..h {
+        for x in 0..w {
+            let cov0 = if x < 6 {
+                ((x as f64 + 0.5) - 0.32).clamp(0.0, 1.0)
+            } else if (13..=19).contains(&x) && (5..=10).contains(&y) {
+                f64::from((14..=17).contains(&x) && (6..=9).contains(&y))
+            } else if x >= 27 {
+                ((x as f64 + 0.5) - 31.35).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            rgb[y * w + x] = [cov0 as f32; 3];
+        }
+    }
+    let map = PlanarMap {
+        edges: vec![
+            edge(
+                vec![p(0.15, -0.5), p(0.05, 7.5), p(0.15, 15.5)],
+                1,
+                0,
+                (0, 1),
+                false,
+            ),
+            edge(
+                vec![p(13.8, 5.8), p(17.7, 5.8), p(17.7, 9.7), p(13.8, 9.7)],
+                0,
+                1,
+                (2, 2),
+                true,
+            ),
+            edge(vec![p(31.0, 1.0), p(30.9, 8.0)], 1, 0, (3, 4), false),
+            edge(vec![p(30.9, 8.0), p(31.0, 14.5)], 1, 0, (4, 5), false),
+            edge(vec![p(30.9, 8.0), p(34.5, 8.2)], 0, 0, (4, 6), false),
+        ],
+        width: w,
+        height: h,
+        n_labels: 2,
+    };
+    let mut vars_seq = build_vars(&map);
+    band::pin_frame(&map, &mut vars_seq);
+    let mut vars_par = build_vars(&map);
+    band::pin_frame(&map, &mut vars_par);
+    let mut prob_seq = Problem::new(&map, &vars_seq, &rgb, &WHITE_BLACK, None);
+    let mut prob_par = Problem::new(&map, &vars_par, &rgb, &WHITE_BLACK, None);
+    assert!(band::setup(&mut prob_seq));
+    assert!(band::setup(&mut prob_par));
+    let (comps, _) = band::components_from_buckets(&prob_par.data, &prob_par.eval);
+    assert_eq!(comps.len(), 3);
+    let (r_seq, pos_seq) =
+        lbfgs::descend_with_mode(&mut prob_seq, &vars_seq, None, None, false, false).unwrap();
+    let (r_par, pos_par) =
+        lbfgs::descend_with_mode(&mut prob_par, &vars_par, None, None, false, true).unwrap();
+    assert_eq!(r_seq.before.to_bits(), r_par.before.to_bits());
+    assert_eq!(r_seq.after.to_bits(), r_par.after.to_bits());
+    assert_eq!(r_seq.iters, r_par.iters);
+    for (v, (a, b)) in pos_seq.iter().zip(&pos_par).enumerate() {
+        assert_eq!(a.x.to_bits(), b.x.to_bits(), "v={v} x");
+        assert_eq!(a.y.to_bits(), b.y.to_bits(), "v={v} y");
+    }
+}
+
+#[test]
+#[ignore]
+fn bench_parallel_vs_sequential_components_release() {
+    let MultiScene {
+        map,
+        rgb,
+        face,
+        alpha: _,
+    } = multi_component_scene(12, 12, 36, false);
+    let mut vars = build_vars(&map);
+    band::pin_frame(&map, &mut vars);
+    // Warm up rayon thread pool before timing.
+    {
+        let mut pw = Problem::new(&map, &vars, &rgb, &face, None);
+        assert!(band::setup(&mut pw));
+        let _ = lbfgs::descend_with_mode(&mut pw, &vars, None, None, false, true);
+    }
+    let runs = 5usize;
+    let mut seq_ms = Vec::with_capacity(runs);
+    let mut par_ms = Vec::with_capacity(runs);
+    for _ in 0..runs {
+        let mut ps = Problem::new(&map, &vars, &rgb, &face, None);
+        assert!(band::setup(&mut ps));
+        let t0 = Instant::now();
+        let (rs, pos_s) =
+            lbfgs::descend_with_mode(&mut ps, &vars, None, None, false, false).unwrap();
+        seq_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
+
+        let mut pp = Problem::new(&map, &vars, &rgb, &face, None);
+        assert!(band::setup(&mut pp));
+        let t1 = Instant::now();
+        let (rp, pos_p) =
+            lbfgs::descend_with_mode(&mut pp, &vars, None, None, false, true).unwrap();
+        par_ms.push(t1.elapsed().as_secs_f64() * 1000.0);
+
+        assert_eq!(rs.before.to_bits(), rp.before.to_bits());
+        assert_eq!(rs.after.to_bits(), rp.after.to_bits());
+        assert_eq!(rs.iters, rp.iters);
+        assert_eq!(pos_s, pos_p);
+    }
+    seq_ms.sort_by(f64::total_cmp);
+    par_ms.sort_by(f64::total_cmp);
+    let med_seq = seq_ms[runs / 2];
+    let med_par = par_ms[runs / 2];
+    eprintln!(
+        "144-component release solve median: seq={med_seq:.3} ms, par={med_par:.3} ms, speedup={:.2}x",
+        med_seq / med_par
+    );
 }

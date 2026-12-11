@@ -51,6 +51,7 @@
 //! occluded shapes by generative inpainting (LayerPeeler, AmodalSVG; `docs/DESIGN.md` §2.4),
 //! which this is not: no pixel anyone can see is invented, by the theorem.
 
+mod amodal;
 mod check;
 mod region;
 mod shape;
@@ -63,7 +64,7 @@ use inkvec_fit::primitives::{PrimitiveFit, PrimitiveKind};
 use inkvec_fit::FittedPath;
 
 use crate::faces::FaceRings;
-use crate::pathdata::{fmt_segments, ring_to_segments};
+use crate::pathdata::{fmt_segments_certified, ring_to_segments};
 pub(crate) use check::gate_count;
 use region::{Region, Rule};
 pub(crate) use shape::{EndCap, JoinKind};
@@ -774,7 +775,7 @@ impl CycRing {
         if matches!(segs.last(), Some(Segment::Line(_))) {
             segs.pop();
         }
-        fmt_segments(self.verts[0], &segs, decimals, out);
+        fmt_segments_certified(self.verts[0], &segs, decimals, out);
     }
 }
 
@@ -835,10 +836,27 @@ fn simplified_rings(
             // Whatever happens, this run has been tried; the options inherit that, so one
             // that keeps some of the run's segments does not hand them back untried.
             mark_tried(&mut cyc[r], a, b);
-            let mut options = corner_cuts(&cyc[r], a, b);
-            options.extend(corners(&cyc[r], a, b));
-            options.extend(smooth_continuations(&cyc[r], a, b));
-            if is_run_collinear(&cyc[r], a, b) {
+            let is_collinear = is_run_collinear(&cyc[r], a, b);
+            let prev = (a + cyc[r].len() - 1) % cyc[r].len();
+            let next = (b + 1) % cyc[r].len();
+            let both_lines = matches!(cyc[r].segs[prev], Segment::Line(_))
+                && matches!(cyc[r].segs[next], Segment::Line(_));
+            let mut options = Vec::new();
+            if both_lines {
+                options.extend(corner_cuts(&cyc[r], a, b));
+                options.extend(corners(&cyc[r], a, b));
+                if !is_collinear {
+                    options.extend(smooth_continuations(&cyc[r], a, b));
+                }
+            } else {
+                if !is_collinear {
+                    options.extend(smooth_continuations(&cyc[r], a, b));
+                }
+                options.extend(corner_cuts(&cyc[r], a, b));
+                options.extend(corners(&cyc[r], a, b));
+            }
+            if is_collinear {
+                options.extend(smooth_continuations(&cyc[r], a, b));
                 options.extend(chords(&cyc[r], a, b));
                 options.extend(bridges(&cyc[r], a, b));
             } else {
@@ -851,39 +869,69 @@ fn simplified_rings(
             // other runs keep their own reach to meet, in their own turn.
             let band = run_band(&cyc[r], a, b);
             let need = v.intersect(&band);
-            for (opt, extra, what) in options {
-                let mut trial = cyc.clone();
-                trial[r] = opt;
-                let Some(reg) = region_of(&trial) else {
-                    continue;
-                };
-                let Some((wx0, wy0, wx1, wy1)) =
-                    reg.minus(&current).union(&current.minus(&reg)).bbox()
-                else {
-                    continue;
-                };
-                let w = WINDOW;
-                let crop = |x: &Region| x.crop(wx0 - w, wy0 - w, wx1 + w, wy1 + w);
-                let verdict = check::Interval {
-                    lost: need.minus(&reg).widest_line(),
-                    spilled: crop(&reg).minus(&crop(h)).widest_line(),
-                };
-                if trace() {
-                    eprintln!(
-                        "layers face {f} ring {r} run {a}..={b}: lost {:.3} spilled {:.3}",
-                        verdict.lost, verdict.spilled
-                    );
-                }
-                if verdict.holds() {
-                    cyc = trial;
-                    current = reg;
-                    allowance += extra;
-                    changed = true;
-                    if !kinds.contains(&what) {
-                        kinds.push(what);
+            let try_options = |opts: Vec<Option3>,
+                                   cyc: &mut Vec<CycRing>,
+                                   current: &mut Region,
+                                   allowance: &mut f64,
+                                   changed: &mut bool,
+                                   kinds: &mut Vec<&'static str>|
+             -> bool {
+                for (opt, extra, what) in opts {
+                    let mut trial = cyc.clone();
+                    trial[r] = opt;
+                    let Some(reg) = region_of(&trial) else {
+                        continue;
+                    };
+                    let Some((wx0, wy0, wx1, wy1)) =
+                        reg.minus(current).union(&current.minus(&reg)).bbox()
+                    else {
+                        continue;
+                    };
+                    let w = WINDOW;
+                    let crop = |x: &Region| x.crop(wx0 - w, wy0 - w, wx1 + w, wy1 + w);
+                    let verdict = check::Interval {
+                        lost: need.minus(&reg).widest_line(),
+                        spilled: crop(&reg).minus(&crop(h)).widest_line(),
+                    };
+                    if trace() {
+                        eprintln!(
+                            "layers face {f} ring {r} run {a}..={b}: lost {:.3} spilled {:.3}",
+                            verdict.lost, verdict.spilled
+                        );
                     }
-                    break;
+                    if verdict.holds() {
+                        *cyc = trial;
+                        *current = reg;
+                        *allowance += extra;
+                        *changed = true;
+                        if !kinds.contains(&what) {
+                            kinds.push(what);
+                        }
+                        return true;
+                    }
                 }
+                false
+            };
+            // Try cheap geometric candidates first; only invoke self-similar Repeat / optional
+            // neural amodal completer lazily when all cheap rules failed on a non-collinear run.
+            if !try_options(
+                options,
+                &mut cyc,
+                &mut current,
+                &mut allowance,
+                &mut changed,
+                &mut kinds,
+            ) && !is_collinear
+            {
+                let fallback = amodal::repeat_stretches(&cyc[r], a, b, u);
+                let _ = try_options(
+                    fallback,
+                    &mut cyc,
+                    &mut current,
+                    &mut allowance,
+                    &mut changed,
+                    &mut kinds,
+                );
             }
         }
     }

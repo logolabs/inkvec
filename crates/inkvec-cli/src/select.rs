@@ -143,18 +143,19 @@ pub(crate) fn choose(
 ) -> Result<Trace, Box<dyn std::error::Error>> {
     let (w, h) = (img.width, img.height);
     let target = inkvec_sr::clean::on_white(img);
+    let gpu_target = inkvec_sr::detect::ResidualTarget::new(&target, w, h);
     let edge = inkvec_trace::coverage::intake_scale(&target, w, h).max(1.0);
     let n = ((w * h) as f64 / (edge * edge)).max(2.0);
     let transparent = img.data.as_chunks::<4>().0.iter().any(|p| p[3] < 1.0);
     let mut cands: Vec<(&'static str, Trace, f64, usize)> = Vec::new();
-    let Some(rss) = render_residual(&base.0, &target, w, h) else {
+    let Some(rss) = render_residual_target(&base.0, &gpu_target, w, h) else {
         return Ok(base);
     };
     let k = count_params(&base.0);
     cands.push(("the default", base, rss, k));
     for (name, a) in hypotheses(args, transparent) {
         let Ok(t) = trace(&a) else { continue };
-        let Some(rss) = render_residual(&t.0, &target, w, h) else {
+        let Some(rss) = render_residual_target(&t.0, &gpu_target, w, h) else {
             continue;
         };
         let k = count_params(&t.0);
@@ -192,6 +193,27 @@ pub(crate) fn choose(
     Ok((svg, stats, lambda))
 }
 
+fn supersample_factor(w: usize, h: usize) -> usize {
+    (RENDER_MAX / w.max(h).max(1)).clamp(1, SS_MAX)
+}
+
+fn render_residual_target(
+    svg: &str,
+    target: &inkvec_sr::detect::ResidualTarget<'_>,
+    w: usize,
+    h: usize,
+) -> Option<f64> {
+    let s = supersample_factor(w, h);
+    inkvec_sr::detect::render_svg_residual_target(
+        svg,
+        target,
+        s,
+        inkvec_sr::detect::default_engine(),
+        inkvec_sr::detect::default_vello_device(),
+    )
+    .ok()
+}
+
 /// The squared error between `svg` drawn at the input's resolution and the input,
 /// `Σ_pixels Σ_{R,G,B} (model − input)²`, both composited onto white, in sRGB `0..1`.
 ///
@@ -201,31 +223,10 @@ pub(crate) fn choose(
 /// block average of the composited pixels is the composite of the area-averaged coverage,
 /// the input raster's own box filter. `target` is the input composited onto white
 /// (`inkvec_sr::clean::on_white`). `None` when the document does not render.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn render_residual(svg: &str, target: &[[f32; 3]], w: usize, h: usize) -> Option<f64> {
-    let s = (RENDER_MAX / w.max(h).max(1)).clamp(1, SS_MAX);
-    let big = inkvec_sr::detect::render_svg(svg, w * s, h * s).ok()?;
-    let white = inkvec_sr::clean::on_white(&big);
-    let inv = 1.0 / (s * s) as f64;
-    let mut rss = 0.0f64;
-    for y in 0..h {
-        for x in 0..w {
-            let mut acc = [0.0f64; 3];
-            for dy in 0..s {
-                let row = (y * s + dy) * w * s + x * s;
-                for p in &white[row..row + s] {
-                    for c in 0..3 {
-                        acc[c] += p[c] as f64;
-                    }
-                }
-            }
-            let t = target[y * w + x];
-            for c in 0..3 {
-                let d = acc[c] * inv - t[c] as f64;
-                rss += d * d;
-            }
-        }
-    }
-    Some(rss)
+    let s = supersample_factor(w, h);
+    inkvec_sr::detect::render_svg_residual(svg, target, w, h, s).ok()
 }
 
 /// The geometry parameters of a document, as the benchmark's `svgmodel` counts them: every
@@ -351,5 +352,157 @@ mod tests {
         assert!(r0 < 1e-6, "{r0}");
         // One column of four pixels painted black instead of white, three channels each.
         assert!((r1 - 12.0).abs() < 0.1, "{r1}");
+    }
+
+    fn render_residual_cpu_ref(
+        svg: &str,
+        target: &[[f32; 3]],
+        w: usize,
+        h: usize,
+        device: inkvec_sr::detect::VelloDevice,
+    ) -> f64 {
+        let s = supersample_factor(w, h);
+        let big = inkvec_sr::detect::render_svg_with(
+            svg,
+            w * s,
+            h * s,
+            inkvec_sr::detect::SvgEngine::Vello,
+            device,
+        )
+        .unwrap();
+        let white = inkvec_sr::clean::on_white(&big);
+        let inv = 1.0 / (s * s) as f64;
+        let mut rss = 0.0f64;
+        for y in 0..h {
+            for x in 0..w {
+                let mut acc = [0.0f64; 3];
+                for dy in 0..s {
+                    let row = (y * s + dy) * w * s + x * s;
+                    for p in &white[row..row + s] {
+                        for c in 0..3 {
+                            acc[c] += p[c] as f64;
+                        }
+                    }
+                }
+                let t = target[y * w + x];
+                for c in 0..3 {
+                    let d = acc[c] * inv - t[c] as f64;
+                    rss += d * d;
+                }
+            }
+        }
+        rss
+    }
+
+    fn mdl_rank_order(items: &[(f64, usize)], n: f64) -> Vec<usize> {
+        let best_rss = items.iter().map(|c| c.0).fold(f64::INFINITY, f64::min);
+        let lnn = n.ln();
+        let mut scored: Vec<(usize, f64)> = items
+            .iter()
+            .enumerate()
+            .map(|(i, &(rss, k))| {
+                let data = if best_rss > 0.0 {
+                    rss * n / (2.0 * best_rss)
+                } else if rss > 0.0 {
+                    f64::INFINITY
+                } else {
+                    0.0
+                };
+                (i, data + PRICE * k as f64 * 0.5 * lnn)
+            })
+            .collect();
+        scored.sort_by(|a, b| a.1.total_cmp(&b.1));
+        scored.into_iter().map(|(i, _)| i).collect()
+    }
+
+    #[test]
+    fn gpu_residual_matches_cpu_residual_and_hypothesis_rankings() {
+        let target_svg = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96" width="96" height="96">
+            <rect x="8" y="8" width="80" height="80" rx="14" fill="#264653"/>
+            <circle cx="48" cy="48" r="24" fill="#e76f51" fill-opacity="0.75"/>
+            <path d="M20 70 Q 48 22, 76 68" fill="none" stroke="#e9c46a" stroke-width="5" stroke-linecap="round"/>
+        </svg>"##;
+        let candidates = [
+            // Coarse hypothesis: wrong geometry / large residual
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96" width="96" height="96">
+                <rect x="14" y="14" width="68" height="68" fill="#264653"/>
+            </svg>"##,
+            // Near-exact hypothesis: tiny perturbation
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96" width="96" height="96">
+                <rect x="8" y="8" width="80" height="80" rx="14" fill="#264653"/>
+                <circle cx="48" cy="48" r="23.5" fill="#e76f51" fill-opacity="0.75"/>
+                <path d="M20 70 Q 48 22, 76 68" fill="none" stroke="#e9c46a" stroke-width="5" stroke-linecap="round"/>
+            </svg>"##,
+            // Medium-good hypothesis: missing curve
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96" width="96" height="96">
+                <rect x="8" y="8" width="80" height="80" rx="14" fill="#264653"/>
+                <circle cx="48" cy="48" r="24" fill="#e76f51" fill-opacity="0.75"/>
+            </svg>"##,
+            // Shifted hypothesis
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96" width="96" height="96">
+                <rect x="8" y="8" width="80" height="80" rx="14" fill="#264653"/>
+                <circle cx="42" cy="44" r="20" fill="#e76f51" fill-opacity="0.75"/>
+            </svg>"##,
+        ];
+
+        let (w, h) = (96usize, 96usize);
+        let s = supersample_factor(w, h);
+        let img = inkvec_sr::detect::render_svg_with(
+            target_svg,
+            w,
+            h,
+            inkvec_sr::detect::SvgEngine::Vello,
+            inkvec_sr::detect::VelloDevice::Cpu,
+        )
+        .unwrap();
+        let target = inkvec_sr::clean::on_white(&img);
+        let gpu_target = inkvec_sr::detect::ResidualTarget::new(&target, w, h);
+        let edge = inkvec_trace::coverage::intake_scale(&target, w, h).max(1.0);
+        let n = ((w * h) as f64 / (edge * edge)).max(2.0);
+
+        let mut gpu_items = Vec::new();
+        let mut cpu_gpu_items = Vec::new();
+        let mut cpu_dev_items = Vec::new();
+        for svg in candidates {
+            let gpu_rss = inkvec_sr::detect::render_svg_residual_target(
+                svg,
+                &gpu_target,
+                s,
+                inkvec_sr::detect::SvgEngine::Vello,
+                inkvec_sr::detect::VelloDevice::Gpu,
+            )
+            .unwrap();
+            let cpu_on_gpu_rss =
+                render_residual_cpu_ref(svg, &target, w, h, inkvec_sr::detect::VelloDevice::Gpu);
+            let cpu_dev_rss =
+                render_residual_cpu_ref(svg, &target, w, h, inkvec_sr::detect::VelloDevice::Cpu);
+
+            let rel_err = (gpu_rss - cpu_on_gpu_rss).abs() / cpu_on_gpu_rss.max(1e-12);
+            let rel_cross = (gpu_rss - cpu_dev_rss).abs() / cpu_dev_rss.max(1e-12);
+            eprintln!(
+                "cand k={}: gpu={gpu_rss:.6} cpu_on_gpu={cpu_on_gpu_rss:.6} (rel={rel_err:.2e}) vello_cpu={cpu_dev_rss:.6} (rel={rel_cross:.2e})",
+                count_params(svg),
+            );
+            assert!(
+                rel_err < 1e-4,
+                "gpu={gpu_rss} cpu_on_gpu={cpu_on_gpu_rss} rel_err={rel_err}"
+            );
+            assert!(
+                rel_cross < 0.02,
+                "gpu={gpu_rss} vello_cpu={cpu_dev_rss} rel_cross={rel_cross}"
+            );
+
+            let k = count_params(svg);
+            gpu_items.push((gpu_rss, k));
+            cpu_gpu_items.push((cpu_on_gpu_rss, k));
+            cpu_dev_items.push((cpu_dev_rss, k));
+        }
+
+        let gpu_rank = mdl_rank_order(&gpu_items, n);
+        let cpu_gpu_rank = mdl_rank_order(&cpu_gpu_items, n);
+        let cpu_dev_rank = mdl_rank_order(&cpu_dev_items, n);
+        assert_eq!(gpu_rank, cpu_gpu_rank, "MDL ranking diverged vs CPU-on-GPU");
+        assert_eq!(gpu_rank, cpu_dev_rank, "MDL ranking diverged vs vello-cpu");
+        assert_eq!(gpu_rank[0], 1, "expected near-exact candidate to win");
     }
 }

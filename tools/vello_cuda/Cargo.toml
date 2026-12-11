@@ -1,0 +1,23 @@
+[package]
+name = "vello_cuda"
+version = "0.1.0"
+edition = "2021"
+description = "Zero-disk on-the-fly GPU SVG renderer via Vello (Vulkan) + CUDA External Memory + DLPack"
+
+[lib]
+name = "vello_cuda"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+ash = "0.38"
+bytemuck = "1.25"
+kurbo = "0.13"
+libc = "0.2"
+peniko = "0.6"
+pollster = "0.4"
+pyo3 = { version = "0.24", features = ["extension-module"] }
+usvg = "0.48"
+vello = { version = "0.10.0", features = ["wgpu"] }
+vello_svg = "0.11.0"
+wgpu = { version = "29.0.3", features = ["vulkan"] }
+wgpu-hal = { version = "29.0.3", features = ["vulkan"] }

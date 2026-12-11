@@ -89,7 +89,7 @@ pub(crate) const ARCS_WIDE: usize = 9;
 /// same, every arc is written as cubics: the rewrite is exact to 1.1e-3 of the radius, so it
 /// costs no fidelity and only its numbers. The smooth bonus is at a 512 px raster
 /// ([`scaled`]).
-const DEFAULT: [f64; 10] = [23.93, 11.85, 0.0, 0.0, 0.0, 11.20, 0.0, 0.0, 0.0, 40.0];
+const DEFAULT: [f64; 10] = [23.93, 11.85, 16.0, 16.0, 4.0, 24.0, 4.0, 2.0, 2.0, 40.0];
 
 thread_local! {
     static LAMBDA: Cell<f64> = const { Cell::new(f64::NAN) };
@@ -345,9 +345,9 @@ mod tests {
         assert_eq!(bonus(ARCS), Some(23.93));
         assert_eq!(bonus(ARCS_WIDE), Some(40.0));
         assert_eq!(bonus(EXTREMA), Some(11.85));
-        assert_eq!(bonus(SMOOTH), Some(11.20));
+        assert_eq!(bonus(SMOOTH), Some(24.0));
         for k in [MIRROR, NODES, COLLINEAR, AXIS, DIAG, EQUAL] {
-            assert_eq!(bonus(k), Some(0.0), "{}", KINDS[k]);
+            assert_eq!(bonus(k), Some(DEFAULT[k]), "{}", KINDS[k]);
         }
     }
 }

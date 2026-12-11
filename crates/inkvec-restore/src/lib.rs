@@ -36,6 +36,7 @@
 #![allow(rustdoc::private_intra_doc_links)]
 
 pub mod external;
+pub mod intake_gate;
 pub mod planar;
 
 pub use planar::MULTIPLE;
@@ -44,7 +45,13 @@ pub use planar::MULTIPLE;
 pub mod model;
 
 #[cfg(feature = "onnxruntime")]
+pub mod node_placer_onnx;
+
+#[cfg(feature = "onnxruntime")]
 pub mod onnx;
+
+#[cfg(feature = "onnxruntime")]
+pub mod outline_completer_onnx;
 
 use inkvec_trace::Rgba;
 use sha2::{Digest, Sha256};

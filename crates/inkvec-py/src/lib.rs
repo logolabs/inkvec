@@ -144,6 +144,163 @@ mod module {
         inkvec::build_target()
     }
 
+    fn parse_engine_and_device(
+        engine: Option<&str>,
+        device: Option<&str>,
+    ) -> PyResult<(inkvec_sr::detect::SvgEngine, inkvec_sr::detect::VelloDevice)> {
+        let eng = match engine {
+            Some(s) => s
+                .parse::<inkvec_sr::detect::SvgEngine>()
+                .map_err(InvalidOptionsError::new_err)?,
+            None => inkvec_sr::detect::default_engine(),
+        };
+        let dev = match device {
+            Some(s) => s
+                .parse::<inkvec_sr::detect::VelloDevice>()
+                .map_err(InvalidOptionsError::new_err)?,
+            None => inkvec_sr::detect::default_vello_device(),
+        };
+        Ok((eng, dev))
+    }
+
+    /// Rasterise an SVG document to raw straight-RGBA8 bytes (`width * height * 4` bytes).
+    #[pyfunction]
+    #[pyo3(signature = (svg, width, height, engine=None, device=None, crisp=false, bg=None))]
+    fn _render_svg_rgba<'py>(
+        py: Python<'py>,
+        svg: &str,
+        width: u32,
+        height: u32,
+        engine: Option<&str>,
+        device: Option<&str>,
+        crisp: bool,
+        bg: Option<(u8, u8, u8, u8)>,
+    ) -> PyResult<Bound<'py, pyo3::types::PyBytes>> {
+        let (eng, dev) = parse_engine_and_device(engine, device)?;
+        let bg_arr = bg.map(|(r, g, b, a)| [r, g, b, a]);
+        let bytes = py
+            .detach(|| {
+                inkvec_sr::detect::render_svg_rgba8(
+                    svg,
+                    width as usize,
+                    height as usize,
+                    eng,
+                    dev,
+                    crisp,
+                    bg_arr,
+                )
+            })
+            .map_err(|e| InvalidImageError::new_err(e.to_string()))?;
+        Ok(pyo3::types::PyBytes::new(py, &bytes))
+    }
+
+    /// Rasterise an SVG document at `ss`x supersampling and box-downsample on GPU (with CPU
+    /// fallback) to raw straight-RGBA8 bytes (`width * height * 4` bytes).
+    #[pyfunction]
+    #[pyo3(signature = (svg, width, height, ss=8, engine=None, device=None, crisp=false, bg=None))]
+    #[allow(clippy::too_many_arguments)]
+    fn _render_svg_aa<'py>(
+        py: Python<'py>,
+        svg: &str,
+        width: u32,
+        height: u32,
+        ss: u32,
+        engine: Option<&str>,
+        device: Option<&str>,
+        crisp: bool,
+        bg: Option<(u8, u8, u8, u8)>,
+    ) -> PyResult<Bound<'py, pyo3::types::PyBytes>> {
+        let (eng, dev) = parse_engine_and_device(engine, device)?;
+        let bg_arr = bg.map(|(r, g, b, a)| [r, g, b, a]);
+        let bytes = py
+            .detach(|| {
+                inkvec_sr::detect::render_svg_aa_rgba8(
+                    svg,
+                    width as usize,
+                    height as usize,
+                    ss as usize,
+                    eng,
+                    dev,
+                    crisp,
+                    bg_arr,
+                )
+            })
+            .map_err(|e| InvalidImageError::new_err(e.to_string()))?;
+        Ok(pyo3::types::PyBytes::new(py, &bytes))
+    }
+
+    /// Rasterise an SVG document to encoded PNG bytes.
+    #[pyfunction]
+    #[pyo3(signature = (svg, width, height, engine=None, device=None, crisp=false, bg=None))]
+    fn _render_svg_png<'py>(
+        py: Python<'py>,
+        svg: &str,
+        width: u32,
+        height: u32,
+        engine: Option<&str>,
+        device: Option<&str>,
+        crisp: bool,
+        bg: Option<(u8, u8, u8, u8)>,
+    ) -> PyResult<Bound<'py, pyo3::types::PyBytes>> {
+        let (eng, dev) = parse_engine_and_device(engine, device)?;
+        let bg_arr = bg.map(|(r, g, b, a)| [r, g, b, a]);
+        let png = py
+            .detach(|| -> Result<Vec<u8>, String> {
+                let rgba = inkvec_sr::detect::render_svg_rgba8(
+                    svg,
+                    width as usize,
+                    height as usize,
+                    eng,
+                    dev,
+                    crisp,
+                    bg_arr,
+                )
+                .map_err(|e| e.to_string())?;
+                let mut out = Vec::new();
+                let encoder = image::codecs::png::PngEncoder::new(&mut out);
+                image::ImageEncoder::write_image(
+                    encoder,
+                    &rgba,
+                    width,
+                    height,
+                    image::ExtendedColorType::Rgba8,
+                )
+                .map_err(|e| e.to_string())?;
+                Ok(out)
+            })
+            .map_err(InvalidImageError::new_err)?;
+        Ok(pyo3::types::PyBytes::new(py, &png))
+    }
+
+    /// Return the active SVG rendering backend name (`"vello-gpu"`, `"vello-cpu"`, or `"legacy-resvg"`).
+    #[pyfunction]
+    fn _svg_engine_info() -> &'static str {
+        inkvec_sr::detect::active_backend_name()
+    }
+
+    /// Configure the default SVG rendering engine (`"vello"` or `"legacy"`) and device (`"gpu"` or `"cpu"`).
+    #[pyfunction]
+    #[pyo3(signature = (engine=None, device=None))]
+    fn _set_svg_engine(engine: Option<&str>, device: Option<&str>) -> PyResult<()> {
+        let eng = match engine {
+            Some(s) => Some(
+                s.parse::<inkvec_sr::detect::SvgEngine>()
+                    .map_err(InvalidOptionsError::new_err)?,
+            ),
+            None => None,
+        };
+        let dev = match device {
+            Some(s) => Some(
+                s.parse::<inkvec_sr::detect::VelloDevice>()
+                    .map_err(InvalidOptionsError::new_err)?,
+            ),
+            None => None,
+        };
+        inkvec_sr::detect::set_default_engine(eng);
+        inkvec_sr::detect::set_default_vello_device(dev);
+        Ok(())
+    }
+
     /// The native module.
     #[pymodule]
     fn _inkvec(m: &Bound<'_, PyModule>) -> PyResult<()> {
@@ -155,6 +312,11 @@ mod module {
         m.add_function(wrap_pyfunction!(_options_schema_json, m)?)?;
         m.add_function(wrap_pyfunction!(_default_options_json, m)?)?;
         m.add_function(wrap_pyfunction!(_build_target, m)?)?;
+        m.add_function(wrap_pyfunction!(_render_svg_rgba, m)?)?;
+        m.add_function(wrap_pyfunction!(_render_svg_aa, m)?)?;
+        m.add_function(wrap_pyfunction!(_render_svg_png, m)?)?;
+        m.add_function(wrap_pyfunction!(_svg_engine_info, m)?)?;
+        m.add_function(wrap_pyfunction!(_set_svg_engine, m)?)?;
         m.add("InkvecError", py.get_type::<InkvecError>())?;
         m.add("InvalidImageError", py.get_type::<InvalidImageError>())?;
         m.add("InvalidOptionsError", py.get_type::<InvalidOptionsError>())?;

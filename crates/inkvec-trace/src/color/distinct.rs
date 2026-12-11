@@ -134,12 +134,36 @@ impl ColourIds {
     where
         K: Hash + Eq + Copy + Send + Sync,
     {
+        if n <= ID_CHUNK {
+            let mut map: BitsMap<K, u32> = BitsMap::default();
+            let mut reps = Vec::new();
+            let mut cid = Vec::with_capacity(n);
+            let mut prev: Option<(K, u32)> = None;
+            for i in 0..n {
+                let k = key(i);
+                let id = match prev {
+                    Some((pk, pid)) if pk == k => pid,
+                    _ => {
+                        let id = *map.entry(k).or_insert_with(|| {
+                            reps.push(i);
+                            (reps.len() - 1) as u32
+                        });
+                        prev = Some((k, id));
+                        id
+                    }
+                };
+                cid.push(id);
+            }
+            return ColourIds { cid, reps };
+        }
+
         type Local<K> = (Vec<K>, Vec<usize>, Vec<u32>);
         let chunks: Vec<Local<K>> = (0..n.div_ceil(ID_CHUNK))
             .into_par_iter()
             .map(|c| {
                 let (lo, hi) = (c * ID_CHUNK, ((c + 1) * ID_CHUNK).min(n));
                 let mut map: BitsMap<K, u32> = BitsMap::default();
+                map.reserve(64);
                 let (mut keys, mut first) = (Vec::new(), Vec::new());
                 let mut local = Vec::with_capacity(hi - lo);
                 let mut prev: Option<(K, u32)> = None;
@@ -162,8 +186,10 @@ impl ColourIds {
                 (keys, first, local)
             })
             .collect();
+        let est = chunks.iter().map(|c| c.0.len()).max().unwrap_or(0);
         let mut map: BitsMap<K, u32> = BitsMap::default();
-        let mut reps = Vec::new();
+        map.reserve(est);
+        let mut reps = Vec::with_capacity(est);
         let remaps: Vec<Vec<u32>> = chunks
             .iter()
             .map(|(keys, first, _)| {
@@ -243,11 +269,18 @@ impl<'a> DistinctImage<'a> {
         let spread_stride = (n / SPREAD_SAMPLES).max(1);
         let mut count = vec![0u32; d];
         let mut spread_count = vec![0u32; d];
+        let mut next_spread = 0usize;
         for i in (0..n).step_by(stride_px) {
             let id = ids.cid[i] as usize;
             count[id] += 1;
-            if i % spread_stride == 0 {
-                spread_count[id] += 1;
+            if i >= next_spread {
+                while next_spread < i {
+                    next_spread += spread_stride;
+                }
+                if i == next_spread {
+                    spread_count[id] += 1;
+                    next_spread += spread_stride;
+                }
             }
         }
         let mut off = vec![0u32; d + 1];

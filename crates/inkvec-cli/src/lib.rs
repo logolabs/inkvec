@@ -561,9 +561,28 @@ fn trace_prepared_priced(prepared: Intake) -> Result<Traced, Box<dyn std::error:
     let args = &args;
     let mut sr_note: Option<String> = None;
 
+    // Trained forensic intake gate (SpecPhaseIntakeNet v2): scores 16 native-resolution
+    // 64x64 patches to catch re-saved JPEG/WebP/VAE/blur/dither PNGs (0.0% FP on clean 512px)
+    // and steer `--lossy auto` and `--restore auto` without paying for a probe trace.
+    let (intake_scores, intake_note) = intake_gate_prepass(&img, args)?;
+    let gated_lossy_args;
+    let args = if let Some(scores) = intake_scores {
+        if scores.needs_lossy() && args.lossy != inkvec_sr::Mode::On && !args.lossy_explicit {
+            gated_lossy_args = Args {
+                lossy: inkvec_sr::Mode::On,
+                ..args.clone()
+            };
+            &gated_lossy_args
+        } else {
+            args
+        }
+    } else {
+        args
+    };
+
     // The restorer comes after the intake (see `intake`) and before SR, which resamples: it
     // was trained on damage at the size the damage happened, and returns an image that size.
-    let pass = restore_prepass(img, args)?;
+    let pass = restore_prepass(img, args, intake_scores)?;
     img = pass.img;
     let restore_note = pass.note;
     let restored = pass.restored;
@@ -584,7 +603,11 @@ fn trace_prepared_priced(prepared: Intake) -> Result<Traced, Box<dyn std::error:
             };
             return Ok(Traced {
                 svg,
-                stats: restore_note.into_iter().chain(stats).collect(),
+                stats: intake_note
+                    .into_iter()
+                    .chain(restore_note)
+                    .chain(stats)
+                    .collect(),
                 width: img.width,
                 height: img.height,
                 lambda: Some(lambda),
@@ -671,8 +694,9 @@ fn trace_prepared_priced(prepared: Intake) -> Result<Traced, Box<dyn std::error:
                 };
                 return Ok(Traced {
                     svg,
-                    stats: restore_note
+                    stats: intake_note
                         .into_iter()
+                        .chain(restore_note)
                         .chain(std::iter::once(note))
                         .chain(stats)
                         .collect(),
@@ -735,6 +759,9 @@ fn trace_prepared_priced(prepared: Intake) -> Result<Traced, Box<dyn std::error:
         stats.insert(0, n);
     }
     if let Some(n) = restore_note {
+        stats.insert(0, n);
+    }
+    if let Some(n) = intake_note {
         stats.insert(0, n);
     }
     let svg = if normalised || (w, h) != (display_w, display_h) {
@@ -1019,11 +1046,102 @@ struct RestorePass {
     restored: bool,
 }
 
+/// Run the trained forensic intake gate (`SpecPhaseIntakeNet v2`) when requested and available.
+///
+/// In `Auto` mode, a missing `intake_gate_v2.onnx` file is not an error — it simply returns
+/// `(None, None)` so installs without the optional ONNX export keep the existing heuristics.
+/// In `On` mode, missing weights or a build without `restore-model` is an explicit error.
+#[allow(unused_variables)]
+fn intake_gate_prepass(
+    img: &inkvec_trace::Rgba,
+    args: &Args,
+) -> Result<(Option<inkvec_restore::intake_gate::IntakeScores>, Option<String>), Box<dyn std::error::Error>>
+{
+    let mode = args.intake_gate_mode();
+    if mode == inkvec_restore::Mode::Off {
+        return Ok((None, None));
+    }
+    #[cfg(feature = "restore-model")]
+    {
+        use inkvec_restore::intake_gate::{default_onnx_path, OnnxIntakeGate};
+        use std::path::PathBuf;
+        use std::sync::{Arc, Mutex, OnceLock};
+
+        let path = match args.intake_gate_weights.clone().or_else(default_onnx_path) {
+            Some(p) => p,
+            None => {
+                if mode == inkvec_restore::Mode::On {
+                    return Err(
+                        "intake gate requested (--intake-gate on) but intake_gate_v2.onnx was not \
+                         found; pass --intake-gate-weights or set INKVEC_INTAKE_GATE_ONNX"
+                            .into(),
+                    );
+                }
+                return Ok((None, None));
+            }
+        };
+
+        static CACHE: OnceLock<Mutex<Option<(PathBuf, Arc<OnnxIntakeGate>)>>> = OnceLock::new();
+        let cache = CACHE.get_or_init(|| Mutex::new(None));
+        let gate = {
+            let mut guard = cache
+                .lock()
+                .map_err(|_| "intake gate cache lock poisoned")?;
+            if let Some((ref p, ref g)) = *guard {
+                if *p == path {
+                    Arc::clone(g)
+                } else {
+                    let loaded = Arc::new(OnnxIntakeGate::load(&path)?);
+                    *guard = Some((path.clone(), Arc::clone(&loaded)));
+                    loaded
+                }
+            } else {
+                let loaded = Arc::new(OnnxIntakeGate::load(&path)?);
+                *guard = Some((path.clone(), Arc::clone(&loaded)));
+                loaded
+            }
+        };
+
+        let t = inkvec_core::clock::Instant::now();
+        let scores = gate.score_rgba(img)?;
+        let ms = t.elapsed().as_secs_f64() * 1e3;
+        let action = if scores.is_clean() {
+            "clean"
+        } else if scores.needs_restore() {
+            "restore+lossy"
+        } else if scores.needs_lossy() {
+            "lossy"
+        } else {
+            "degraded-mild"
+        };
+        let note = format!(
+            "intake-gate   {action} ({ms:.0} ms): {}",
+            scores.summary()
+        );
+        Ok((Some(scores), Some(note)))
+    }
+    #[cfg(not(feature = "restore-model"))]
+    {
+        if mode == inkvec_restore::Mode::On {
+            Err(
+                "this binary was built without the `restore-model` feature; rebuild with \
+                 `--features restore-model` to use --intake-gate"
+                    .into(),
+            )
+        } else {
+            Ok((None, None))
+        }
+    }
+}
+
 /// Run `--restore`. `auto` works exactly like SR's: one probe trace, kept when the input
 /// measures clean, and handed on so the two pre-passes never trace the same image twice.
+/// When the trained forensic intake gate (`intake_scores`) is available, `auto` uses its
+/// calibrated `clean` / `restore` decisions directly and skips the wasted probe trace.
 fn restore_prepass(
     img: inkvec_trace::Rgba,
     args: &Args,
+    intake_scores: Option<inkvec_restore::intake_gate::IntakeScores>,
 ) -> Result<RestorePass, Box<dyn std::error::Error>> {
     let mut pass = RestorePass {
         img,
@@ -1036,56 +1154,76 @@ fn restore_prepass(
         return Ok(pass);
     }
     let mut auto_probe = None;
+    let mut auto_from_gate = false;
     if mode == inkvec_restore::Mode::Auto {
-        // The residual alone reads smooth shading in clean art as damage, so `auto` also
-        // needs the file or the pixels to say the input was compressed (see `damage`). That
-        // evidence is asked first: it is the cheap half (a flag, or the ringing score), while
-        // the residual needs a probe trace rendered at full size. Without it there is nothing
-        // to decide, so no probe is made and the input takes the plain path: a clean input
-        // pays the evidence alone, and its trace is the plain one by construction. Fast mode
-        // reads the container only (`damage::compressed`).
-        let pixels = args.mode != TraceMode::Fast;
-        let Some(why) = damage::compressed(&pass.img, args.lossy, pixels) else {
-            pass.note = Some("restore       no sign of compression; traced directly".into());
-            return Ok(pass);
-        };
-        inkvec_core::progress::note(|| {
-            "a first trace, to see whether the denoiser is needed".into()
-        });
-        let probe = trace_once(&pass.img, args)?;
-        let decision = inkvec_restore::decide(
-            &pass.img,
-            &probe.0,
-            inkvec_restore::Options {
-                residual_threshold: args.restore_threshold,
-            },
-        );
-        match decision {
-            inkvec_restore::Decision::Restore { residual } => {
-                pass.note = residual
-                    .map(|r| format!("residual {r:.3} > {:.3}, {why}", args.restore_threshold));
-                auto_probe = Some(probe);
-            }
-            inkvec_restore::Decision::Keep { residual } => {
-                pass.note = Some(match residual {
-                    Some(r) => format!(
-                        "restore       residual {r:.3} <= {:.3}, traced directly",
-                        args.restore_threshold
-                    ),
-                    None => "restore       could not measure the fit; traced directly".into(),
-                });
-                pass.probe = Some(probe);
+        if let Some(scores) = intake_scores {
+            if scores.is_clean() {
+                pass.note = Some(format!(
+                    "restore       intake gate clean ({:.3}); traced directly",
+                    scores.clean_prob
+                ));
                 return Ok(pass);
+            }
+            if scores.needs_restore() {
+                pass.note = Some(format!(
+                    "intake gate restore={:.3} ({})",
+                    scores.restore_need,
+                    scores.dominant_artefact()
+                ));
+                auto_from_gate = true;
+            }
+        }
+        if !auto_from_gate {
+            // The residual alone reads smooth shading in clean art as damage, so `auto` also
+            // needs the file or the pixels to say the input was compressed (see `damage`). That
+            // evidence is asked first: it is the cheap half (a flag, or the ringing score), while
+            // the residual needs a probe trace rendered at full size. Without it there is nothing
+            // to decide, so no probe is made and the input takes the plain path: a clean input
+            // pays the evidence alone, and its trace is the plain one by construction. Fast mode
+            // reads the container only (`damage::compressed`).
+            let pixels = args.mode != TraceMode::Fast;
+            let Some(why) = damage::compressed(&pass.img, args.lossy, pixels) else {
+                pass.note = Some("restore       no sign of compression; traced directly".into());
+                return Ok(pass);
+            };
+            inkvec_core::progress::note(|| {
+                "a first trace, to see whether the denoiser is needed".into()
+            });
+            let probe = trace_once(&pass.img, args)?;
+            let decision = inkvec_restore::decide(
+                &pass.img,
+                &probe.0,
+                inkvec_restore::Options {
+                    residual_threshold: args.restore_threshold,
+                },
+            );
+            match decision {
+                inkvec_restore::Decision::Restore { residual } => {
+                    pass.note = residual
+                        .map(|r| format!("residual {r:.3} > {:.3}, {why}", args.restore_threshold));
+                    auto_probe = Some(probe);
+                }
+                inkvec_restore::Decision::Keep { residual } => {
+                    pass.note = Some(match residual {
+                        Some(r) => format!(
+                            "restore       residual {r:.3} <= {:.3}, traced directly",
+                            args.restore_threshold
+                        ),
+                        None => "restore       could not measure the fit; traced directly".into(),
+                    });
+                    pass.probe = Some(probe);
+                    return Ok(pass);
+                }
             }
         }
     }
-    let restorer = match (build_restorer(args), auto_probe) {
-        (Ok(r), _) => r,
+    let restorer = match (build_restorer(args), auto_probe, auto_from_gate) {
+        (Ok(r), _, _) => r,
         // `auto` is a request to restore *if it helps*, so no restorer to be had -- a binary
         // without the network, weights that are not on disk -- is not a reason to fail the
         // trace: keep the probe, as a clean input would, and say why in the stats. `on`
         // asked for the restorer outright and still fails without one.
-        (Err(e), Some(probe)) => {
+        (Err(e), Some(probe), _) => {
             let measured = pass
                 .note
                 .take()
@@ -1097,7 +1235,18 @@ fn restore_prepass(
             pass.probe = Some(probe);
             return Ok(pass);
         }
-        (Err(e), None) => return Err(e),
+        (Err(e), None, true) => {
+            let measured = pass
+                .note
+                .take()
+                .map(|n| format!("{n}, "))
+                .unwrap_or_default();
+            pass.note = Some(format!(
+                "restore       {measured}but no restorer is available ({e}); traced directly"
+            ));
+            return Ok(pass);
+        }
+        (Err(e), None, false) => return Err(e),
     };
     let t = inkvec_core::clock::Instant::now();
     inkvec_core::progress::begin("restore");

@@ -63,6 +63,181 @@ impl Oklab {
     }
 }
 
+/// Reciprocal of 12.92 so the linear sRGB toe uses multiply instead of division.
+const INV_12_92: f32 = 1.0 / 12.92;
+
+/// Two-interval centered degree-7 Chebyshev evaluation of `((c + 0.055) / 1.055)^2.4` on
+/// `(0.04045, 1.0]` written branchlessly (zero `sqrt`, zero division, `max_err ~ 6.7e-8`) for
+/// `c <= 1.0` so scalar and chunk-of-8 slice loops auto-vectorise cleanly.
+#[inline(always)]
+fn srgb_to_linear_unit_core(c: f32) -> f32 {
+    const LO: [f32; 8] = [
+        1.678_923_5,
+        -0.718_234_24,
+        0.318_158_72,
+        -0.260_499_1,
+        0.447_303_83,
+        0.855_289,
+        0.311_574_13,
+        0.033_104_777,
+    ];
+    const HI: [f32; 8] = [
+        0.010_413_952,
+        -0.014_401_902,
+        0.021_331_342,
+        -0.048_774_637,
+        0.237_931_7,
+        1.302_661_9,
+        1.358_492_9,
+        0.413_208_25,
+    ];
+    let lin = c * INV_12_92;
+    let hi_band = c > 0.35;
+    let w = c - if hi_band { 0.675 } else { 0.2 };
+    let a7 = if hi_band { HI[0] } else { LO[0] };
+    let a6 = if hi_band { HI[1] } else { LO[1] };
+    let a5 = if hi_band { HI[2] } else { LO[2] };
+    let a4 = if hi_band { HI[3] } else { LO[3] };
+    let a3 = if hi_band { HI[4] } else { LO[4] };
+    let a2 = if hi_band { HI[5] } else { LO[5] };
+    let a1 = if hi_band { HI[6] } else { LO[6] };
+    let a0 = if hi_band { HI[7] } else { LO[7] };
+    let mut p = a7;
+    p = p * w + a6;
+    p = p * w + a5;
+    p = p * w + a4;
+    p = p * w + a3;
+    p = p * w + a2;
+    p = p * w + a1;
+    p = p * w + a0;
+    if c <= 0.04045 {
+        lin
+    } else {
+        p
+    }
+}
+
+/// Fast IEEE-754 cube root on positive normal floats in
+/// `[4.7e-38, ~1e37]`: pure 32-bit shift-add seed (`b/3 + 0x2a51_0000`),
+/// scale-invariant Halley step `y0 + y0 * (ax - y0^3) / (2*y0^3 + ax)`, then
+/// one residual Newton step `y1 + (ax - y1^3) / (3*y1^2)` (`<= 1 ULP`).
+#[inline(always)]
+fn fast_cbrt_pos_normal(ax: f32) -> f32 {
+    let b = ax.to_bits();
+    let mut q = (b >> 2).wrapping_add(b >> 4);
+    q = q.wrapping_add(q >> 4);
+    q = q.wrapping_add(q >> 8);
+    let y0 = f32::from_bits(q.wrapping_add(0x2a51_0000));
+    let y0_3 = (y0 * y0) * y0;
+    let y1 = y0 + y0 * ((ax - y0_3) / (2.0 * y0_3 + ax));
+    let y2 = y1 * y1;
+    let y3 = y2 * y1;
+    y1 + (ax - y3) / (3.0 * y2)
+}
+
+#[inline]
+fn fast_cbrt(x: f32) -> f32 {
+    let ax = x.abs();
+    let bits = ax.to_bits();
+    if bits.wrapping_sub(1) < 0x007f_ffff || bits >= 0x7d00_0000 {
+        return x.cbrt();
+    }
+    let ax_safe = if ax == 0.0 { 1.0 } else { ax };
+    let mut y = fast_cbrt_pos_normal(ax_safe);
+    if ax == 0.0 {
+        y = 0.0;
+    }
+    f32::from_bits(y.to_bits() | (x.to_bits() & 0x8000_0000))
+}
+
+#[inline(always)]
+fn fast_cbrt_8(xs: [f32; 8]) -> [f32; 8] {
+    let mut all_normal_or_zero = true;
+    for &x in &xs {
+        let bits = x.abs().to_bits();
+        all_normal_or_zero &= bits.wrapping_sub(1) >= 0x007f_ffff && bits < 0x7d00_0000;
+    }
+    if !all_normal_or_zero {
+        return xs.map(fast_cbrt);
+    }
+    let mut out = [0.0f32; 8];
+    for i in 0..8 {
+        let x = xs[i];
+        let ax = x.abs();
+        let ax_safe = if ax == 0.0 { 1.0 } else { ax };
+        let mut y = fast_cbrt_pos_normal(ax_safe);
+        if ax == 0.0 {
+            y = 0.0;
+        }
+        out[i] = f32::from_bits(y.to_bits() | (x.to_bits() & 0x8000_0000));
+    }
+    out
+}
+
+#[inline(always)]
+fn srgb_to_linear_8(cs: [f32; 8]) -> [f32; 8] {
+    let mut all_le_one = true;
+    for &c in &cs {
+        all_le_one &= c <= 1.0;
+    }
+    if !all_le_one {
+        return cs.map(srgb_to_linear);
+    }
+    let mut out = [0.0f32; 8];
+    for i in 0..8 {
+        out[i] = srgb_to_linear_unit_core(cs[i]);
+    }
+    out
+}
+
+/// Degree-8 Chebyshev evaluation of `1.055 * c^(1/2.4) - 0.055` in `u = c^(1/4) - 0.6` over
+/// `(0.0031308, 1.0]` (zero division, zero bit hacks, max error `~2.3e-7`).
+#[inline(always)]
+fn linear_to_srgb_unit_core(c: f32) -> f32 {
+    const C8: f32 = 0.080_920_145;
+    const C7: f32 = -0.083_533_7;
+    const C6: f32 = 0.051_205_374;
+    const C5: f32 = -0.052_150_87;
+    const C4: f32 = 0.071_352_2;
+    const C3: f32 = -0.128_824_9;
+    const C2: f32 = 0.694_917_3;
+    const C1: f32 = 1.250_842_2;
+    const C0: f32 = 0.395_302_65;
+    let lin = c * 12.92;
+    let c_safe = if c <= 0.003_130_8 { 1.0 } else { c };
+    let u = c_safe.sqrt().sqrt() - 0.6;
+    let mut p = C8;
+    p = p * u + C7;
+    p = p * u + C6;
+    p = p * u + C5;
+    p = p * u + C4;
+    p = p * u + C3;
+    p = p * u + C2;
+    p = p * u + C1;
+    p = p * u + C0;
+    if c <= 0.003_130_8 {
+        lin
+    } else {
+        p
+    }
+}
+
+#[inline(always)]
+fn linear_to_srgb_8(cs: [f32; 8]) -> [f32; 8] {
+    let mut all_le_one = true;
+    for &c in &cs {
+        all_le_one &= c <= 1.0;
+    }
+    if !all_le_one {
+        return cs.map(linear_to_srgb);
+    }
+    let mut out = [0.0f32; 8];
+    for i in 0..8 {
+        out[i] = linear_to_srgb_unit_core(cs[i]);
+    }
+    out
+}
+
 /// The sRGB decoding curve (IEC 61966-2-1): an encoded channel in `[0, 1]` to linear light.
 ///
 /// `c / 12.92` below `0.04045`, `((c + 0.055) / 1.055)^2.4` above. Values outside
@@ -70,7 +245,9 @@ impl Oklab {
 #[inline]
 pub(crate) fn srgb_to_linear(c: f32) -> f32 {
     if c <= 0.04045 {
-        c / 12.92
+        c * INV_12_92
+    } else if c <= 1.0 {
+        srgb_to_linear_unit_core(c)
     } else {
         ((c + 0.055) / 1.055).powf(2.4)
     }
@@ -83,6 +260,8 @@ pub(crate) fn srgb_to_linear(c: f32) -> f32 {
 pub(crate) fn linear_to_srgb(c: f32) -> f32 {
     if c <= 0.003_130_8 {
         c * 12.92
+    } else if c <= 1.0 {
+        linear_to_srgb_unit_core(c)
     } else {
         1.055 * c.powf(1.0 / 2.4) - 0.055
     }
@@ -126,15 +305,343 @@ pub fn rgb_to_oklab(rgb: [f32; 3]) -> Oklab {
     let m = 0.211_903_5 * r + 0.680_699_5 * g + 0.107_396_96 * b;
     let s = 0.088_302_46 * r + 0.281_718_85 * g + 0.629_978_7 * b;
 
-    let l_ = l.cbrt();
-    let m_ = m.cbrt();
-    let s_ = s.cbrt();
+    let l_ = fast_cbrt(l);
+    let m_ = fast_cbrt(m);
+    let s_ = fast_cbrt(s);
 
     Oklab {
         l: 0.210_454_26 * l_ + 0.793_617_8 * m_ - 0.004_072_047 * s_,
         a: 1.977_998_5 * l_ - 2.428_592_2 * m_ + 0.450_593_7 * s_,
         b: 0.025_904_037 * l_ + 0.782_771_77 * m_ - 0.808_675_77 * s_,
     }
+}
+
+/// Convert 8 SoA sRGB colours to OKLab bit-identically with [`rgb_to_oklab`] (when
+/// `!palette_rgb_space()`).
+#[inline(always)]
+fn rgb_to_oklab_8_soa(
+    r_in: [f32; 8],
+    g_in: [f32; 8],
+    b_in: [f32; 8],
+) -> ([f32; 8], [f32; 8], [f32; 8]) {
+    let rs = srgb_to_linear_8(r_in);
+    let gs = srgb_to_linear_8(g_in);
+    let bs = srgb_to_linear_8(b_in);
+
+    let mut ls = [0.0f32; 8];
+    let mut ms = [0.0f32; 8];
+    let mut ss = [0.0f32; 8];
+    for i in 0..8 {
+        ls[i] = 0.412_221_47 * rs[i] + 0.536_332_55 * gs[i] + 0.051_445_995 * bs[i];
+        ms[i] = 0.211_903_5 * rs[i] + 0.680_699_5 * gs[i] + 0.107_396_96 * bs[i];
+        ss[i] = 0.088_302_46 * rs[i] + 0.281_718_85 * gs[i] + 0.629_978_7 * bs[i];
+    }
+    let l_ = fast_cbrt_8(ls);
+    let m_ = fast_cbrt_8(ms);
+    let s_ = fast_cbrt_8(ss);
+
+    let mut out_l = [0.0f32; 8];
+    let mut out_a = [0.0f32; 8];
+    let mut out_b = [0.0f32; 8];
+    for i in 0..8 {
+        out_l[i] = 0.210_454_26 * l_[i] + 0.793_617_8 * m_[i] - 0.004_072_047 * s_[i];
+        out_a[i] = 1.977_998_5 * l_[i] - 2.428_592_2 * m_[i] + 0.450_593_7 * s_[i];
+        out_b[i] = 0.025_904_037 * l_[i] + 0.782_771_77 * m_[i] - 0.808_675_77 * s_[i];
+    }
+    (out_l, out_a, out_b)
+}
+
+/// Convert a slice of sRGB `[0, 1]` colours into `out` in OKLab, bit-identical to calling
+/// [`rgb_to_oklab`] element-wise.
+pub fn rgb_to_oklab_batch(src: &[[f32; 3]], out: &mut [Oklab]) {
+    let len = src.len().min(out.len());
+    let src = &src[..len];
+    let out = &mut out[..len];
+    if palette_rgb_space() {
+        for (o, &c) in out.iter_mut().zip(src) {
+            *o = Oklab {
+                l: c[0],
+                a: c[1],
+                b: c[2],
+            };
+        }
+        return;
+    }
+    let (src_chunks, src_rem) = src.as_chunks::<8>();
+    let (out_chunks, out_rem) = out.as_chunks_mut::<8>();
+    for (sc, oc) in src_chunks.iter().zip(out_chunks.iter_mut()) {
+        let mut r = [0.0f32; 8];
+        let mut g = [0.0f32; 8];
+        let mut b = [0.0f32; 8];
+        for i in 0..8 {
+            r[i] = sc[i][0];
+            g[i] = sc[i][1];
+            b[i] = sc[i][2];
+        }
+        let (ls, as_, bs) = rgb_to_oklab_8_soa(r, g, b);
+        for i in 0..8 {
+            oc[i] = Oklab {
+                l: ls[i],
+                a: as_[i],
+                b: bs[i],
+            };
+        }
+    }
+    for (o, &c) in out_rem.iter_mut().zip(src_rem) {
+        *o = rgb_to_oklab(c);
+    }
+}
+
+/// Batch linearize chunks of `[f32; 3]` sRGB channels into `out`, bit-identical to calling
+/// [`srgb_to_linear`] per channel.
+pub(crate) fn srgb_to_linear_rgb_batch(src: &[[f32; 3]], out: &mut [[f32; 3]]) {
+    let len = src.len().min(out.len());
+    let (sc_chunks, sc_rem) = src[..len].as_chunks::<8>();
+    let (oc_chunks, oc_rem) = out[..len].as_chunks_mut::<8>();
+    for (sc, oc) in sc_chunks.iter().zip(oc_chunks.iter_mut()) {
+        let mut r = [0.0f32; 8];
+        let mut g = [0.0f32; 8];
+        let mut b = [0.0f32; 8];
+        for i in 0..8 {
+            r[i] = sc[i][0];
+            g[i] = sc[i][1];
+            b[i] = sc[i][2];
+        }
+        let rl = srgb_to_linear_8(r);
+        let gl = srgb_to_linear_8(g);
+        let bl = srgb_to_linear_8(b);
+        for i in 0..8 {
+            oc[i] = [rl[i], gl[i], bl[i]];
+        }
+    }
+    for (o, &c) in oc_rem.iter_mut().zip(sc_rem) {
+        *o = [
+            srgb_to_linear(c[0]),
+            srgb_to_linear(c[1]),
+            srgb_to_linear(c[2]),
+        ];
+    }
+}
+
+/// Convert a slice of OKLab colours into clamped sRGB in `[0, 1]`, bit-identical to
+/// calling [`oklab_to_rgb`] element-wise.
+pub(crate) fn oklab_to_rgb_batch(src: &[Oklab], out: &mut [[f32; 3]]) {
+    let len = src.len().min(out.len());
+    let src = &src[..len];
+    let out = &mut out[..len];
+    if palette_rgb_space() {
+        for (o, &c) in out.iter_mut().zip(src) {
+            *o = [c.l, c.a, c.b];
+        }
+        return;
+    }
+    let (sc_chunks, sc_rem) = src.as_chunks::<8>();
+    let (oc_chunks, oc_rem) = out.as_chunks_mut::<8>();
+    for (sc, oc) in sc_chunks.iter().zip(oc_chunks.iter_mut()) {
+        let mut rl = [0.0f32; 8];
+        let mut gl = [0.0f32; 8];
+        let mut bl = [0.0f32; 8];
+        for i in 0..8 {
+            let c = sc[i];
+            let l_ = c.l + 0.396_337_78 * c.a + 0.215_803_76 * c.b;
+            let m_ = c.l - 0.105_561_346 * c.a - 0.063_854_17 * c.b;
+            let s_ = c.l - 0.089_484_18 * c.a - 1.291_485_5 * c.b;
+            let l = l_ * l_ * l_;
+            let m = m_ * m_ * m_;
+            let s = s_ * s_ * s_;
+            rl[i] = 4.076_741_7 * l - 3.307_711_6 * m + 0.230_969_94 * s;
+            gl[i] = -1.268_438 * l + 2.609_757_4 * m - 0.341_319_38 * s;
+            bl[i] = -0.004_196_086 * l - 0.703_418_6 * m + 1.707_614_7 * s;
+        }
+        let rs = linear_to_srgb_8(rl);
+        let gs = linear_to_srgb_8(gl);
+        let bs = linear_to_srgb_8(bl);
+        for i in 0..8 {
+            oc[i] = [
+                rs[i].clamp(0.0, 1.0),
+                gs[i].clamp(0.0, 1.0),
+                bs[i].clamp(0.0, 1.0),
+            ];
+        }
+    }
+    for (o, &c) in oc_rem.iter_mut().zip(sc_rem) {
+        *o = oklab_to_rgb(c);
+    }
+}
+
+/// Batch [`srgb_to_linear`] over a flat channel slice.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn srgb_to_linear_slice(src: &[f32], out: &mut [f32]) {
+    let len = src.len().min(out.len());
+    let (sc_chunks, sc_rem) = src[..len].as_chunks::<8>();
+    let (oc_chunks, oc_rem) = out[..len].as_chunks_mut::<8>();
+    for (&sc, oc) in sc_chunks.iter().zip(oc_chunks.iter_mut()) {
+        *oc = srgb_to_linear_8(sc);
+    }
+    for (o, &c) in oc_rem.iter_mut().zip(sc_rem) {
+        *o = srgb_to_linear(c);
+    }
+}
+
+/// Batch [`linear_to_srgb`] over a flat channel slice.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn linear_to_srgb_slice(src: &[f32], out: &mut [f32]) {
+    let len = src.len().min(out.len());
+    let (sc_chunks, sc_rem) = src[..len].as_chunks::<8>();
+    let (oc_chunks, oc_rem) = out[..len].as_chunks_mut::<8>();
+    for (&sc, oc) in sc_chunks.iter().zip(oc_chunks.iter_mut()) {
+        *oc = linear_to_srgb_8(sc);
+    }
+    for (o, &c) in oc_rem.iter_mut().zip(sc_rem) {
+        *o = linear_to_srgb(c);
+    }
+}
+
+/// Parallel-thresholded indexed sRGB-to-OKLab conversion for `mdl` unique representative
+/// pixels (`reps`), bit-identical to `reps.iter().map(|&i| rgb_to_oklab(rgb[i]))`.
+pub(crate) fn rgb_to_oklab_indexed(rgb: &[[f32; 3]], reps: &[usize]) -> Vec<Oklab> {
+    use rayon::prelude::*;
+    const PAR_MIN: usize = distinct::PAR_COLOURS;
+    let mut out = vec![
+        Oklab {
+            l: 0.0,
+            a: 0.0,
+            b: 0.0
+        };
+        reps.len()
+    ];
+    let convert_chunk = |rc: &[usize], oc: &mut [Oklab]| {
+        if palette_rgb_space() {
+            for (o, &idx) in oc.iter_mut().zip(rc) {
+                let c = rgb[idx];
+                *o = Oklab {
+                    l: c[0],
+                    a: c[1],
+                    b: c[2],
+                };
+            }
+            return;
+        }
+        let (r_chunks, r_rem) = rc.as_chunks::<8>();
+        let (o_chunks, o_rem) = oc.as_chunks_mut::<8>();
+        for (ri, oi) in r_chunks.iter().zip(o_chunks.iter_mut()) {
+            let mut r = [0.0f32; 8];
+            let mut g = [0.0f32; 8];
+            let mut b = [0.0f32; 8];
+            for k in 0..8 {
+                let c = rgb[ri[k]];
+                r[k] = c[0];
+                g[k] = c[1];
+                b[k] = c[2];
+            }
+            let (ls, as_, bs) = rgb_to_oklab_8_soa(r, g, b);
+            for k in 0..8 {
+                oi[k] = Oklab {
+                    l: ls[k],
+                    a: as_[k],
+                    b: bs[k],
+                };
+            }
+        }
+        for (o, &idx) in o_rem.iter_mut().zip(r_rem) {
+            *o = rgb_to_oklab(rgb[idx]);
+        }
+    };
+    if reps.len() < PAR_MIN {
+        convert_chunk(reps, &mut out);
+    } else {
+        reps.par_chunks(PAR_MIN)
+            .zip(out.par_chunks_mut(PAR_MIN))
+            .for_each(|(rc, oc)| convert_chunk(rc, oc));
+    }
+    out
+}
+
+/// Parallel-thresholded batch OKLab-to-sRGB conversion for [`mdl::ClassicView`].
+pub(crate) fn oklab_to_rgb_par(src: &[Oklab]) -> Vec<[f32; 3]> {
+    use rayon::prelude::*;
+    const PAR_MIN: usize = distinct::PAR_COLOURS;
+    let mut out = vec![[0.0f32; 3]; src.len()];
+    if src.len() < PAR_MIN {
+        oklab_to_rgb_batch(src, &mut out);
+    } else {
+        src.par_chunks(PAR_MIN)
+            .zip(out.par_chunks_mut(PAR_MIN))
+            .for_each(|(sc, oc)| oklab_to_rgb_batch(sc, oc));
+    }
+    out
+}
+
+/// Parallel-thresholded batch sRGB-to-linear `[f32; 3]` conversion for [`mdl::ClassicView`].
+pub(crate) fn srgb_to_linear_rgb_par(src: &[[f32; 3]]) -> Vec<[f32; 3]> {
+    use rayon::prelude::*;
+    const PAR_MIN: usize = distinct::PAR_COLOURS;
+    let mut out = vec![[0.0f32; 3]; src.len()];
+    if src.len() < PAR_MIN {
+        srgb_to_linear_rgb_batch(src, &mut out);
+    } else {
+        src.par_chunks(PAR_MIN)
+            .zip(out.par_chunks_mut(PAR_MIN))
+            .for_each(|(sc, oc)| srgb_to_linear_rgb_batch(sc, oc));
+    }
+    out
+}
+
+/// Convert `reps` from `rgb` to OKLab in batches of 8 and return each colour's nearest
+/// [`Palette`] index (`pal.nearest(c).0 as u16`).
+pub(crate) fn label_reps(rgb: &[[f32; 3]], reps: &[usize], pal: &Palette) -> Vec<u16> {
+    use rayon::prelude::*;
+    const PAR_MIN: usize = distinct::PAR_COLOURS;
+    let mut out = vec![0u16; reps.len()];
+    let pal_space = palette_rgb_space();
+    let run_chunk = |rc: &[usize], oc: &mut [u16]| {
+        if pal_space {
+            for (o, &idx) in oc.iter_mut().zip(rc) {
+                let c = rgb[idx];
+                let lab = Oklab {
+                    l: c[0],
+                    a: c[1],
+                    b: c[2],
+                };
+                *o = pal.nearest(lab).0 as u16;
+            }
+            return;
+        }
+        let (r_chunks, r_rem) = rc.as_chunks::<8>();
+        let (o_chunks, o_rem) = oc.as_chunks_mut::<8>();
+        for (ri, oi) in r_chunks.iter().zip(o_chunks.iter_mut()) {
+            let mut r = [0.0f32; 8];
+            let mut g = [0.0f32; 8];
+            let mut b = [0.0f32; 8];
+            for k in 0..8 {
+                let c = rgb[ri[k]];
+                r[k] = c[0];
+                g[k] = c[1];
+                b[k] = c[2];
+            }
+            let (ls, as_, bs) = rgb_to_oklab_8_soa(r, g, b);
+            for k in 0..8 {
+                oi[k] = pal
+                    .nearest(Oklab {
+                        l: ls[k],
+                        a: as_[k],
+                        b: bs[k],
+                    })
+                    .0 as u16;
+            }
+        }
+        for (o, &idx) in o_rem.iter_mut().zip(r_rem) {
+            *o = pal.nearest(rgb_to_oklab(rgb[idx])).0 as u16;
+        }
+    };
+    if reps.len() < PAR_MIN {
+        run_chunk(reps, &mut out);
+    } else {
+        reps.par_chunks(PAR_MIN)
+            .zip(out.par_chunks_mut(PAR_MIN))
+            .for_each(|(rc, oc)| run_chunk(rc, oc));
+    }
+    out
 }
 
 /// OKLab (Ottosson) to sRGB in `[0, 1]`, clamped.
@@ -724,14 +1231,20 @@ impl Palette {
     /// A linear scan; ties go to the lower index. An empty palette returns
     /// `(0, f32::MAX)`, so callers must not index with the result without checking.
     pub fn nearest(&self, c: Oklab) -> (usize, f32) {
-        let mut best = (0usize, f32::MAX);
+        if self.colors.is_empty() {
+            return (0, f32::MAX);
+        }
+        let mut best_idx = 0usize;
+        let mut best_d2 = f32::MAX;
         for (i, &p) in self.colors.iter().enumerate() {
-            let d = c.dist(p);
-            if d < best.1 {
-                best = (i, d);
+            let (dl, da, db) = (c.l - p.l, c.a - p.a, c.b - p.b);
+            let d2 = dl * dl + da * da + db * db;
+            if d2 < best_d2 {
+                best_idx = i;
+                best_d2 = d2;
             }
         }
-        best
+        (best_idx, best_d2.sqrt())
     }
 }
 
@@ -1132,6 +1645,245 @@ mod de00_tests {
         assert!((de00(c(7, 96, 84), c(15, 103, 91)) - 2.35).abs() < 0.08);
         assert!((de00(c(128, 128, 128), c(136, 136, 136)) - 2.95).abs() < 0.08);
         assert_eq!(de00(c(50, 100, 150), c(50, 100, 150)), 0.0);
+    }
+}
+
+#[cfg(test)]
+mod simd_tests {
+    use super::*;
+
+    fn ref_srgb_to_linear(c: f32) -> f32 {
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    }
+
+    fn ref_linear_to_srgb(c: f32) -> f32 {
+        if c <= 0.003_130_8 {
+            c * 12.92
+        } else {
+            1.055 * c.powf(1.0 / 2.4) - 0.055
+        }
+    }
+
+    fn ref_rgb_to_oklab(rgb: [f32; 3]) -> Oklab {
+        let r = ref_srgb_to_linear(rgb[0]);
+        let g = ref_srgb_to_linear(rgb[1]);
+        let b = ref_srgb_to_linear(rgb[2]);
+        let l = 0.412_221_47 * r + 0.536_332_55 * g + 0.051_445_995 * b;
+        let m = 0.211_903_5 * r + 0.680_699_5 * g + 0.107_396_96 * b;
+        let s = 0.088_302_46 * r + 0.281_718_85 * g + 0.629_978_7 * b;
+        let l_ = l.cbrt();
+        let m_ = m.cbrt();
+        let s_ = s.cbrt();
+        Oklab {
+            l: 0.210_454_26 * l_ + 0.793_617_8 * m_ - 0.004_072_047 * s_,
+            a: 1.977_998_5 * l_ - 2.428_592_2 * m_ + 0.450_593_7 * s_,
+            b: 0.025_904_037 * l_ + 0.782_771_77 * m_ - 0.808_675_77 * s_,
+        }
+    }
+
+    #[test]
+    fn fast_srgb_transfers_match_iec_reference_across_grid_and_edges() {
+        let mut max_s2l = 0.0f32;
+        let mut max_l2s = 0.0f32;
+        for k in 0..=255u8 {
+            let x = k as f32 / 255.0;
+            max_s2l = max_s2l.max((srgb_to_linear(x) - ref_srgb_to_linear(x)).abs());
+            max_l2s = max_l2s.max((linear_to_srgb(x) - ref_linear_to_srgb(x)).abs());
+        }
+        for i in 0..=10_000 {
+            let x = i as f32 / 10_000.0;
+            max_s2l = max_s2l.max((srgb_to_linear(x) - ref_srgb_to_linear(x)).abs());
+            max_l2s = max_l2s.max((linear_to_srgb(x) - ref_linear_to_srgb(x)).abs());
+        }
+        assert!(max_s2l < 2.5e-7, "srgb_to_linear max err {max_s2l}");
+        assert!(max_l2s < 3.5e-7, "linear_to_srgb max err {max_l2s}");
+
+        // Edge & out-of-range fallback branches: negative, >1, subnormal, -0, inf, NaN
+        for &v in &[
+            -0.2f32,
+            -0.0,
+            0.0,
+            0.003_130_8,
+            0.04045,
+            1.0,
+            1.5,
+            1e37,
+            f32::INFINITY,
+        ] {
+            let got_s2l = srgb_to_linear(v);
+            let ref_s2l = ref_srgb_to_linear(v);
+            let got_l2s = linear_to_srgb(v);
+            let ref_l2s = ref_linear_to_srgb(v);
+            if ref_s2l.is_finite() {
+                let d_s2l = (got_s2l - ref_s2l).abs();
+                assert!(d_s2l <= 1e-6 * v.abs().max(1.0), "v={v} d_s2l={d_s2l}");
+            } else {
+                assert_eq!(got_s2l.is_infinite(), ref_s2l.is_infinite(), "v={v}");
+            }
+            if ref_l2s.is_finite() {
+                let d_l2s = (got_l2s - ref_l2s).abs();
+                assert!(d_l2s <= 1e-6 * v.abs().max(1.0), "v={v} d_l2s={d_l2s}");
+            } else {
+                assert_eq!(got_l2s.is_infinite(), ref_l2s.is_infinite(), "v={v}");
+            }
+        }
+        assert!(srgb_to_linear(f32::NAN).is_nan());
+        assert!(linear_to_srgb(f32::NAN).is_nan());
+        assert_eq!(fast_cbrt(-0.0).to_bits(), (-0.0f32).to_bits());
+        assert_eq!(fast_cbrt(0.0).to_bits(), 0.0f32.to_bits());
+        assert!((fast_cbrt(-27.0) + 3.0).abs() < 1e-6);
+        assert!((fast_cbrt(1e-40) - 1e-40f32.cbrt()).abs() < 1e-18);
+        assert!(fast_cbrt(f32::NAN).is_nan());
+        assert_eq!(fast_cbrt(f32::INFINITY), f32::INFINITY);
+    }
+
+    #[test]
+    fn fast_oklab_matches_oracle_within_tolerance_and_keeps_100_percent_labels() {
+        let mut max_dl = 0.0f32;
+        let mut max_da = 0.0f32;
+        let mut max_db = 0.0f32;
+
+        let pal_rgb = [
+            [0.95, 0.95, 0.92],
+            [0.12, 0.14, 0.18],
+            [0.85, 0.22, 0.18],
+            [0.18, 0.52, 0.82],
+            [0.92, 0.72, 0.12],
+            [0.22, 0.68, 0.38],
+            [0.65, 0.32, 0.78],
+            [0.45, 0.45, 0.45],
+        ];
+        let pal_ref = Palette {
+            colors: pal_rgb.iter().map(|&c| ref_rgb_to_oklab(c)).collect(),
+            rgb: pal_rgb.to_vec(),
+            weight: vec![0.125; 8],
+            alpha: vec![1.0; 8],
+        };
+        let pal_fast = Palette {
+            colors: pal_rgb.iter().map(|&c| rgb_to_oklab(c)).collect(),
+            rgb: pal_rgb.to_vec(),
+            weight: vec![0.125; 8],
+            alpha: vec![1.0; 8],
+        };
+
+        let mut mismatches = 0usize;
+        let mut total = 0usize;
+        for r in 0..32u32 {
+            for g in 0..32u32 {
+                for b in 0..32u32 {
+                    let c = [r as f32 / 31.0, g as f32 / 31.0, b as f32 / 31.0];
+                    let a = rgb_to_oklab(c);
+                    let rf = ref_rgb_to_oklab(c);
+                    max_dl = max_dl.max((a.l - rf.l).abs());
+                    max_da = max_da.max((a.a - rf.a).abs());
+                    max_db = max_db.max((a.b - rf.b).abs());
+                    if pal_fast.nearest(a).0 != pal_ref.nearest(rf).0 {
+                        mismatches += 1;
+                    }
+                    total += 1;
+                }
+            }
+        }
+        assert!(max_dl < 1e-6, "max dL {max_dl}");
+        assert!(max_da < 1e-6, "max da {max_da}");
+        assert!(max_db < 1e-6, "max db {max_db}");
+        assert_eq!(mismatches, 0, "{mismatches} / {total} label mismatches");
+    }
+
+    #[test]
+    fn batch_kernels_match_scalar_bit_for_bit() {
+        let seed: Vec<[f32; 3]> = (0..1031)
+            .map(|i| {
+                if i == 5 {
+                    [1.5, -0.1, f32::NAN]
+                } else if i == 19 {
+                    [1e-40, 0.0, -0.0]
+                } else {
+                    [
+                        ((i * 73) % 256) as f32 / 255.0,
+                        ((i * 151) % 256) as f32 / 255.0,
+                        ((i * 211) % 256) as f32 / 255.0,
+                    ]
+                }
+            })
+            .collect();
+        let pal = Palette {
+            colors: vec![
+                rgb_to_oklab([0.1, 0.2, 0.3]),
+                rgb_to_oklab([0.9, 0.8, 0.7]),
+                rgb_to_oklab([0.8, 0.2, 0.2]),
+            ],
+            rgb: vec![[0.1, 0.2, 0.3], [0.9, 0.8, 0.7], [0.8, 0.2, 0.2]],
+            weight: vec![0.4, 0.4, 0.2],
+            alpha: vec![1.0, 1.0, 1.0],
+        };
+        assert_eq!(
+            Palette {
+                colors: vec![],
+                rgb: vec![],
+                weight: vec![],
+                alpha: vec![],
+            }
+            .nearest(Oklab {
+                l: 0.5,
+                a: 0.0,
+                b: 0.0
+            }),
+            (0, f32::MAX)
+        );
+
+        for &len in &[0usize, 1, 7, 8, 9, 17, 1031] {
+            let src = &seed[..len];
+            let mut batch_lab = vec![
+                Oklab {
+                    l: 0.0,
+                    a: 0.0,
+                    b: 0.0
+                };
+                len
+            ];
+            rgb_to_oklab_batch(src, &mut batch_lab);
+            let reps: Vec<usize> = (0..len).collect();
+            let idx_lab = rgb_to_oklab_indexed(src, &reps);
+            let par_rgb = oklab_to_rgb_par(&idx_lab);
+            let par_lin = srgb_to_linear_rgb_par(src);
+            let rep_labels = label_reps(src, &reps, &pal);
+
+            let flat: Vec<f32> = src.iter().flat_map(|c| *c).collect();
+            let mut flat_lin = vec![0.0f32; flat.len()];
+            let mut flat_enc = vec![0.0f32; flat.len()];
+            srgb_to_linear_slice(&flat, &mut flat_lin);
+            linear_to_srgb_slice(&flat, &mut flat_enc);
+
+            for (k, &c) in src.iter().enumerate() {
+                let sc_lab = rgb_to_oklab(c);
+                assert_eq!(batch_lab[k].l.to_bits(), sc_lab.l.to_bits());
+                assert_eq!(batch_lab[k].a.to_bits(), sc_lab.a.to_bits());
+                assert_eq!(batch_lab[k].b.to_bits(), sc_lab.b.to_bits());
+                assert_eq!(idx_lab[k].l.to_bits(), sc_lab.l.to_bits());
+                assert_eq!(idx_lab[k].a.to_bits(), sc_lab.a.to_bits());
+                assert_eq!(idx_lab[k].b.to_bits(), sc_lab.b.to_bits());
+
+                let sc_rgb = oklab_to_rgb(sc_lab);
+                for ch in 0..3 {
+                    assert_eq!(par_rgb[k][ch].to_bits(), sc_rgb[ch].to_bits());
+                    assert_eq!(par_lin[k][ch].to_bits(), srgb_to_linear(c[ch]).to_bits());
+                    assert_eq!(
+                        flat_lin[k * 3 + ch].to_bits(),
+                        srgb_to_linear(c[ch]).to_bits()
+                    );
+                    assert_eq!(
+                        flat_enc[k * 3 + ch].to_bits(),
+                        linear_to_srgb(c[ch]).to_bits()
+                    );
+                }
+                assert_eq!(rep_labels[k], pal.nearest(sc_lab).0 as u16);
+            }
+        }
     }
 }
 

@@ -221,6 +221,51 @@ pub(crate) fn outline_cover(
     c.clamp(0.0, 1.0)
 }
 
+/// Shift `poly` by `(+0.5, +0.5)` in place so pixel-centre coordinates align with
+/// [`crate::clip::coverage`]'s lower-corner convention.
+fn shift_half(poly: &mut [Point]) {
+    for p in poly {
+        p.x += 0.5;
+        p.y += 0.5;
+    }
+}
+
+/// Evaluate exact `[0, 1]` coverage of `(outer, inner)` over `win` into `out` (row-major,
+/// `win` area entries), using batch scanline coverage in [`crate::clip::coverage`].
+fn cover_window(
+    outer: &mut [Point],
+    inner: Option<&mut Vec<Point>>,
+    win: Window,
+    out: &mut [f64],
+    scratch: &mut Vec<f64>,
+) {
+    let bb = crate::clip::Bbox {
+        x0: win.x0,
+        y0: win.y0,
+        x1: win.x1,
+        y1: win.y1,
+    };
+    let n = bb.len();
+    shift_half(outer);
+    crate::clip::coverage(outer, bb, out, &mut []);
+    if let Some(inn) = inner {
+        if inn.len() >= 3 {
+            shift_half(inn);
+            if scratch.len() < n {
+                scratch.resize(n, 0.0);
+            }
+            crate::clip::coverage(inn, bb, &mut scratch[..n], &mut []);
+            for k in 0..n {
+                out[k] = (out[k] - scratch[k]).clamp(0.0, 1.0);
+            }
+            return;
+        }
+    }
+    for v in &mut out[..n] {
+        *v = v.clamp(0.0, 1.0);
+    }
+}
+
 /// Squared coverage residual over a window, for one stroke against the drawing.
 ///
 /// `Σ_pixels (max(mine, other) − coverage)²`, where `mine` is this stroke's exact
@@ -236,61 +281,87 @@ pub(crate) fn stroke_cost(
     win: Window,
 ) -> f64 {
     let Window { x0, y0, x1, y1 } = win;
-    let w = coverage.width;
-    let ww = x1 - x0;
-    let (outer, inner) = offset_outline(path, closed, hw);
+    let (mut outer, mut inner) = offset_outline(path, closed, hw);
     if outer.len() < 3 {
         return f64::INFINITY;
     }
-    let (mut ca, mut cb) = (Vec::with_capacity(32), Vec::with_capacity(32));
-    let mut s = 0.0;
-    for y in y0..y1 {
-        for x in x0..x1 {
-            let mine = outline_cover(
-                &outer,
-                inner.as_ref(),
-                x as f64 - 0.5,
-                y as f64 - 0.5,
-                &mut ca,
-                &mut cb,
-            );
-            let other = others[(y - y0) * ww + (x - x0)] as f64;
-            let d = mine.max(other) - coverage.data[y * w + x] as f64;
-            s += d * d;
-        }
+    if x1 <= x0 || y1 <= y0 {
+        return 0.0;
     }
-    s
+    let ww = x1 - x0;
+    let n = ww * (y1 - y0);
+    let mut scratch = Vec::new();
+    let mut eval = |mine_cov: &mut [f64], scratch: &mut Vec<f64>| -> f64 {
+        cover_window(&mut outer, inner.as_mut(), win, mine_cov, scratch);
+        let w = coverage.width;
+        let mut s = 0.0;
+        for y in y0..y1 {
+            let row_cov = &coverage.data[y * w + x0..y * w + x1];
+            let row_off = (y - y0) * ww;
+            for dx in 0..ww {
+                let mine = mine_cov[row_off + dx];
+                let other = others[row_off + dx] as f64;
+                let d = mine.max(other) - row_cov[dx] as f64;
+                s += d * d;
+            }
+        }
+        s
+    };
+    if n <= 256 {
+        let mut buf = [0.0f64; 256];
+        eval(&mut buf[..n], &mut scratch)
+    } else if n <= 4096 {
+        let mut buf = [0.0f64; 4096];
+        eval(&mut buf[..n], &mut scratch)
+    } else {
+        let mut buf = vec![0.0f64; n];
+        eval(&mut buf, &mut scratch)
+    }
+}
+
+/// Whether `path` expanded by `hw + 1.0` px can overlap pixel window `win`.
+fn path_overlaps_window(path: &[Point], hw: f64, win: Window) -> bool {
+    let (mut lox, mut loy, mut hix, mut hiy) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
+    for p in path {
+        lox = lox.min(p.x);
+        loy = loy.min(p.y);
+        hix = hix.max(p.x);
+        hiy = hiy.max(p.y);
+    }
+    let pad = hw + 1.0;
+    !(hix + pad < win.x0 as f64
+        || lox - pad > win.x1 as f64
+        || hiy + pad < win.y0 as f64
+        || loy - pad > win.y1 as f64)
 }
 
 /// Coverage every stroke except `skip` puts on a window: row-major over the window, the
 /// maximum of their exact coverages at each pixel.
 pub(crate) fn others_cover(strokes: &[Stroke], skip: usize, win: Window) -> Vec<f32> {
     let Window { x0, y0, x1, y1 } = win;
-    let mut out = vec![0.0f32; (x1.saturating_sub(x0)) * (y1.saturating_sub(y0))];
+    let ww = x1.saturating_sub(x0);
+    let wh = y1.saturating_sub(y0);
+    let mut out = vec![0.0f32; ww * wh];
+    if ww == 0 || wh == 0 {
+        return out;
+    }
+    let mut cov = vec![0.0f64; ww * wh];
+    let mut scratch = Vec::new();
     for (k, st) in strokes.iter().enumerate() {
         if k == skip || st.path.is_empty() {
             continue;
         }
         let hw = st.width * 0.5;
-        let (outer, inner) = offset_outline(&st.path, st.closed, hw);
+        if !path_overlaps_window(&st.path, hw, win) {
+            continue;
+        }
+        let (mut outer, mut inner) = offset_outline(&st.path, st.closed, hw);
         if outer.len() < 3 {
             continue;
         }
-        let ww = x1 - x0;
-        let (mut ca, mut cb) = (Vec::with_capacity(32), Vec::with_capacity(32));
-        for y in y0..y1 {
-            for x in x0..x1 {
-                let c = outline_cover(
-                    &outer,
-                    inner.as_ref(),
-                    x as f64 - 0.5,
-                    y as f64 - 0.5,
-                    &mut ca,
-                    &mut cb,
-                ) as f32;
-                let idx = (y - y0) * ww + (x - x0);
-                out[idx] = out[idx].max(c);
-            }
+        cover_window(&mut outer, inner.as_mut(), win, &mut cov, &mut scratch);
+        for (dst, &c) in out.iter_mut().zip(cov.iter()) {
+            *dst = dst.max(c as f32);
         }
     }
     out
@@ -316,5 +387,185 @@ mod tests {
         let (outer, inner) = offset_outline(&path, false, 1.0);
         assert!(inner.is_none());
         assert!(outer.len() >= 4);
+    }
+
+    fn ref_others(strokes: &[Stroke], skip: usize, win: Window) -> Vec<f32> {
+        let ww = win.x1 - win.x0;
+        let mut out = Vec::with_capacity(ww * (win.y1 - win.y0));
+        let (mut a, mut b) = (Vec::new(), Vec::new());
+        let polys: Vec<_> = strokes
+            .iter()
+            .enumerate()
+            .filter(|&(k, s)| k != skip && !s.path.is_empty())
+            .map(|(_, s)| offset_outline(&s.path, s.closed, s.width * 0.5))
+            .filter(|(o, _)| o.len() >= 3)
+            .collect();
+        for y in win.y0..win.y1 {
+            for x in win.x0..win.x1 {
+                let mut m = 0.0f32;
+                for (outer, inner) in &polys {
+                    let c = outline_cover(
+                        outer,
+                        inner.as_ref(),
+                        x as f64 - 0.5,
+                        y as f64 - 0.5,
+                        &mut a,
+                        &mut b,
+                    );
+                    m = m.max(c as f32);
+                }
+                out.push(m);
+            }
+        }
+        out
+    }
+
+    fn ref_cost(
+        cov: &CoverageField,
+        others: &[f32],
+        path: &[Point],
+        closed: bool,
+        hw: f64,
+        win: Window,
+    ) -> f64 {
+        let (outer, inner) = offset_outline(path, closed, hw);
+        if outer.len() < 3 {
+            return f64::INFINITY;
+        }
+        let (mut a, mut b) = (Vec::new(), Vec::new());
+        let ww = win.x1 - win.x0;
+        let mut s = 0.0;
+        for y in win.y0..win.y1 {
+            for x in win.x0..win.x1 {
+                let mine = outline_cover(
+                    &outer,
+                    inner.as_ref(),
+                    x as f64 - 0.5,
+                    y as f64 - 0.5,
+                    &mut a,
+                    &mut b,
+                );
+                let other = others[(y - win.y0) * ww + (x - win.x0)] as f64;
+                let d = mine.max(other) - cov.data[y * cov.width + x] as f64;
+                s += d * d;
+            }
+        }
+        s
+    }
+
+    fn sample_strokes() -> Vec<Stroke> {
+        let make = |path: Vec<Point>, closed: bool, width: f64| Stroke {
+            sigma: vec![0.05; path.len()],
+            path,
+            width,
+            width_sigma: 0.05,
+            closed,
+            label: 1,
+        };
+        vec![
+            make(
+                vec![
+                    Point::new(2.3, 3.7),
+                    Point::new(14.8, 6.2),
+                    Point::new(21.1, 17.4),
+                ],
+                false,
+                3.1,
+            ),
+            make(
+                vec![
+                    Point::new(6.0, 5.5),
+                    Point::new(16.5, 5.5),
+                    Point::new(16.5, 16.5),
+                    Point::new(6.0, 16.5),
+                ],
+                true,
+                2.6,
+            ),
+            make(
+                vec![Point::new(50.0, 50.0), Point::new(60.0, 60.0)],
+                false,
+                2.0,
+            ),
+            make(
+                vec![Point::new(-0.2, 0.4), Point::new(4.5, 2.2)],
+                false,
+                1.8,
+            ),
+        ]
+    }
+
+    #[test]
+    fn batched_coverage_matches_per_pixel_reference() {
+        let strokes = sample_strokes();
+
+        let (w, h) = (32usize, 28usize);
+        let win = Window {
+            x0: 0,
+            y0: 0,
+            x1: 24,
+            y1: 22,
+        };
+        let full_others = ref_others(
+            &strokes,
+            usize::MAX,
+            Window {
+                x0: 0,
+                y0: 0,
+                x1: w,
+                y1: h,
+            },
+        );
+        let cov = CoverageField {
+            width: w,
+            height: h,
+            data: full_others,
+            sigma_alpha: 0.01,
+            sigma_model: 0.05,
+            fg: [0.0; 3],
+            bg: [1.0; 3],
+            saturation: 1.0,
+        };
+
+        let mut max_cov_diff = 0.0f64;
+        for skip in 0..strokes.len() {
+            let got = others_cover(&strokes, skip, win);
+            let want = ref_others(&strokes, skip, win);
+            assert_eq!(got.len(), want.len());
+            for (g, wt) in got.iter().zip(want.iter()) {
+                assert!((g - wt).abs() <= 1e-6, "got={g} want={wt}");
+            }
+
+            let st = &strokes[skip];
+            let (mut o1, mut i1) = offset_outline(&st.path, st.closed, st.width * 0.5);
+            let mut got_f64 = vec![0.0; (win.x1 - win.x0) * (win.y1 - win.y0)];
+            let mut scratch = Vec::new();
+            cover_window(&mut o1, i1.as_mut(), win, &mut got_f64, &mut scratch);
+            let (o2, i2) = offset_outline(&st.path, st.closed, st.width * 0.5);
+            let (mut a, mut b) = (Vec::new(), Vec::new());
+            let ww = win.x1 - win.x0;
+            for y in win.y0..win.y1 {
+                for x in win.x0..win.x1 {
+                    let wt = outline_cover(
+                        &o2,
+                        i2.as_ref(),
+                        x as f64 - 0.5,
+                        y as f64 - 0.5,
+                        &mut a,
+                        &mut b,
+                    );
+                    let d = (got_f64[(y - win.y0) * ww + (x - win.x0)] - wt).abs();
+                    max_cov_diff = max_cov_diff.max(d);
+                }
+            }
+
+            let c_got = stroke_cost(&cov, &got, &st.path, st.closed, st.width * 0.5, win);
+            let c_want = ref_cost(&cov, &want, &st.path, st.closed, st.width * 0.5, win);
+            assert!(
+                (c_got - c_want).abs() < 1e-10,
+                "c_got={c_got} c_want={c_want}"
+            );
+        }
+        assert!(max_cov_diff < 1e-11, "max_cov_diff={max_cov_diff}");
     }
 }

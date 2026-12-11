@@ -64,14 +64,8 @@ def _crisp(svg: str) -> str:
 def _flat(svg: str, size: int) -> np.ndarray:
     """`svg` drawn without anti-aliasing at `size` px, as 8-bit RGBA, in the gate's frame
     (`render.fit_viewbox`)."""
-    import io
-    from PIL import Image
     from inkvec_bench import render
-    png = render.render_to_png(_crisp(svg), size, size)
-    img = Image.open(io.BytesIO(png)).convert("RGBA")
-    if img.size != (size, size):
-        img = img.resize((size, size), Image.NEAREST)
-    return np.asarray(img, dtype=np.uint8)
+    return render.render_rgba_u8(_crisp(svg), size, size, crisp=True)
 
 
 def _codes(rgba: np.ndarray, opaque: bool) -> np.ndarray:

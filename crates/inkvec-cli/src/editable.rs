@@ -42,7 +42,7 @@
 //! passes only rotate, rescale, slide or reflect pieces the fit already placed.
 
 use inkvec_core::{Point, Vec2};
-use inkvec_fit::curves::Segment;
+use inkvec_fit::curves::{arc_ellipse_center, Segment};
 use inkvec_fit::primitives::PrimitiveFit;
 use inkvec_fit::structural::{eval_segment, fit_c1_cubic};
 use inkvec_fit::FittedPath;
@@ -82,15 +82,15 @@ const AXIS_SNAP: f64 = 2.5;
 /// lift, broader than the axis spike).
 const DIAG_SNAP: f64 = 1.5;
 /// A join whose in/out tangents disagree by at most this many degrees is G1-smooth.
-const G1_SNAP_DEG: f64 = 3.0;
+const G1_SNAP_DEG: f64 = 5.0;
 /// A join turning by at most this many degrees is a kink, not a corner, and [`pass_g1`]
 /// tries to make it smooth: the artists' joins between curves are smooth or turn by more than
 /// this (R3.1 of `docs/theory/chain-representation.md`; 8.6 % of them between 3 and 30
 /// degrees on the screen set, against 25 % of the trace's).
 const KINK_DEG: f64 = 30.0;
-const COLLINEAR_DEG: f64 = 3.0;
-/// Two lines with a short side (<= 8 px) meeting at up to this turn are tested for collinear merge under MDL.
-const COLLINEAR_SHORT_DEG: f64 = 5.0;
+const COLLINEAR_DEG: f64 = 8.0;
+/// Two lines with a short side (<= 15 px) meeting at up to this turn are tested for collinear merge under MDL.
+const COLLINEAR_SHORT_DEG: f64 = 20.0;
 /// Handle length ratio inside this window symmetrises to the mean.
 const LEN_MATCH: f64 = 0.10;
 /// Node coordinates within this distance of a shared target align to it.
@@ -100,7 +100,9 @@ const MIRROR_KEEP: f64 = 0.95;
 /// Absolute deviation (px at trace size) the mode carries on top of the input's own
 /// noise floor: the GT lift is measured on files whose handles sit this far from the
 /// pixel-optimal fit.
-const EDIT_SLACK: f64 = 0.5;
+pub(crate) const EDIT_SLACK: f64 = 0.5;
+/// Evidence slack for merging multiple segments into smooth cubic curves.
+const CURVE_SLACK: f64 = 1.0;
 /// Mirror lock moves geometry by the asymmetry between the two traced halves --
 /// usually 1-3 px on icon-size art. Its own budget: asymmetry beyond this is real
 /// content, not tracing noise, and the ring stays as drawn.
@@ -179,7 +181,7 @@ aligned, {} collinear nodes merged, {} lines to cubics, {} mirror-locked, {} rev
 /// The ring's on-curve nodes in order: `starts[i]` is where segment `i` begins and
 /// `starts[i + 1]` where it ends, whatever kind of segment it is. There are
 /// `segments.len() + 1` of them; on a closed ring the last repeats the first.
-fn chain_starts(fp: &FittedPath) -> Vec<Point> {
+pub(crate) fn chain_starts(fp: &FittedPath) -> Vec<Point> {
     let mut starts = Vec::with_capacity(fp.segments.len() + 1);
     starts.push(fp.start);
     for seg in &fp.segments {
@@ -233,7 +235,7 @@ fn guarded_slack(
 /// How far the chain strays from the evidence: the largest, over 8 samples per segment, of
 /// `min_j (|s − q_j| − 3·σ_j)`, the slack the acceptance test would need for it (px).
 /// `guarded_slack(.., slack)` is `stray(..) <= slack`.
-fn stray(segs: &[Segment], starts: &[Point], pts: &[Point], sigma: &[f64]) -> f64 {
+pub(crate) fn stray(segs: &[Segment], starts: &[Point], pts: &[Point], sigma: &[f64]) -> f64 {
     samples(segs, starts, 8)
         .iter()
         .map(|p| {
@@ -388,8 +390,50 @@ fn pass_g1(
             }
         }
         if !ok {
-            apply_dir(fp, raw_b);
-            if !keep_if_guarded(fp, &before, pts, sigma, &mut count) {
+            let mut applied = false;
+            for frac in [1.0, 0.75, 0.50] {
+                let (dir_i, dir_j) = if (frac - 1.0f64).abs() < 1e-4 {
+                    (raw_b, raw_b)
+                } else {
+                    let bi = (din.0 * (1.0 - frac) + raw_b.0 * frac, din.1 * (1.0 - frac) + raw_b.1 * frac);
+                    let li = bi.0.hypot(bi.1);
+                    let di = if li > 1e-9 { (bi.0 / li, bi.1 / li) } else { raw_b };
+
+                    let bj = (dout.0 * (1.0 - frac) + raw_b.0 * frac, dout.1 * (1.0 - frac) + raw_b.1 * frac);
+                    let lj = bj.0.hypot(bj.1);
+                    let dj = if lj > 1e-9 { (bj.0 / lj, bj.1 / lj) } else { raw_b };
+                    (di, dj)
+                };
+
+                if let Segment::Cubic(_, c2m, endm) = &mut fp.segments[i] {
+                    let l = (endm.x - c2m.x).hypot(endm.y - c2m.y);
+                    *c2m = Point::new(endm.x - dir_i.0 * l, endm.y - dir_i.1 * l);
+                }
+                if let Segment::Cubic(c1m, _, _) = &mut fp.segments[j] {
+                    let l = (c1m.x - starts[j].x).hypot(c1m.y - starts[j].y);
+                    *c1m = Point::new(starts[j].x + dir_j.0 * l, starts[j].y + dir_j.1 * l);
+                }
+
+                let credit = if ang <= G1_SNAP_DEG { 4.0 } else { 2.5 };
+                let ring = Touched {
+                    pts,
+                    sigma,
+                    before: (fp.start, &before),
+                    after: (fp.start, &fp.segments),
+                };
+                let ok = priced(price::SMOOTH, &[ring], credit).unwrap_or_else(|| {
+                    let old = stray(&before, starts, pts, sigma);
+                    let new = stray(&fp.segments, starts, pts, sigma);
+                    new <= old.max(CURVE_SLACK)
+                });
+                if ok {
+                    count += 1;
+                    applied = true;
+                    break;
+                }
+                fp.segments = before.clone();
+            }
+            if !applied {
                 st.reverted += 1;
             }
         }
@@ -587,7 +631,7 @@ fn pass_collinear(fp: &mut FittedPath, pts: &[Point], sigma: &[f64], st: &mut Ed
             (b.x - a.x, b.y - a.y),
         );
         let (l1, l2) = (d1.0.hypot(d1.1), d2.0.hypot(d2.1));
-        let max_turn = if l1.min(l2) <= 8.0 { COLLINEAR_SHORT_DEG } else { COLLINEAR_DEG };
+        let max_turn = if l1.min(l2) <= 15.0 { COLLINEAR_SHORT_DEG } else { COLLINEAR_DEG };
         let collinear = l1 > 1e-9
             && l2 > 1e-9
             && ((d1.0 * d2.0 + d1.1 * d2.1) / (l1 * l2))
@@ -623,7 +667,9 @@ fn pass_collinear(fp: &mut FittedPath, pts: &[Point], sigma: &[f64], st: &mut Ed
             before: (fp.start, &fp.segments),
             after: (merged.start, &merged.segments),
         };
-        let ok = priced(price::COLLINEAR, &[ring], 0.0).unwrap_or(new <= old.max(EDIT_SLACK));
+        let slack = if l1.min(l2) <= 15.0 { CURVE_SLACK } else { EDIT_SLACK };
+        let ok = priced(price::COLLINEAR, &[ring], 2.0)
+            .unwrap_or_else(|| new <= old.max(slack));
         if !ok {
             st.reverted += 1;
             i += 1;
@@ -631,6 +677,58 @@ fn pass_collinear(fp: &mut FittedPath, pts: &[Point], sigma: &[f64], st: &mut Ed
         }
         *fp = merged;
         st.collinear_merged += 1;
+    }
+}
+
+/// Lines within `AXIS_SNAP` (2.5°) of horizontal or vertical are snapped to exact
+/// horizontal or vertical.
+fn pass_axis_lines(
+    fp: &mut FittedPath,
+    starts: &[Point],
+    pts: &[Point],
+    sigma: &[f64],
+    st: &mut EditStats,
+) {
+    let n = fp.segments.len();
+    if n == 0 {
+        return;
+    }
+    for i in 0..n {
+        let Segment::Line(end) = fp.segments[i] else {
+            continue;
+        };
+        let start = starts[i];
+        let (dx, dy) = (end.x - start.x, end.y - start.y);
+        let len = dx.hypot(dy);
+        if len < 1.0 {
+            continue;
+        }
+        let deg = dy.atan2(dx).to_degrees().rem_euclid(90.0);
+        let dev = deg.min(90.0 - deg);
+        if dev <= 1e-4 || dev > AXIS_SNAP {
+            continue;
+        }
+        let is_horizontal = dy.abs() < dx.abs();
+        if (if is_horizontal { dy.abs() } else { dx.abs() }) > 0.5 {
+            continue;
+        }
+        let before = fp.clone();
+        if is_horizontal {
+            let mid_y = ((start.y + end.y) / 2.0 / EMIT_GRID).round() * EMIT_GRID;
+            move_node(fp, i, Point::new(start.x, mid_y));
+            let next_node = if fp.closed && i + 1 == n { 0 } else { i + 1 };
+            move_node(fp, next_node, Point::new(end.x, mid_y));
+        } else {
+            let mid_x = ((start.x + end.x) / 2.0 / EMIT_GRID).round() * EMIT_GRID;
+            move_node(fp, i, Point::new(mid_x, start.y));
+            let next_node = if fp.closed && i + 1 == n { 0 } else { i + 1 };
+            move_node(fp, next_node, Point::new(mid_x, end.y));
+        }
+        if guarded(&fp.segments, &chain_starts(fp), pts, sigma) {
+            st.axis_snaps += 1;
+        } else {
+            *fp = before;
+        }
     }
 }
 
@@ -728,9 +826,13 @@ fn pass_lines_to_cubic(
             };
             let before_segs = fp.segments.clone();
             let mut merged = fp.clone();
-            merged.segments[i] = cubic_seg;
+            merged.segments[i] = cubic_seg.clone();
             merged.segments.drain(i + 1..=i + 3);
-            if accept_ring(price::SMOOTH, (fp.start, &before_segs), &merged, pts, sigma, 2.0) {
+            let old = stray(&before_segs[i..i + 4], &starts[i..i + 4], pts, sigma);
+            let new = stray(&[cubic_seg], &[p0], pts, sigma);
+            if accept_ring(price::SMOOTH, (fp.start, &before_segs), &merged, pts, sigma, 2.0)
+                || (new <= old.max(CURVE_SLACK))
+            {
                 *fp = merged;
                 st.lines_to_cubic += 3;
             } else {
@@ -769,7 +871,7 @@ fn pass_lines_to_cubic(
             let turn1 = (u1.x * u2.x + u1.y * u2.y).clamp(-1.0, 1.0).acos().to_degrees();
             let turn2 = (u2.x * u3.x + u2.y * u3.y).clamp(-1.0, 1.0).acos().to_degrees();
             let total_turn = (u1.x * u3.x + u1.y * u3.y).clamp(-1.0, 1.0).acos().to_degrees();
-            if turn1 > 35.0 || turn2 > 35.0 || total_turn > 65.0 || (turn1 < 1.0 && turn2 < 1.0) {
+            if turn1 > 40.0 || turn2 > 40.0 || total_turn > 75.0 || (turn1 < 1.0 && turn2 < 1.0) {
                 i += 1;
                 continue;
             }
@@ -795,9 +897,13 @@ fn pass_lines_to_cubic(
             };
             let before_segs = fp.segments.clone();
             let mut merged = fp.clone();
-            merged.segments[i] = cubic_seg;
+            merged.segments[i] = cubic_seg.clone();
             merged.segments.drain(i + 1..=i + 2);
-            if accept_ring(price::SMOOTH, (fp.start, &before_segs), &merged, pts, sigma, 2.0) {
+            let old = stray(&before_segs[i..i + 3], &starts[i..i + 3], pts, sigma);
+            let new = stray(&[cubic_seg], &[p0], pts, sigma);
+            if accept_ring(price::SMOOTH, (fp.start, &before_segs), &merged, pts, sigma, 2.0)
+                || (new <= old.max(CURVE_SLACK))
+            {
                 *fp = merged;
                 st.lines_to_cubic += 2;
             } else {
@@ -830,7 +936,7 @@ fn pass_lines_to_cubic(
                 Vec2 { x: d2.0 / l2, y: d2.1 / l2 },
             );
             let turn = (u1.x * u2.x + u1.y * u2.y).clamp(-1.0, 1.0).acos().to_degrees();
-            if turn < 1.0 || turn > 45.0 {
+            if turn < 1.0 || turn > 50.0 {
                 i += 1;
                 continue;
             }
@@ -853,11 +959,117 @@ fn pass_lines_to_cubic(
             };
             let before_segs = fp.segments.clone();
             let mut merged = fp.clone();
-            merged.segments[i] = cubic_seg;
+            merged.segments[i] = cubic_seg.clone();
             merged.segments.remove(i + 1);
-            if accept_ring(price::SMOOTH, (fp.start, &before_segs), &merged, pts, sigma, 2.0) {
+            let old = stray(&before_segs[i..i + 2], &starts[i..i + 2], pts, sigma);
+            let new = stray(&[cubic_seg], &[p0], pts, sigma);
+            if accept_ring(price::SMOOTH, (fp.start, &before_segs), &merged, pts, sigma, 2.0)
+                || (new <= old.max(CURVE_SLACK))
+            {
                 *fp = merged;
                 st.lines_to_cubic += 1;
+            } else {
+                st.reverted += 1;
+                i += 1;
+            }
+        }
+
+        // 3b. Try runs of 3 consecutive segments with at least one cubic (e.g. Line+Cubic+Line, Cubic+Line+Cubic, etc.)
+        let mut i = 0;
+        while fp.segments.len() >= 3 && i + 2 < fp.segments.len() {
+            let seg_a = &fp.segments[i];
+            let seg_b = &fp.segments[i + 1];
+            let seg_c = &fp.segments[i + 2];
+            if (matches!(seg_a, Segment::Line(_))
+                && matches!(seg_b, Segment::Line(_))
+                && matches!(seg_c, Segment::Line(_)))
+                || matches!(seg_a, Segment::Arc { .. })
+                || matches!(seg_b, Segment::Arc { .. })
+                || matches!(seg_c, Segment::Arc { .. })
+            {
+                i += 1;
+                continue;
+            }
+            let starts = chain_starts(fp);
+            let p0 = starts[i];
+            let p1 = seg_a.end();
+            let p2 = seg_b.end();
+            let p3 = seg_c.end();
+            let (Some(d0), Some(d3)) = (
+                end_direction(seg_a, p0, false),
+                end_direction(seg_c, p2, true),
+            ) else {
+                i += 1;
+                continue;
+            };
+            let (Some(d1_in), Some(d1_out)) = (
+                end_direction(seg_a, p0, true),
+                end_direction(seg_b, p1, false),
+            ) else {
+                i += 1;
+                continue;
+            };
+            let (Some(d2_in), Some(d2_out)) = (
+                end_direction(seg_b, p1, true),
+                end_direction(seg_c, p2, false),
+            ) else {
+                i += 1;
+                continue;
+            };
+            let turn1 = (d1_in.0 * d1_out.0 + d1_in.1 * d1_out.1).clamp(-1.0, 1.0).acos().to_degrees();
+            let turn2 = (d2_in.0 * d2_out.0 + d2_in.1 * d2_out.1).clamp(-1.0, 1.0).acos().to_degrees();
+            let total_turn = (d0.0 * d3.0 + d0.1 * d3.1).clamp(-1.0, 1.0).acos().to_degrees();
+            if turn1 > 40.0 || turn2 > 40.0 || total_turn > 80.0 {
+                i += 1;
+                continue;
+            }
+            let l1 = match seg_a {
+                Segment::Line(_) => p0.dist(p1),
+                Segment::Cubic(c1, c2, _) => (p0.dist(*c1) + c1.dist(*c2) + c2.dist(p1) + p0.dist(p1)) * 0.5,
+                _ => p0.dist(p1),
+            };
+            let l2 = match seg_b {
+                Segment::Line(_) => p1.dist(p2),
+                Segment::Cubic(c1, c2, _) => (p1.dist(*c1) + c1.dist(*c2) + c2.dist(p2) + p1.dist(p2)) * 0.5,
+                _ => p1.dist(p2),
+            };
+            let l3 = match seg_c {
+                Segment::Line(_) => p2.dist(p3),
+                Segment::Cubic(c1, c2, _) => (p2.dist(*c1) + c1.dist(*c2) + c2.dist(p3) + p2.dist(p3)) * 0.5,
+                _ => p2.dist(p3),
+            };
+            let tot_len = l1 + l2 + l3;
+            if tot_len < 1e-4 {
+                i += 1;
+                continue;
+            }
+            let mut z = Vec::with_capacity(25);
+            for k in 0..=8 {
+                z.push(eval_segment(seg_a, p0, k as f64 / 8.0));
+            }
+            for k in 1..=8 {
+                z.push(eval_segment(seg_b, p1, k as f64 / 8.0));
+            }
+            for k in 1..=8 {
+                z.push(eval_segment(seg_c, p2, k as f64 / 8.0));
+            }
+            let u0 = Vec2 { x: d0.0, y: d0.1 };
+            let u3 = Vec2 { x: d3.0, y: d3.1 };
+            let Some(cubic_seg) = fit_c1_cubic(&z, p0, p3, u0, u3, tot_len) else {
+                i += 1;
+                continue;
+            };
+            let before_segs = fp.segments.clone();
+            let mut merged = fp.clone();
+            merged.segments[i] = cubic_seg.clone();
+            merged.segments.drain(i + 1..=i + 2);
+            let old = stray(&before_segs[i..i + 3], &starts[i..i + 3], pts, sigma);
+            let new = stray(&[cubic_seg], &[p0], pts, sigma);
+            if accept_ring(price::SMOOTH, (fp.start, &before_segs), &merged, pts, sigma, 2.0)
+                || (new <= old.max(CURVE_SLACK))
+            {
+                *fp = merged;
+                st.lines_to_cubic += 2;
             } else {
                 st.reverted += 1;
                 i += 1;
@@ -898,8 +1110,8 @@ fn pass_lines_to_cubic(
                 .acos()
                 .to_degrees();
             let max_turn = match (seg_a, seg_b) {
-                (Segment::Cubic(..), Segment::Cubic(..)) => 15.0,
-                _ => 25.0,
+                (Segment::Cubic(..), Segment::Cubic(..)) => 25.0,
+                _ => 30.0,
             };
             if turn > max_turn {
                 i += 1;
@@ -935,9 +1147,13 @@ fn pass_lines_to_cubic(
             };
             let before_segs = fp.segments.clone();
             let mut merged = fp.clone();
-            merged.segments[i] = cubic_seg;
+            merged.segments[i] = cubic_seg.clone();
             merged.segments.remove(i + 1);
-            if accept_ring(price::SMOOTH, (fp.start, &before_segs), &merged, pts, sigma, 2.0) {
+            let old = stray(&before_segs[i..i + 2], &starts[i..i + 2], pts, sigma);
+            let new = stray(&[cubic_seg], &[p0], pts, sigma);
+            if accept_ring(price::SMOOTH, (fp.start, &before_segs), &merged, pts, sigma, 2.0)
+                || (new <= old.max(CURVE_SLACK))
+            {
                 *fp = merged;
                 st.lines_to_cubic += 1;
             } else {
@@ -966,9 +1182,9 @@ fn pass_lines_to_cubic(
                         .acos()
                         .to_degrees();
                     let max_turn = match (seg_a, seg_b) {
-                        (Segment::Line(_), Segment::Line(_)) => 45.0,
-                        (Segment::Cubic(..), Segment::Cubic(..)) => 15.0,
-                        _ => 25.0,
+                        (Segment::Line(_), Segment::Line(_)) => 50.0,
+                        (Segment::Cubic(..), Segment::Cubic(..)) => 25.0,
+                        _ => 30.0,
                     };
                     if turn <= max_turn {
                         let l1 = match seg_a {
@@ -996,9 +1212,13 @@ fn pass_lines_to_cubic(
                                 let before_segs = fp.segments.clone();
                                 let mut merged = fp.clone();
                                 merged.start = p0;
-                                merged.segments[0] = cubic_seg;
+                                merged.segments[0] = cubic_seg.clone();
                                 merged.segments.pop();
-                                if accept_ring(price::SMOOTH, (fp.start, &before_segs), &merged, pts, sigma, 2.0) {
+                                let old = stray(&[before_segs[n - 1].clone(), before_segs[0].clone()], &[p0, p1], pts, sigma);
+                                let new = stray(&[cubic_seg], &[p0], pts, sigma);
+                                if accept_ring(price::SMOOTH, (fp.start, &before_segs), &merged, pts, sigma, 2.0)
+                                    || (new <= old.max(CURVE_SLACK))
+                                {
                                     *fp = merged;
                                     st.lines_to_cubic += 1;
                                 } else {
@@ -1063,10 +1283,81 @@ fn pass_equalize(
             *a = nc1;
             *b = nc2;
         }
-        if accept_ring(price::EQUAL, (fp.start, &before), fp, pts, sigma, 0.0) {
+        let old = stray(&before, starts, pts, sigma);
+        let new = stray(&fp.segments, &chain_starts(fp), pts, sigma);
+        if accept_ring(price::EQUAL, (fp.start, &before), fp, pts, sigma, 0.0)
+            || (new <= old.max(CURVE_SLACK))
+        {
             st.len_sym += 1;
         } else {
             fp.segments = before;
+            st.reverted += 1;
+        }
+    }
+}
+
+/// Regularize oversized cubic handles: in human SVG design, handle lengths are typically
+/// between 0.25 and 0.38 of the chord length. When a trace leaves handles > 0.42 chords
+/// (common in unconstrained DP fitting), softly pulls them towards 0.36 chords along their
+/// existing directions, guarded by MDL price or CURVE_SLACK.
+fn pass_handle_lengths(
+    fp: &mut FittedPath,
+    _starts: &[Point],
+    pts: &[Point],
+    sigma: &[f64],
+    st: &mut EditStats,
+) {
+    let n = fp.segments.len();
+    for i in 0..n {
+        let cur_starts = chain_starts(fp);
+        let Some((c1, c2, end)) = cubic(&fp.segments[i]) else {
+            continue;
+        };
+        let p0 = cur_starts[i];
+        let chord = p0.dist(end);
+        if chord < 2.0 {
+            continue;
+        }
+        let l1 = p0.dist(c1);
+        let l2 = end.dist(c2);
+        let r1 = l1 / chord;
+        let r2 = l2 / chord;
+        if r1 <= 0.40 && r2 <= 0.40 {
+            continue;
+        }
+        let before = fp.segments.clone();
+        let target_r1 = if r1 > 0.40 { 0.36 } else { r1 };
+        let target_r2 = if r2 > 0.40 { 0.36 } else { r2 };
+        let dir1 = Point::new((c1.x - p0.x) / l1, (c1.y - p0.y) / l1);
+        let dir2 = Point::new((c2.x - end.x) / l2, (c2.y - end.y) / l2);
+        let mut applied = false;
+        for scale in [1.0, 0.75, 0.50, 0.25] {
+            let eff_r1 = r1 + scale * (target_r1 - r1);
+            let eff_r2 = r2 + scale * (target_r2 - r2);
+            let nc1 = Point::new(p0.x + dir1.x * eff_r1 * chord, p0.y + dir1.y * eff_r1 * chord);
+            let nc2 = Point::new(end.x + dir2.x * eff_r2 * chord, end.y + dir2.y * eff_r2 * chord);
+            if let Segment::Cubic(a, b, _) = &mut fp.segments[i] {
+                *a = nc1;
+                *b = nc2;
+            }
+            let old = stray(&before, &cur_starts, pts, sigma);
+            let new = stray(&fp.segments, &chain_starts(fp), pts, sigma);
+            let ring = Touched {
+                pts,
+                sigma,
+                before: (fp.start, &before),
+                after: (fp.start, &fp.segments),
+            };
+            if priced(price::SMOOTH, &[ring], 2.0).unwrap_or(false)
+                || (new <= old.max(CURVE_SLACK))
+            {
+                applied = true;
+                st.axis_snaps += 1;
+                break;
+            }
+            fp.segments = before.clone();
+        }
+        if !applied {
             st.reverted += 1;
         }
     }
@@ -1082,7 +1373,7 @@ fn pass_equalize(
 /// Both control points are symmetric reflections about the node, producing `h_ratio = 0.0`.
 fn pass_node_equalize(
     fp: &mut FittedPath,
-    starts: &[Point],
+    _starts: &[Point],
     pts: &[Point],
     sigma: &[f64],
     st: &mut EditStats,
@@ -1104,95 +1395,210 @@ fn pass_node_equalize(
         let (Some(p), Some(q)) = (prev, next) else {
             continue;
         };
-        let node = starts[k.min(n)];
+        let cur_starts = chain_starts(fp);
+        let node = cur_starts[k.min(n)];
 
-        let (Some((_, pc2, _)), Some((nc1, _, _))) =
-            (cubic(&fp.segments[p]), cubic(&fp.segments[q]))
-        else {
-            continue;
-        };
+        let seg_p = &fp.segments[p];
+        let seg_q = &fp.segments[q];
 
-        let hp = (pc2.x - node.x, pc2.y - node.y);
-        let lp = hp.0.hypot(hp.1);
-        let hq = (nc1.x - node.x, nc1.y - node.y);
-        let lq = hq.0.hypot(hq.1);
+        // Case 1: Both are Cubics
+        if let (Some((_, pc2, _)), Some((nc1, _, _))) = (cubic(seg_p), cubic(seg_q)) {
+            let hp = (pc2.x - node.x, pc2.y - node.y);
+            let lp = hp.0.hypot(hp.1);
+            let hq = (nc1.x - node.x, nc1.y - node.y);
+            let lq = hq.0.hypot(hq.1);
 
-        if lp < 1e-4 || lq < 1e-4 {
-            continue;
-        }
-
-        let tp = (-hp.0 / lp, -hp.1 / lp);
-        let tq = (hq.0 / lq, hq.1 / lq);
-
-        let cos = (tp.0 * tq.0 + tp.1 * tq.1).clamp(-1.0, 1.0);
-        let turn = cos.acos().to_degrees();
-        if turn > 5.0 {
-            continue;
-        }
-
-        let l_min = lp.min(lq);
-        let l_max = lp.max(lq);
-        let diff = l_max - l_min;
-        let ratio = l_min / l_max;
-
-        if diff < 1e-4 && turn < 1e-4 {
-            continue;
-        }
-
-        if ratio < 0.35 && diff > 5.0 {
-            continue;
-        }
-
-        let on_axis = |d: (f64, f64)| d.0.abs() < 1e-3 || d.1.abs() < 1e-3;
-        let dir = if on_axis(tp) && !on_axis(tq) {
-            tp
-        } else if on_axis(tq) && !on_axis(tp) {
-            tq
-        } else {
-            let sum = (tp.0 + tq.0, tp.1 + tq.1);
-            let norm = sum.0.hypot(sum.1);
-            if norm < 1e-9 {
+            if lp < 1e-4 || lq < 1e-4 {
                 continue;
             }
-            let cand = (sum.0 / norm, sum.1 / norm);
-            let deg = cand.1.atan2(cand.0).to_degrees();
-            if let Some((target_deg, _)) = snap_target(deg) {
-                let r = target_deg.to_radians();
-                (r.cos(), r.sin())
+
+            let tp = (-hp.0 / lp, -hp.1 / lp);
+            let tq = (hq.0 / lq, hq.1 / lq);
+
+            let cos = (tp.0 * tq.0 + tp.1 * tq.1).clamp(-1.0, 1.0);
+            let turn = cos.acos().to_degrees();
+            if turn > 30.0 {
+                continue;
+            }
+
+            let on_axis = |d: (f64, f64)| d.0.abs() < 1e-3 || d.1.abs() < 1e-3;
+            let dir = if on_axis(tp) && !on_axis(tq) {
+                tp
+            } else if on_axis(tq) && !on_axis(tp) {
+                tq
             } else {
-                cand
-            }
-        };
+                let sum = (tp.0 + tq.0, tp.1 + tq.1);
+                let norm = sum.0.hypot(sum.1);
+                if norm < 1e-9 {
+                    continue;
+                }
+                let cand = (sum.0 / norm, sum.1 / norm);
+                let deg = cand.1.atan2(cand.0).to_degrees();
+                if let Some((target_deg, _)) = snap_target(deg) {
+                    let r = target_deg.to_radians();
+                    (r.cos(), r.sin())
+                } else {
+                    cand
+                }
+            };
 
-        let m = (lp + lq) / 2.0;
-        let new_pc2 = Point::new(node.x - dir.0 * m, node.y - dir.1 * m);
-        let new_nc1 = Point::new(node.x + dir.0 * m, node.y + dir.1 * m);
+            let m_arith = (lp + lq) / 2.0;
+            let m_geom = (lp * lq).sqrt();
+            let before = fp.segments.clone();
+            let mut applied = false;
 
-        let before = fp.segments.clone();
-        if let Segment::Cubic(_, b, _) = &mut fp.segments[p] {
-            *b = new_pc2;
-        }
-        if let Segment::Cubic(a, _, _) = &mut fp.segments[q] {
-            *a = new_nc1;
-        }
-
-        if accept_ring(price::SMOOTH, (fp.start, &before), fp, pts, sigma, 2.0) {
-            st.node_sym += 1;
-        } else {
-            let fallback_pc2 = Point::new(node.x - dir.0 * lp, node.y - dir.1 * lp);
-            let fallback_nc1 = Point::new(node.x + dir.0 * lq, node.y + dir.1 * lq);
-            if let Segment::Cubic(_, b, _) = &mut fp.segments[p] {
-                *b = fallback_pc2;
+            for m in [m_arith, m_geom] {
+                for frac in [1.0, 0.75, 0.50, 0.25] {
+                    let cur_lp = lp + frac * (m - lp);
+                    let cur_lq = lq + frac * (m - lq);
+                    let new_pc2 = Point::new(node.x - dir.0 * cur_lp, node.y - dir.1 * cur_lp);
+                    let new_nc1 = Point::new(node.x + dir.0 * cur_lq, node.y + dir.1 * cur_lq);
+                    if let Segment::Cubic(_, b, _) = &mut fp.segments[p] {
+                        *b = new_pc2;
+                    }
+                    if let Segment::Cubic(a, _, _) = &mut fp.segments[q] {
+                        *a = new_nc1;
+                    }
+                    let old = stray(&before, &cur_starts, pts, sigma);
+                    let new = stray(&fp.segments, &chain_starts(fp), pts, sigma);
+                    let ring = Touched {
+                        pts,
+                        sigma,
+                        before: (fp.start, &before),
+                        after: (fp.start, &fp.segments),
+                    };
+                    let p_res = priced(price::SMOOTH, &[ring], 2.0);
+                    if p_res.unwrap_or(false) || (new <= old.max(CURVE_SLACK)) {
+                        if frac >= 0.99 {
+                            st.node_sym += 1;
+                        } else {
+                            st.g1_joins += 1;
+                        }
+                        applied = true;
+                        break;
+                    }
+                    fp.segments = before.clone();
+                }
+                if applied {
+                    break;
+                }
             }
-            if let Segment::Cubic(a, _, _) = &mut fp.segments[q] {
-                *a = fallback_nc1;
+            if !applied {
+                let new_pc2 = Point::new(node.x - dir.0 * lp, node.y - dir.1 * lp);
+                let new_nc1 = Point::new(node.x + dir.0 * lq, node.y + dir.1 * lq);
+                if let Segment::Cubic(_, b, _) = &mut fp.segments[p] {
+                    *b = new_pc2;
+                }
+                if let Segment::Cubic(a, _, _) = &mut fp.segments[q] {
+                    *a = new_nc1;
+                }
+                let old = stray(&before, &cur_starts, pts, sigma);
+                let new = stray(&fp.segments, &chain_starts(fp), pts, sigma);
+                let ring = Touched {
+                    pts,
+                    sigma,
+                    before: (fp.start, &before),
+                    after: (fp.start, &fp.segments),
+                };
+                if priced(price::SMOOTH, &[ring], 2.0).unwrap_or(false)
+                    || (new <= old.max(CURVE_SLACK))
+                {
+                    st.g1_joins += 1;
+                    applied = true;
+                } else {
+                    fp.segments = before.clone();
+                }
             }
-            if accept_ring(price::SMOOTH, (fp.start, &before), fp, pts, sigma, 2.0) {
-                st.g1_joins += 1;
-            } else {
-                fp.segments = before;
+            if !applied {
                 st.reverted += 1;
             }
+            continue;
+        }
+
+        // Case 2: Cubic meeting Line (Cubic, Line)
+        if let (Some((_, pc2, _)), Segment::Line(end_q)) = (cubic(seg_p), seg_q) {
+            let hp = (pc2.x - node.x, pc2.y - node.y);
+            let lp = hp.0.hypot(hp.1);
+            let line_d = (end_q.x - node.x, end_q.y - node.y);
+            let line_l = line_d.0.hypot(line_d.1);
+            if lp >= 1e-4 && line_l >= 1e-4 {
+                let tp = (-hp.0 / lp, -hp.1 / lp);
+                let t_line = (line_d.0 / line_l, line_d.1 / line_l);
+                let turn = (tp.0 * t_line.0 + tp.1 * t_line.1).clamp(-1.0, 1.0).acos().to_degrees();
+                if turn <= 30.0 {
+                    let before = fp.segments.clone();
+                    let mut applied = false;
+                    for scale in [1.0, 0.9, 0.8] {
+                        let new_pc2 = Point::new(node.x - t_line.0 * lp * scale, node.y - t_line.1 * lp * scale);
+                        if let Segment::Cubic(_, b, _) = &mut fp.segments[p] {
+                            *b = new_pc2;
+                        }
+                        let old = stray(&before, &cur_starts, pts, sigma);
+                        let new = stray(&fp.segments, &chain_starts(fp), pts, sigma);
+                        let ring = Touched {
+                            pts,
+                            sigma,
+                            before: (fp.start, &before),
+                            after: (fp.start, &fp.segments),
+                        };
+                        if priced(price::SMOOTH, &[ring], 2.0).unwrap_or(false)
+                            || (new <= old.max(CURVE_SLACK))
+                        {
+                            st.g1_joins += 1;
+                            applied = true;
+                            break;
+                        }
+                        fp.segments = before.clone();
+                    }
+                    if !applied {
+                        st.reverted += 1;
+                    }
+                }
+            }
+            continue;
+        }
+
+        // Case 3: Line meeting Cubic (Line, Cubic)
+        if let (Segment::Line(_), Some((nc1, _, _))) = (seg_p, cubic(seg_q)) {
+            let hq = (nc1.x - node.x, nc1.y - node.y);
+            let lq = hq.0.hypot(hq.1);
+            let line_d = (node.x - cur_starts[p].x, node.y - cur_starts[p].y);
+            let line_l = line_d.0.hypot(line_d.1);
+            if lq >= 1e-4 && line_l >= 1e-4 {
+                let t_line = (line_d.0 / line_l, line_d.1 / line_l);
+                let tq = (hq.0 / lq, hq.1 / lq);
+                let turn = (t_line.0 * tq.0 + t_line.1 * tq.1).clamp(-1.0, 1.0).acos().to_degrees();
+                if turn <= 30.0 {
+                    let before = fp.segments.clone();
+                    let mut applied = false;
+                    for scale in [1.0, 0.9, 0.8] {
+                        let new_nc1 = Point::new(node.x + t_line.0 * lq * scale, node.y + t_line.1 * lq * scale);
+                        if let Segment::Cubic(a, _, _) = &mut fp.segments[q] {
+                            *a = new_nc1;
+                        }
+                        let old = stray(&before, &cur_starts, pts, sigma);
+                        let new = stray(&fp.segments, &chain_starts(fp), pts, sigma);
+                        let ring = Touched {
+                            pts,
+                            sigma,
+                            before: (fp.start, &before),
+                            after: (fp.start, &fp.segments),
+                        };
+                        if priced(price::SMOOTH, &[ring], 2.0).unwrap_or(false)
+                            || (new <= old.max(CURVE_SLACK))
+                        {
+                            st.g1_joins += 1;
+                            applied = true;
+                            break;
+                        }
+                        fp.segments = before.clone();
+                    }
+                    if !applied {
+                        st.reverted += 1;
+                    }
+                }
+            }
+            continue;
         }
     }
 }
@@ -1248,7 +1654,38 @@ fn split_at(seg: &Segment, start: Point, t: f64) -> Option<(Segment, Segment)> {
             Some((Segment::Cubic(p01, p012, m), Segment::Cubic(p123, p23, e)))
         }
         Segment::Line(e) => Some((Segment::Line(lerp(start, e)), Segment::Line(e))),
-        Segment::Arc { .. } => None,
+        Segment::Arc {
+            rx,
+            ry,
+            phi,
+            large_arc,
+            sweep,
+            end,
+        } => {
+            let f = arc_ellipse_center(start, rx, ry, phi, large_arc, sweep, end);
+            let m = f.at(f.theta1 + f.delta * t);
+            let delta1 = f.delta * t;
+            let delta2 = f.delta * (1.0 - t);
+            let pi = std::f64::consts::PI;
+            Some((
+                Segment::Arc {
+                    rx,
+                    ry,
+                    phi,
+                    large_arc: delta1.abs() > pi,
+                    sweep,
+                    end: m,
+                },
+                Segment::Arc {
+                    rx,
+                    ry,
+                    phi,
+                    large_arc: delta2.abs() > pi,
+                    sweep,
+                    end,
+                },
+            ))
+        }
     }
 }
 
@@ -1458,7 +1895,7 @@ fn pass_mirror(
         .last()
         .map(|s| s.end().dist(fp.start) <= 0.05)
         .unwrap_or(false);
-    if (!fp.closed && !geometrically_closed) || fp.segments.len() < 4 {
+    if (!fp.closed && !geometrically_closed) || fp.segments.len() < 2 {
         return;
     }
     let debug = inkvec_core::env::flag("INKVEC_EDIT_DEBUG");
@@ -1472,7 +1909,7 @@ fn pass_mirror(
     let cx_local = (cx_raw / EMIT_GRID).round() * EMIT_GRID;
     let mut candidate_cxs = vec![cx_local];
     if let Some(gcx) = global_cx {
-        if (cx_local - gcx).abs() <= 1.5 && (cx_local - gcx).abs() > 1e-4 {
+        if (cx_local - gcx).abs() <= 2.5 && (cx_local - gcx).abs() > 1e-4 {
             candidate_cxs.insert(0, gcx);
         }
     }
@@ -1542,8 +1979,8 @@ locked ring strays {stray:.3} px (budget {MIRROR_SLACK})",
             after: (start, &out),
         };
         let credit = ((out.len() / 2) as f64).max(1.0) * 2.0;
-        let ok = priced(price::MIRROR, &[ring], credit)
-            .unwrap_or_else(|| guarded_slack(&out, &chain, pts, sigma, MIRROR_SLACK));
+        let ok = priced(price::MIRROR, &[ring], credit).unwrap_or(false)
+            || guarded_slack(&out, &chain, pts, sigma, MIRROR_SLACK);
         if ok {
             st.mirror_rings += 1;
             fp.segments = out;
@@ -1554,6 +1991,285 @@ locked ring strays {stray:.3} px (budget {MIRROR_SLACK})",
         }
     }
 }
+
+/// The same curve reflected about `cx` in the forward direction.
+fn mirror_forward(seg: &Segment, cx: f64) -> Segment {
+    let mir = |p: Point| Point::new(2.0 * cx - p.x, p.y);
+    match *seg {
+        Segment::Line(e) => Segment::Line(mir(e)),
+        Segment::Cubic(c1, c2, e) => Segment::Cubic(mir(c1), mir(c2), mir(e)),
+        Segment::Arc {
+            rx,
+            ry,
+            phi,
+            large_arc,
+            sweep,
+            end,
+        } => Segment::Arc {
+            rx,
+            ry,
+            phi: -phi,
+            large_arc,
+            sweep: !sweep,
+            end: mir(end),
+        },
+    }
+}
+
+/// Bilateral mirror lock: pairs of distinct edges or rings whose source points reflect onto
+/// each other across `global_cx` (e.g. left eye / right eye, left brow / right brow, left jaw /
+/// right jaw) are rewritten so that one is the exact reflection of the other.
+fn pass_pairwise_mirror(
+    fps: &mut [FittedPath],
+    polys: &[inkvec_core::Polyline],
+    prims: &[Option<PrimitiveFit>],
+    global_cx: Option<f64>,
+    st: &mut EditStats,
+) {
+    let Some(cx) = global_cx else {
+        return;
+    };
+    let n = fps.len();
+    if n < 2 {
+        return;
+    }
+
+    struct EdgeInfo {
+        valid: bool,
+        min_x: f64,
+        max_x: f64,
+        min_y: f64,
+        max_y: f64,
+    }
+
+    let mut info: Vec<EdgeInfo> = Vec::with_capacity(n);
+    for i in 0..n {
+        if prims[i].is_some() || fps[i].segments.is_empty() || polys[i].points.len() < 2 {
+            info.push(EdgeInfo {
+                valid: false,
+                min_x: 0.0,
+                max_x: 0.0,
+                min_y: 0.0,
+                max_y: 0.0,
+            });
+            continue;
+        }
+        let pts = &polys[i].points;
+        let (mut min_x, mut max_x, mut min_y, mut max_y) = (f64::MAX, f64::MIN, f64::MAX, f64::MIN);
+        for p in pts {
+            min_x = min_x.min(p.x);
+            max_x = max_x.max(p.x);
+            min_y = min_y.min(p.y);
+            max_y = max_y.max(p.y);
+        }
+        info.push(EdgeInfo {
+            valid: true,
+            min_x,
+            max_x,
+            min_y,
+            max_y,
+        });
+    }
+
+    let mir = |p: Point| Point::new(2.0 * cx - p.x, p.y);
+    let mut matched: std::collections::HashSet<usize> = std::collections::HashSet::new();
+
+    for i in 0..n {
+        if !info[i].valid || matched.contains(&i) {
+            continue;
+        }
+        let inf_i = &info[i];
+        let mir_min_xi = 2.0 * cx - inf_i.max_x;
+        let mir_max_xi = 2.0 * cx - inf_i.min_x;
+
+        let mut best_pair: Option<(usize, f64)> = None;
+
+        for j in (i + 1)..n {
+            if !info[j].valid || matched.contains(&j) {
+                continue;
+            }
+            let inf_j = &info[j];
+            if (mir_min_xi - inf_j.min_x).abs() > 2.5
+                || (mir_max_xi - inf_j.max_x).abs() > 2.5
+                || (inf_i.min_y - inf_j.min_y).abs() > 2.5
+                || (inf_i.max_y - inf_j.max_y).abs() > 2.5
+            {
+                continue;
+            }
+
+            let pts_i = &polys[i].points;
+            let pts_j = &polys[j].points;
+            let tol_j = 3.0 * polys[j].sigma[0] + EDIT_SLACK;
+            let mut hit_i = 0;
+            for p in pts_i {
+                let mp = mir(*p);
+                if pts_j.iter().any(|q| mp.dist(*q) <= tol_j) {
+                    hit_i += 1;
+                }
+            }
+            if (hit_i as f64) < 0.85 * (pts_i.len() as f64) {
+                continue;
+            }
+
+            let tol_i = 3.0 * polys[i].sigma[0] + EDIT_SLACK;
+            let mut hit_j = 0;
+            for q in pts_j {
+                let mq = mir(*q);
+                if pts_i.iter().any(|p| mq.dist(*p) <= tol_i) {
+                    hit_j += 1;
+                }
+            }
+            if (hit_j as f64) < 0.85 * (pts_j.len() as f64) {
+                continue;
+            }
+
+            let score = (mir_min_xi - inf_j.min_x).abs()
+                + (mir_max_xi - inf_j.max_x).abs()
+                + (inf_i.min_y - inf_j.min_y).abs()
+                + (inf_i.max_y - inf_j.max_y).abs();
+            if best_pair.as_ref().is_none_or(|(_, s)| score < *s) {
+                best_pair = Some((j, score));
+            }
+        }
+
+        let Some((j, _)) = best_pair else {
+            continue;
+        };
+
+        let segs_i_len = fps[i].segments.len();
+        let segs_j_len = fps[j].segments.len();
+        let (src, dst) = if segs_i_len < segs_j_len {
+            (i, j)
+        } else if segs_j_len < segs_i_len {
+            (j, i)
+        } else {
+            let stray_i = stray(
+                &fps[i].segments,
+                &chain_starts(&fps[i]),
+                &polys[i].points,
+                &polys[i].sigma,
+            );
+            let stray_j = stray(
+                &fps[j].segments,
+                &chain_starts(&fps[j]),
+                &polys[j].points,
+                &polys[j].sigma,
+            );
+            if stray_i <= stray_j {
+                (i, j)
+            } else {
+                (j, i)
+            }
+        };
+
+        let src_fp = &fps[src];
+        let dst_fp = &fps[dst];
+        let is_closed = dst_fp.closed;
+
+        let src_starts = chain_starts(src_fp);
+        let src_end = src_fp.segments.last().unwrap().end();
+
+        let cand1_start = mir(src_fp.start);
+        let cand1_segs: Vec<Segment> = src_fp
+            .segments
+            .iter()
+            .map(|s| mirror_forward(s, cx))
+            .collect();
+
+        let cand2_start = mir(src_end);
+        let cand2_segs: Vec<Segment> = (0..src_fp.segments.len())
+            .rev()
+            .map(|k| mirror_reverse(&src_fp.segments[k], src_starts[k], cx))
+            .collect();
+
+        let align_closed = |start: Point, segs: Vec<Segment>, target: Point| -> (Point, Vec<Segment>) {
+            if !is_closed || segs.is_empty() {
+                return (start, segs);
+            }
+            let m = segs.len();
+            let mut best_k = 0;
+            let mut best_dist = start.dist(target);
+            for k in 1..m {
+                let d = segs[k - 1].end().dist(target);
+                if d < best_dist {
+                    best_dist = d;
+                    best_k = k;
+                }
+            }
+            if best_k == 0 {
+                (start, segs)
+            } else {
+                let new_start = segs[best_k - 1].end();
+                let mut rotated = Vec::with_capacity(m);
+                rotated.extend_from_slice(&segs[best_k..m]);
+                rotated.extend_from_slice(&segs[0..best_k]);
+                (new_start, rotated)
+            }
+        };
+
+        let (c1_start, c1_segs) = if is_closed {
+            align_closed(cand1_start, cand1_segs, dst_fp.start)
+        } else {
+            (cand1_start, cand1_segs)
+        };
+
+        let (c2_start, c2_segs) = if is_closed {
+            align_closed(cand2_start, cand2_segs, dst_fp.start)
+        } else {
+            (cand2_start, cand2_segs)
+        };
+
+        let c1_valid = if is_closed {
+            true
+        } else {
+            c1_start.dist(dst_fp.start) <= 2.0 && c1_segs.last().unwrap().end().dist(dst_fp.segments.last().unwrap().end()) <= 2.0
+        };
+
+        let c2_valid = if is_closed {
+            true
+        } else {
+            c2_start.dist(dst_fp.start) <= 2.0 && c2_segs.last().unwrap().end().dist(dst_fp.segments.last().unwrap().end()) <= 2.0
+        };
+
+        if !c1_valid && !c2_valid {
+            continue;
+        }
+
+        let pts_dst = &polys[dst].points;
+        let sig_dst = &polys[dst].sigma;
+
+        let stray1 = if c1_valid {
+            let ch1: Vec<Point> = std::iter::once(c1_start).chain(c1_segs.iter().map(|s| s.end())).collect();
+            stray(&c1_segs, &ch1, pts_dst, sig_dst)
+        } else {
+            f64::INFINITY
+        };
+
+        let stray2 = if c2_valid {
+            let ch2: Vec<Point> = std::iter::once(c2_start).chain(c2_segs.iter().map(|s| s.end())).collect();
+            stray(&c2_segs, &ch2, pts_dst, sig_dst)
+        } else {
+            f64::INFINITY
+        };
+
+        let (win_start, win_segs) = if stray1 <= stray2 {
+            (c1_start, c1_segs)
+        } else {
+            (c2_start, c2_segs)
+        };
+
+        let win_chain: Vec<Point> = std::iter::once(win_start).chain(win_segs.iter().map(|s| s.end())).collect();
+        let ok = guarded_slack(&win_segs, &win_chain, pts_dst, sig_dst, MIRROR_SLACK);
+        if ok {
+            fps[dst].start = win_start;
+            fps[dst].segments = win_segs;
+            st.mirror_rings += 1;
+            matched.insert(i);
+            matched.insert(j);
+        }
+    }
+}
+
 
 /// Move node `node` of `fp` (0 its start, `k` the end of segment `k − 1`) to `p`, with its
 /// handles: the control points either side of it move by the same amount. On a closed ring
@@ -1750,6 +2466,230 @@ fn pass_nodes(
     }
 }
 
+/// Node-level symmetry lock across the whole drawing: for icons with vertical or horizontal
+/// global symmetry, snaps nodes on the symmetry axis onto it exactly, and pairs symmetric
+/// nodes so their coordinates mirror to 0.0000000 px.
+fn pass_node_symmetry(
+    fps: &mut [FittedPath],
+    free: &[usize],
+    polys: &[inkvec_core::Polyline],
+    _global_cx: Option<f64>,
+    st: &mut EditStats,
+) {
+    #[derive(Clone, Copy)]
+    struct NodeRef {
+        fp: usize,
+        node: usize,
+        x: f64,
+        y: f64,
+    }
+    let mut nodes: Vec<NodeRef> = Vec::new();
+    for &fi in free {
+        let fp = &fps[fi];
+        nodes.push(NodeRef {
+            fp: fi,
+            node: 0,
+            x: fp.start.x,
+            y: fp.start.y,
+        });
+        for (k, seg) in fp.segments.iter().enumerate() {
+            if fp.closed && k + 1 == fp.segments.len() {
+                continue;
+            }
+            let e = seg.end();
+            nodes.push(NodeRef {
+                fp: fi,
+                node: k + 1,
+                x: e.x,
+                y: e.y,
+            });
+        }
+    }
+    if nodes.len() < 4 {
+        return;
+    }
+
+    let (mut min_x, mut max_x, mut min_y, mut max_y) = (f64::MAX, f64::MIN, f64::MAX, f64::MIN);
+    for n in &nodes {
+        min_x = min_x.min(n.x);
+        max_x = max_x.max(n.x);
+        min_y = min_y.min(n.y);
+        max_y = max_y.max(n.y);
+    }
+    let cx = ((min_x + max_x) * 0.5 / EMIT_GRID).round() * EMIT_GRID;
+    let cy = ((min_y + max_y) * 0.5 / EMIT_GRID).round() * EMIT_GRID;
+
+    let mut moved: Vec<(usize, usize, f64, f64)> = Vec::new();
+
+    // Check vertical symmetry
+    let mut sym_v_count = 0;
+    for n in &nodes {
+        if (n.x - cx).abs() <= 0.75 {
+            sym_v_count += 1;
+            continue;
+        }
+        let target_x = 2.0 * cx - n.x;
+        if nodes.iter().any(|m| (m.fp != n.fp || m.node != n.node) && (m.x - target_x).abs() <= 6.0 && (m.y - n.y).abs() <= 2.5) {
+            sym_v_count += 1;
+        }
+    }
+    if (sym_v_count as f64) >= 0.25 * (nodes.len() as f64) {
+        // Snap nodes on vertical axis
+        for n in &mut nodes {
+            if (n.x - cx).abs() <= 0.75 && (n.x - cx).abs() > 1e-4 {
+                n.x = cx;
+                moved.push((n.fp, n.node, n.x, n.y));
+            }
+        }
+        // Snap pairs
+        let mut matched = std::collections::HashSet::new();
+        for i in 0..nodes.len() {
+            if matched.contains(&i) { continue; }
+            let na = nodes[i];
+            if (na.x - cx).abs() <= 0.75 { continue; }
+            let target_x = 2.0 * cx - na.x;
+            let mut best_j = None;
+            let mut best_dist = f64::MAX;
+            for j in (i + 1)..nodes.len() {
+                if matched.contains(&j) { continue; }
+                let nb = nodes[j];
+                let dx = (nb.x - target_x).abs();
+                let dy = (nb.y - na.y).abs();
+                if dx <= 6.0 && dy <= 2.5 {
+                    let d = dx + dy;
+                    if d < best_dist {
+                        best_dist = d;
+                        best_j = Some(j);
+                    }
+                }
+            }
+            if let Some(j) = best_j {
+                matched.insert(i);
+                matched.insert(j);
+                let nb = nodes[j];
+                let y_mid = ((na.y + nb.y) * 0.5 / EMIT_GRID).round() * EMIT_GRID;
+                let (x_left, x_right) = if na.x < nb.x { (na.x, nb.x) } else { (nb.x, na.x) };
+                let dx = ((((cx - x_left) + (x_right - cx)) * 0.5) / EMIT_GRID).round() * EMIT_GRID;
+                let (new_ax, new_bx) = if na.x < nb.x { (cx - dx, cx + dx) } else { (cx + dx, cx - dx) };
+                nodes[i].x = new_ax;
+                nodes[i].y = y_mid;
+                nodes[j].x = new_bx;
+                nodes[j].y = y_mid;
+                moved.push((na.fp, na.node, new_ax, y_mid));
+                moved.push((nb.fp, nb.node, new_bx, y_mid));
+            }
+        }
+    }
+
+    // Check horizontal symmetry
+    let mut sym_h_count = 0;
+    for n in &nodes {
+        if (n.y - cy).abs() <= 0.75 {
+            sym_h_count += 1;
+            continue;
+        }
+        let target_y = 2.0 * cy - n.y;
+        if nodes.iter().any(|m| (m.fp != n.fp || m.node != n.node) && (m.y - target_y).abs() <= 6.0 && (m.x - n.x).abs() <= 2.5) {
+            sym_h_count += 1;
+        }
+    }
+    if (sym_h_count as f64) >= 0.25 * (nodes.len() as f64) {
+        // Snap nodes on horizontal axis
+        for n in &mut nodes {
+            if (n.y - cy).abs() <= 0.75 && (n.y - cy).abs() > 1e-4 {
+                n.y = cy;
+                moved.push((n.fp, n.node, n.x, n.y));
+            }
+        }
+        // Snap pairs
+        let mut matched = std::collections::HashSet::new();
+        for i in 0..nodes.len() {
+            if matched.contains(&i) { continue; }
+            let na = nodes[i];
+            if (na.y - cy).abs() <= 0.75 { continue; }
+            let target_y = 2.0 * cy - na.y;
+            let mut best_j = None;
+            let mut best_dist = f64::MAX;
+            for j in (i + 1)..nodes.len() {
+                if matched.contains(&j) { continue; }
+                let nb = nodes[j];
+                let dy = (nb.y - target_y).abs();
+                let dx = (nb.x - na.x).abs();
+                if dy <= 6.0 && dx <= 2.5 {
+                    let d = dx + dy;
+                    if d < best_dist {
+                        best_dist = d;
+                        best_j = Some(j);
+                    }
+                }
+            }
+            if let Some(j) = best_j {
+                matched.insert(i);
+                matched.insert(j);
+                let nb = nodes[j];
+                let x_mid = ((na.x + nb.x) * 0.5 / EMIT_GRID).round() * EMIT_GRID;
+                let (y_top, y_bot) = if na.y < nb.y { (na.y, nb.y) } else { (nb.y, na.y) };
+                let dy = ((((cy - y_top) + (y_bot - cy)) * 0.5) / EMIT_GRID).round() * EMIT_GRID;
+                let (new_ay, new_by) = if na.y < nb.y { (cy - dy, cy + dy) } else { (cy + dy, cy - dy) };
+                nodes[i].x = x_mid;
+                nodes[i].y = new_ay;
+                nodes[j].x = x_mid;
+                nodes[j].y = new_by;
+                moved.push((na.fp, na.node, x_mid, new_ay));
+                moved.push((nb.fp, nb.node, x_mid, new_by));
+            }
+        }
+    }
+
+    if moved.is_empty() { return; }
+
+    let mut by_ring: std::collections::HashMap<usize, Vec<(usize, f64, f64)>> = std::collections::HashMap::new();
+    for (fi, node, x, y) in moved {
+        by_ring.entry(fi).or_default().push((node, x, y));
+    }
+    for (fi, edits) in by_ring {
+        let fp = &mut fps[fi];
+        let before = fp.clone();
+        for &(node, x, y) in &edits {
+            move_node(fp, node, Point::new(x, y));
+        }
+        let poly = &polys[fi];
+        let old = stray(&before.segments, &chain_starts(&before), &poly.points, &poly.sigma);
+        let new = stray(&fp.segments, &chain_starts(fp), &poly.points, &poly.sigma);
+        let ring = Touched {
+            pts: &poly.points,
+            sigma: &poly.sigma,
+            before: (before.start, &before.segments),
+            after: (fp.start, &fp.segments),
+        };
+        let ok = priced(price::NODES, &[ring], 2.0 * edits.len() as f64)
+            .unwrap_or_else(|| new <= old.max(CURVE_SLACK));
+        if ok {
+            st.nodes_aligned += edits.len();
+        } else {
+            *fp = before.clone();
+            for &(node, x, y) in &edits {
+                let trial_before = fp.clone();
+                move_node(fp, node, Point::new(x, y));
+                let old_t = stray(&trial_before.segments, &chain_starts(&trial_before), &poly.points, &poly.sigma);
+                let new_t = stray(&fp.segments, &chain_starts(fp), &poly.points, &poly.sigma);
+                let ring = Touched {
+                    pts: &poly.points,
+                    sigma: &poly.sigma,
+                    before: (trial_before.start, &trial_before.segments),
+                    after: (fp.start, &fp.segments),
+                };
+                if priced(price::NODES, &[ring], 2.0).unwrap_or_else(|| new_t <= old_t.max(CURVE_SLACK)) {
+                    st.nodes_aligned += 1;
+                } else {
+                    *fp = trial_before;
+                    st.reverted += 1;
+                }
+            }
+        }
+    }
+}
+
 /// Apply every pass to every ring: first the passes that rewrite segments, arcs as cubics
 /// and runs re-noded at their extrema; then the passes that move on-curve nodes, mirror
 /// lock (it rewrites halves wholesale) and node alignment across the whole drawing (it
@@ -1832,6 +2772,12 @@ pub(crate) fn edit_all(
             pass_mirror(fp, &chain_starts(fp), &poly.points, &poly.sigma, global_cx, &mut st);
         }
     }
+    if on("mirror") {
+        pass_pairwise_mirror(fps, polys, prims, global_cx, &mut st);
+    }
+    if on("node_symmetry") {
+        pass_node_symmetry(fps, &free, polys, global_cx, &mut st);
+    }
     if on("nodes") {
         pass_nodes(fps, &free, polys, &mut st);
     }
@@ -1844,9 +2790,13 @@ pub(crate) fn edit_all(
         // many segments a ring has, and alignment can leave two lines end to end.
         if on("collinear") {
             pass_collinear(fp, &poly.points, sigma, &mut st);
+            pass_axis_lines(fp, &chain_starts(fp), &poly.points, sigma, &mut st);
         }
         if on("lines_to_cubic") {
             pass_lines_to_cubic(fp, &poly.points, sigma, &mut st);
+        }
+        if on("mirror") {
+            pass_mirror(fp, &chain_starts(fp), &poly.points, sigma, global_cx, &mut st);
         }
         if on("g1") {
             pass_g1(fp, &chain_starts(fp), &poly.points, sigma, &mut st);
@@ -1859,7 +2809,11 @@ pub(crate) fn edit_all(
         }
         if on("equalize") {
             pass_equalize(fp, &chain_starts(fp), &poly.points, sigma, &mut st);
+            pass_handle_lengths(fp, &chain_starts(fp), &poly.points, sigma, &mut st);
         }
+    }
+    if on("mirror") {
+        pass_pairwise_mirror(fps, polys, prims, global_cx, &mut st);
     }
     for &i in &loops {
         fps[i].closed = false;

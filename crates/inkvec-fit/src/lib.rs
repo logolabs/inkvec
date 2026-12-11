@@ -110,6 +110,7 @@ pub mod harmonize;
 pub mod merge;
 pub mod multimodel;
 pub mod nearest;
+pub mod node_placer;
 pub mod pareto;
 pub mod primitives;
 pub mod simple;

@@ -26,6 +26,11 @@ from ._inkvec import (
     _build_target,
     _default_options_json,
     _options_schema_json,
+    _render_svg_aa,
+    _render_svg_png,
+    _render_svg_rgba,
+    _set_svg_engine,
+    _svg_engine_info,
     _trace,
     _trace_rgba,
 )
@@ -33,6 +38,11 @@ from ._inkvec import (
 __all__ = [
     "trace",
     "trace_rgba",
+    "render_svg_rgba",
+    "render_svg_aa_rgba",
+    "render_svg_png",
+    "svg_engine_info",
+    "set_svg_engine",
     "options_schema",
     "defaults",
     "build_target",
@@ -62,6 +72,68 @@ def build_target() -> str:
     the same drawing slightly differently (subpaths in another order, a last digit).
     """
     return _build_target()
+
+
+def render_svg_rgba(
+    svg: str,
+    width: int,
+    height: int,
+    *,
+    engine: Optional[str] = None,
+    device: Optional[str] = None,
+    crisp: bool = False,
+    bg: Optional[Tuple[int, int, int, int]] = None,
+) -> bytes:
+    """Rasterize an SVG string to raw straight-RGBA8 bytes (``width * height * 4`` bytes).
+
+    Defaults to the ``vello`` engine on ``gpu`` with automatic fallback to ``cpu``; pass
+    ``engine="legacy"`` for the legacy ``resvg`` renderer.
+    """
+    return _render_svg_rgba(svg, int(width), int(height), engine, device, bool(crisp), bg)
+
+
+def render_svg_aa_rgba(
+    svg: str,
+    width: int,
+    height: int,
+    ss: int = 8,
+    *,
+    engine: Optional[str] = None,
+    device: Optional[str] = None,
+    crisp: bool = False,
+    bg: Optional[Tuple[int, int, int, int]] = None,
+) -> bytes:
+    """Rasterize an SVG at ``ss``x supersampling and box-downsample to ``(width, height)``
+    straight-RGBA8 bytes (``width * height * 4`` bytes).
+
+    Runs the supersampled render and box-filter on GPU when ``vello`` on ``gpu`` is active,
+    reading back only ``width * height * 4`` bytes, with automatic CPU fallback.
+    """
+    return _render_svg_aa(svg, int(width), int(height), int(ss), engine, device, bool(crisp), bg)
+
+
+def render_svg_png(
+    svg: str,
+    width: int,
+    height: int,
+    *,
+    engine: Optional[str] = None,
+    device: Optional[str] = None,
+    crisp: bool = False,
+    bg: Optional[Tuple[int, int, int, int]] = None,
+) -> bytes:
+    """Rasterize an SVG string to encoded PNG bytes."""
+    return _render_svg_png(svg, int(width), int(height), engine, device, bool(crisp), bg)
+
+
+def svg_engine_info() -> str:
+    """Return the active SVG rendering backend name (``"vello-gpu"``, ``"vello-cpu"``, or ``"legacy-resvg"``)."""
+    return _svg_engine_info()
+
+
+def set_svg_engine(engine: Optional[str] = None, device: Optional[str] = None) -> None:
+    """Set the default SVG rendering engine (``"vello"`` or ``"legacy"``) and device (``"gpu"`` or ``"cpu"``)."""
+    _set_svg_engine(engine, device)
 
 
 def trace(image: Any, **options: Any) -> Traced:

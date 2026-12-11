@@ -180,8 +180,8 @@ fn standard_traces_run_together_while_a_changed_one_runs_alone() {
     let std = CostModel::standard();
     // Two standard scopes on two threads at once: both are readers, neither blocks the other.
     std::thread::scope(|s| {
-        let a = s.spawn(|| with_cost_model(std, || cubic_params()));
-        let b = s.spawn(|| with_cost_model(std, || cubic_params()));
+        let a = s.spawn(|| with_cost_model(std, cubic_params));
+        let b = s.spawn(|| with_cost_model(std, cubic_params));
         assert_eq!(a.join().unwrap(), std.cubic_params);
         assert_eq!(b.join().unwrap(), std.cubic_params);
     });

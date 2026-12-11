@@ -158,24 +158,18 @@ fn the_main_diagonal_saddle_is_decided_by_the_cell_centre() {
 }
 
 // Case 10 (top-right and bottom-left inside) is the case-5 field mirrored, so it must have
-// the same topology. `centerline::outline::ms_pairs` resolves it that way; `contour::trace`
-// does not: with the centre inside it emits (Top,Right),(Bottom,Left), the segments of
-// cases 2 and 8, which cut off the two inside corners and so separate them, and with the
-// centre outside it emits the joining pair.
+// the same topology, as `centerline::outline::ms_pairs` also resolves it. These two tests
+// pin the fix for a bug where `contour::trace` had the case-10 branches swapped: with the
+// centre inside it emitted (Top,Right),(Bottom,Left), the segments of cases 2 and 8, which
+// cut off the two inside corners and so separated them.
 
 #[test]
-#[ignore = "bug: contour::trace resolves saddle case 10 inverted (centre inside separates \
-            the inside corners): the anti-diagonal pair at full coverage traces as 2 \
-            contours where the mirrored main-diagonal pair traces as 1"]
 fn the_anti_diagonal_saddle_joins_when_the_centre_is_inside() {
     let joined = trace(&field(&[&[0.0, 1.0], &[1.0, 0.0]]));
     assert_eq!(joined.len(), 1, "case 10 joined");
 }
 
 #[test]
-#[ignore = "bug: contour::trace resolves saddle case 10 inverted (centre outside joins \
-            the inside corners): the anti-diagonal pair at 0.9 traces as 1 contour where \
-            the mirrored main-diagonal pair traces as 2"]
 fn the_anti_diagonal_saddle_separates_when_the_centre_is_outside() {
     let split = trace(&field(&[&[0.0, 0.9], &[0.9, 0.0]]));
     assert_eq!(split.len(), 2, "case 10 separated");

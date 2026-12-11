@@ -278,3 +278,11 @@ class GateFlowTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_fast_conditions_get_the_wider_time_margin():
+    m = dict(ci_gate.MARGINS)
+    assert ci_gate.time_margin("fast-128ss", m, overridden=False) == ci_gate.FAST_TIME_MARGIN
+    assert ci_gate.time_margin("quality-512ss", m, overridden=False) == m["time"]
+    m["time"] = 0.1
+    assert ci_gate.time_margin("fast-web", m, overridden=True) == 0.1

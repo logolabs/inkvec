@@ -95,7 +95,8 @@ block. Current times are multiplied by baseline calibration / current calibratio
 the comparison. The workload must not use the tracer under test: a slower build would slow
 the calibration as much and divide its own regression out. Per-icon times are aggregated
 as a family-macro geometric mean (`gate_stats`, "geo") and judged by the same paired
-bootstrap and margin rule as the other axes, with a generous margin (`MARGINS["time"]`).
+bootstrap and margin rule as the other axes, with a generous margin (`MARGINS["time"]`,
+`FAST_TIME_MARGIN` for the fast-* conditions, where process start-up dominates).
 A time gain never re-baselines (a faster runner is not a better tracer).
 
 Residual risk. The calibration is Python, numpy and resvg, not the tracer's own Rust, so
@@ -231,6 +232,17 @@ AGGREGATE = {"de00": "macro", "turning": "micro", "ratio": "macro", "self_res": 
 #: is noisy and the baseline may come from another machine (module docstring, "Trace time").
 #: The owner may tune it.
 MARGINS = {"de00": 0.01, "turning_gap": 0.02, "ratio_gap": 0.03, "geom": 0.02, "time": 0.25}
+#: Fast traces take ~30 ms per icon, so process start-up dominates their time and whole runs
+#: moved by ~25 % on one machine; the owner set 40 % for the fast-* conditions on 2026-12-11.
+#: An explicit `--margin time=...` overrides both.
+FAST_TIME_MARGIN = 0.40
+
+
+def time_margin(cond_name: str, margins: dict, overridden: bool) -> float:
+    """The time margin for one condition: `FAST_TIME_MARGIN` for fast-*, else `MARGINS`."""
+    if not overridden and cond_name.startswith("fast-"):
+        return FAST_TIME_MARGIN
+    return margins[TIME_AXIS]
 GATED_AXES = tuple(MARGINS)
 #: The axis that is not a score of the SVG: compared from the current run's rows even when
 #: the SVG is byte-identical to the baseline's, and stored apart from the score rows.
@@ -703,6 +715,7 @@ def main() -> int:
               "explaining user approval.", file=sys.stderr)
         return 1
     margins = parse_margins(a.margin)
+    time_overridden = any(m.split("=", 1)[0].strip() == TIME_AXIS for m in a.margin)
     names = [s.strip() for s in a.conditions.split(",") if s.strip()] or list(BY_NAME)
     unknown = [n for n in names if n not in BY_NAME]
     if unknown:
@@ -806,7 +819,7 @@ def main() -> int:
                 gate_fail.append(f"{name}: {len(missing)} baseline icons were not scored")
             verdicts[name] = compare_condition(base_rows, rows, margins)
             tv, note = compare_time(cond_base, base_doc.get("timing"), rows, timing,
-                                    margins[TIME_AXIS])
+                                    time_margin(name, margins, time_overridden))
             time_notes.append(f"{name}: {note}")
             if tv is not None:
                 verdicts[name][TIME_AXIS] = tv

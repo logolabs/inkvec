@@ -7,8 +7,9 @@
 
 use std::error::Error;
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 
+use ort::environment::Environment;
 use ort::session::builder::GraphOptimizationLevel;
 use ort::session::Session;
 use ort::value::TensorRef;
@@ -19,6 +20,15 @@ use crate::planar::{check_input, from_planar_cropped, padded, to_planar_padded};
 const INPUT: &str = "image";
 /// Name of the network's output in the export.
 const OUTPUT: &str = "restored";
+
+/// The process's ONNX Runtime environment, built on first use. Since ort 2.0.0-rc.15 every
+/// session is built against an explicit environment, and a process may hold only one.
+fn environment() -> Result<&'static Environment, String> {
+    static ENV: OnceLock<Result<Environment, String>> = OnceLock::new();
+    ENV.get_or_init(|| ort::init().build().map_err(|e| e.to_string()))
+        .as_ref()
+        .map_err(Clone::clone)
+}
 
 /// The restorer network in an ONNX Runtime session.
 pub struct OnnxRestorer {
@@ -38,7 +48,7 @@ impl OnnxRestorer {
         if !onnx.is_file() {
             return Err(format!("restorer ONNX file not found: {}", onnx.display()).into());
         }
-        let mut builder = Session::builder()
+        let mut builder = Session::builder(environment()?)
             .map_err(|e| e.to_string())?
             .with_optimization_level(GraphOptimizationLevel::All)
             .map_err(|e| e.to_string())?;

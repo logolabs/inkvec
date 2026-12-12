@@ -154,6 +154,9 @@ struct Piece {
     to: Point,
     from_prov: Prov,
     to_prov: Prov,
+    /// Next piece in the same pixel's list (a singly linked list threaded through
+    /// `Problem::pieces`, headed by `Problem::head` or `Problem::vhead`), or -1.
+    next: i32,
 }
 
 /// The unknowns: one per boundary point, with the endpoints several edges share collapsed
@@ -370,33 +373,18 @@ fn segments_cross(a: Point, b: Point, c: Point, d: Point) -> bool {
         || (d4 == 0.0 && on(c, d, b))
 }
 
-/// Reused piece storage in compact CSR strip buckets.
+/// Reused scratch, so an energy evaluation allocates little.
 #[derive(Default)]
-struct PieceBuckets {
-    /// Pieces ordered by bucket: virtual row buckets first, then band cells.
-    pieces: Vec<Piece>,
-    /// CSR offsets into `pieces`, length `num_vbuckets + num_cells + 1`.
-    offsets: Vec<u32>,
-    /// Write cursors reused while scattering `raw_pieces` into `pieces`.
-    cursor: Vec<u32>,
-    /// Unsorted cut pieces produced by one pass over edges.
-    raw_pieces: Vec<Piece>,
-    /// Bucket index of each piece in `raw_pieces`.
-    raw_bucket: Vec<u32>,
-}
-
-/// Reused per-worker scratch for cutting chains into CSR buckets and evaluating the band.
-#[derive(Default)]
-struct EvalScratch {
-    buckets: PieceBuckets,
+struct Scratch {
     /// Gridline crossings of the segment being cut.
     cross: Vec<(f64, Prov)>,
-    /// Scratch for evaluating runs and piece gradients.
-    bscratch: band::BandScratch,
 }
 
-/// Read-only problem data shared across parallel component solves.
-struct ProblemData<'a> {
+/// The boundary solve's energy, and everything it needs to evaluate it.
+///
+/// `energy(pos)` is data + priors (see the module docs) at the unknown positions `pos`,
+/// over the band set up by `band::setup`, restricted to `active` when that is set.
+struct Problem<'a> {
     map: &'a PlanarMap,
     vars: &'a Vars,
     /// The source image, sRGB `0..1`, row-major `w x h`.
@@ -405,6 +393,19 @@ struct ProblemData<'a> {
     face: &'a [FillModel],
     w: usize,
     h: usize,
+    /// Chain pieces, each lying in one pixel; rebuilt by `bucket_band`, in pixel order.
+    pieces: Vec<Piece>,
+    /// Per pixel, the first of its pieces (-1 for none); the rest follow through
+    /// `Piece::next`.
+    head: Vec<i32>,
+    /// Per row, the first of the pieces lying left of the image.
+    vhead: Vec<i32>,
+    /// The pixels `head` holds a piece in, ascending once `bucket_band` has run; it clears
+    /// only these.
+    touched: Vec<usize>,
+    /// The previous evaluation's piece buffer, reused.
+    spare: Vec<Piece>,
+    scratch: Scratch,
     /// The source's alpha per pixel and each face's opacity, when alpha is a fourth
     /// channel of the data term.
     alpha: Option<(&'a [f32], &'a [f32])>,
@@ -414,84 +415,17 @@ struct ProblemData<'a> {
     w_anchor: f64,
     /// The fixed band the data term is summed over (see [`band`]).
     band: Option<band::Band>,
+    /// Scratch for the band term.
+    bscratch: band::BandScratch,
     /// The starting residual of the band pixels the boundary cuts (what the prior weights
     /// are scaled to), and of the rest.
     band_norm: (f64, f64),
+    /// The independent part being solved, when the energy is restricted to one.
+    active: Option<lbfgs::Active>,
 }
 
-/// The boundary solve's energy, and everything it needs to evaluate it on one thread.
-///
-/// `energy(pos)` is data + priors (see the module docs) at the unknown positions `pos`,
-/// over the band set up by `band::setup`.
-struct Problem<'a> {
-    data: ProblemData<'a>,
-    eval: EvalScratch,
-}
-
-/// Kink prior contribution of one edge, and its gradient into `grad` when requested.
-fn edge_kink(
-    w_kink: f64,
-    closed: bool,
-    ids: &[u32],
-    pos: &[Point],
-    mut grad: Option<&mut [Point]>,
-) -> f64 {
-    // A floor inside the square root, so the absolute value is differentiable where a
-    // boundary is already straight.
-    const EPS: f64 = 1e-4;
-    let n = ids.len();
-    if n < 3 {
-        return 0.0;
-    }
-    let mut total = 0.0;
-    let (lo, hi) = if closed { (0, n) } else { (1, n - 1) };
-    for i in lo..hi {
-        let (ia, ib, ic) = (
-            ids[(i + n - 1) % n] as usize,
-            ids[i] as usize,
-            ids[(i + 1) % n] as usize,
-        );
-        let (a, b, c) = (pos[ia], pos[ib], pos[ic]);
-        let (dx, dy) = (a.x - 2.0 * b.x + c.x, a.y - 2.0 * b.y + c.y);
-        let m = (dx * dx + dy * dy + EPS).sqrt();
-        total += w_kink * m;
-        if let Some(g) = grad.as_deref_mut() {
-            let s = w_kink / m;
-            g[ia].x += s * dx;
-            g[ia].y += s * dy;
-            g[ib].x -= 2.0 * s * dx;
-            g[ib].y -= 2.0 * s * dy;
-            g[ic].x += s * dx;
-            g[ic].y += s * dy;
-        }
-    }
-    total
-}
-
-/// Anchor prior contribution of one unknown, and its gradient when requested.
-#[inline]
-fn var_anchor(
-    w_anchor: f64,
-    is_junction: bool,
-    start: Point,
-    p: Point,
-    grad: Option<&mut Point>,
-) -> f64 {
-    let w = if is_junction {
-        w_anchor * JUNCTION_ANCHOR
-    } else {
-        w_anchor
-    };
-    let (dx, dy) = (p.x - start.x, p.y - start.y);
-    if let Some(g) = grad {
-        g.x += 2.0 * w * dx;
-        g.y += 2.0 * w * dy;
-    }
-    w * (dx * dx + dy * dy)
-}
-
-impl ProblemData<'_> {
-    /// Kink and anchor terms over the whole problem, and their gradient when asked for.
+impl Problem<'_> {
+    /// Kink and anchor terms, and their gradient when asked for.
     ///
     /// ```text
     ///     P = w_kink · Σ sqrt(|p_{i−1} − 2p_i + p_{i+1}|² + 1e-4)
@@ -503,169 +437,108 @@ impl ProblemData<'_> {
     /// Charbonnier-style smoothing of the absolute value, so the gradient is defined on a
     /// straight run.
     fn priors(&self, pos: &[Point], mut grad: Option<&mut [Point]>) -> f64 {
+        // A floor inside the square root, so the absolute value is differentiable where a
+        // boundary is already straight.
+        const EPS: f64 = 1e-4;
         let mut total = 0.0;
-        for (k, e) in self.map.edges.iter().enumerate() {
-            total += edge_kink(
-                self.w_kink,
-                e.closed,
-                &self.vars.var[k],
-                pos,
-                grad.as_deref_mut(),
-            );
-        }
-        for (v, &p) in pos.iter().enumerate() {
-            total += var_anchor(
-                self.w_anchor,
-                self.vars.junction[v],
-                self.vars.start[v],
-                p,
-                grad.as_deref_mut().map(|g| &mut g[v]),
-            );
-        }
-        total
-    }
-
-    /// Kink and anchor terms over one independent component with local unknown indices
-    /// `0..comp.vars.len()`.
-    fn priors_local(
-        &self,
-        comp: &lbfgs::Active,
-        pos: &[Point],
-        mut grad: Option<&mut [Point]>,
-    ) -> f64 {
-        let mut total = 0.0;
-        for (ei, &k) in comp.edges.iter().enumerate() {
-            let e = &self.map.edges[k as usize];
-            total += edge_kink(
-                self.w_kink,
-                e.closed,
-                comp.edge_vars(ei),
-                pos,
-                grad.as_deref_mut(),
-            );
-        }
-        for (lv, &gv) in comp.vars.iter().enumerate() {
-            let gv = gv as usize;
-            total += var_anchor(
-                self.w_anchor,
-                self.vars.junction[gv],
-                self.vars.start[gv],
-                pos[lv],
-                grad.as_deref_mut().map(|g| &mut g[lv]),
-            );
-        }
-        total
-    }
-
-    /// Evaluate energy + gradient for one independent component into local buffers `pos`
-    /// and `grad` (length `comp.vars.len()`).
-    fn energy_local(
-        &self,
-        index: &band::CompIndex,
-        comp: &lbfgs::Active,
-        pos: &[Point],
-        mut grad: Option<&mut [Point]>,
-        eval: &mut EvalScratch,
-    ) -> f64 {
-        let band = self.band.as_ref().expect("band mode");
-        eval.bucket_band_comp(self, band, index, comp, pos);
-        if let Some(g) = grad.as_deref_mut() {
-            g.fill(Point::new(0.0, 0.0));
-        }
-        let d = eval.band_data_comp(self, band, index, comp, pos, grad.as_deref_mut());
-        let d = d + self.priors_local(comp, pos, grad.as_deref_mut());
-        if let Some(g) = grad {
-            for (lv, &gv) in comp.vars.iter().enumerate() {
-                let pin = self.vars.pin[gv as usize];
-                if pin & 1 != 0 {
-                    g[lv].x = 0.0;
-                }
-                if pin & 2 != 0 {
-                    g[lv].y = 0.0;
+        let all_edges: Vec<u32>;
+        let edges: &[u32] = match &self.active {
+            Some(a) => &a.edges,
+            None => {
+                all_edges = (0..self.map.edges.len() as u32).collect();
+                &all_edges
+            }
+        };
+        for &k in edges {
+            let (k, e) = (k as usize, &self.map.edges[k as usize]);
+            let ids = &self.vars.var[k];
+            let n = ids.len();
+            if n < 3 {
+                continue;
+            }
+            let (lo, hi) = if e.closed { (0, n) } else { (1, n - 1) };
+            for i in lo..hi {
+                let (ia, ib, ic) = (
+                    ids[(i + n - 1) % n] as usize,
+                    ids[i] as usize,
+                    ids[(i + 1) % n] as usize,
+                );
+                let (a, b, c) = (pos[ia], pos[ib], pos[ic]);
+                let (dx, dy) = (a.x - 2.0 * b.x + c.x, a.y - 2.0 * b.y + c.y);
+                let m = (dx * dx + dy * dy + EPS).sqrt();
+                total += self.w_kink * m;
+                if let Some(g) = grad.as_deref_mut() {
+                    let s = self.w_kink / m;
+                    g[ia].x += s * dx;
+                    g[ia].y += s * dy;
+                    g[ib].x -= 2.0 * s * dx;
+                    g[ib].y -= 2.0 * s * dy;
+                    g[ic].x += s * dx;
+                    g[ic].y += s * dy;
                 }
             }
         }
-        d
-    }
-}
-
-impl<'a> Problem<'a> {
-    /// Create a problem wrapper with empty scratch (`band::setup` must run before `energy`).
-    fn new(
-        map: &'a PlanarMap,
-        vars: &'a Vars,
-        rgb: &'a [[f32; 3]],
-        face: &'a [FillModel],
-        alpha: Option<(&'a [f32], &'a [f32])>,
-    ) -> Self {
-        Self {
-            data: ProblemData {
-                map,
-                vars,
-                rgb,
-                face,
-                w: map.width,
-                h: map.height,
-                alpha,
-                w_kink: 1.0,
-                w_anchor: 0.0,
-                band: None,
-                band_norm: (0.0, 0.0),
-            },
-            eval: EvalScratch::default(),
+        let all_vars: Vec<u32>;
+        let vs: &[u32] = match &self.active {
+            Some(a) => &a.vars,
+            None => {
+                all_vars = (0..pos.len() as u32).collect();
+                &all_vars
+            }
+        };
+        for &v in vs {
+            let v = v as usize;
+            let w = if self.vars.junction[v] {
+                self.w_anchor * JUNCTION_ANCHOR
+            } else {
+                self.w_anchor
+            };
+            let (dx, dy) = (
+                pos[v].x - self.vars.start[v].x,
+                pos[v].y - self.vars.start[v].y,
+            );
+            total += w * (dx * dx + dy * dy);
+            if let Some(g) = grad.as_deref_mut() {
+                g[v].x += 2.0 * w * dx;
+                g[v].y += 2.0 * w * dy;
+            }
         }
-    }
-
-    /// Bucket all edges at `pos` against the current band (used by tests and `energy`).
-    #[cfg(test)]
-    fn bucket_band(&mut self, pos: &[Point]) {
-        let band = self.data.band.as_ref().expect("band mode");
-        self.eval.bucket_band_all(&self.data, band, pos);
-    }
-
-    /// Evaluate the band term over all runs after `bucket_band` (used by tests and `energy`).
-    #[cfg(test)]
-    fn band_data(
-        &self,
-        band: &band::Band,
-        pos: &[Point],
-        bs: &mut band::BandScratch,
-        grad: Option<&mut [Point]>,
-    ) -> f64 {
-        self.eval
-            .buckets
-            .band_data(&self.data, band, band::BucketTarget::All, pos, bs, grad)
-    }
-
-    /// Reference pixel-by-pixel evaluation after `bucket_band` (used by tests).
-    #[cfg(test)]
-    fn band_data_cells(&self, band: &band::Band, pos: &[Point], grad: Option<&mut [Point]>) -> f64 {
-        self.eval
-            .buckets
-            .band_data_cells(&self.data, band, pos, grad)
+        total
     }
 
     /// The whole objective at `pos` (data + priors), cutting the chains into pieces first.
     /// With `grad`, it is zeroed and then filled with the objective's gradient per unknown
     /// (zero along a coordinate pinned to the frame).
     fn energy(&mut self, pos: &[Point], mut grad: Option<&mut [Point]>) -> f64 {
-        let band = self.data.band.as_ref().expect("band mode");
-        self.eval.bucket_band_all(&self.data, band, pos);
+        self.bucket_band(pos);
         if let Some(g) = grad.as_deref_mut() {
-            g.fill(Point::new(0.0, 0.0));
+            match &self.active {
+                Some(a) => a
+                    .vars
+                    .iter()
+                    .for_each(|&v| g[v as usize] = Point::new(0.0, 0.0)),
+                None => g.iter_mut().for_each(|p| *p = Point::new(0.0, 0.0)),
+            }
         }
-        let d = self
-            .eval
-            .band_data_all(&self.data, band, pos, grad.as_deref_mut());
-        let d = d + self.data.priors(pos, grad.as_deref_mut());
+        let band = self.band.take().expect("band mode");
+        let mut bs = std::mem::take(&mut self.bscratch);
+        let d = self.band_data(&band, pos, &mut bs, grad.as_deref_mut());
+        self.bscratch = bs;
+        self.band = Some(band);
+        let d = d + self.priors(pos, grad.as_deref_mut());
         if let Some(g) = grad {
-            for (v, &pin) in self.data.vars.pin.iter().enumerate() {
-                if pin & 1 != 0 {
+            let pin = &self.vars.pin;
+            let mut clear = |v: usize| {
+                if pin[v] & 1 != 0 {
                     g[v].x = 0.0;
                 }
-                if pin & 2 != 0 {
+                if pin[v] & 2 != 0 {
                     g[v].y = 0.0;
                 }
+            };
+            match &self.active {
+                Some(a) => a.vars.iter().for_each(|&v| clear(v as usize)),
+                None => (0..pin.len()).for_each(clear),
             }
         }
         d
@@ -788,7 +661,27 @@ pub fn optimise_alpha_capped(
     }
     let dbg = inkvec_core::env::flag("INKVEC_BOPTDBG");
     let (report, pos) = {
-        let mut prob = Problem::new(&*map, &vars, rgb, face, alpha);
+        let mut prob = Problem {
+            map: &*map,
+            vars: &vars,
+            rgb,
+            face,
+            w,
+            h,
+            pieces: Vec::with_capacity(4096),
+            head: vec![-1; w * h],
+            vhead: vec![-1; h],
+            touched: Vec::new(),
+            spare: Vec::new(),
+            scratch: Scratch::default(),
+            alpha,
+            w_kink: 1.0,
+            w_anchor: 0.0,
+            band: None,
+            bscratch: band::BandScratch::default(),
+            band_norm: (0.0, 0.0),
+            active: None,
+        };
         // A band whose tables would pass `band::table_budget` is not solved at all: the map
         // keeps the measured boundary, as when the solve gains nothing.
         if !band::setup(&mut prob) {

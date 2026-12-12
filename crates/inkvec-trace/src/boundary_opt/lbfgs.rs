@@ -90,11 +90,8 @@
 //! short, because the smoothed ℓ1 kink term is a hundred times stiffer at a straight run than
 //! it is anywhere a real corner is.
 
-use super::band::CompIndex;
 use super::linesearch::{MoreThuente, Next};
-use super::{
-    EvalScratch, Problem, ProblemData, Report, Vars, K_ANCHOR, K_KINK, MAX_STEP, MAX_TOTAL,
-};
+use super::{Problem, Report, Vars, K_ANCHOR, K_KINK, MAX_STEP, MAX_TOTAL};
 use inkvec_core::clock::Instant;
 use inkvec_core::Point;
 
@@ -124,41 +121,24 @@ const FUNC_TOL: f64 = 1e-7;
 /// stopped on it. It is there for the smooth case, where it is the right test.
 const PG_TOL: f64 = 1e-6;
 
-/// One independent part of the problem, with compact component-local vertex indexing.
+/// One independent part of the problem.
 #[derive(Clone, Debug, Default)]
 pub(super) struct Active {
-    pub id: u32,
     pub edges: Vec<u32>,
     pub runs: Vec<u32>,
     pub vars: Vec<u32>,
-    pub total_cells: usize,
-    pub num_vruns: usize,
-    /// CSR offsets into `edge_vars` per edge in `edges`, length `edges.len() + 1`.
-    pub edge_var_off: Vec<u32>,
-    /// Local unknown indices `0..vars.len()` concatenated across `edges`.
-    pub edge_vars: Vec<u32>,
-}
-
-impl Active {
-    /// Local unknown indices `0..vars.len()` for edge `ei` (`0..edges.len()`).
-    #[inline]
-    pub(super) fn edge_vars(&self, ei: usize) -> &[u32] {
-        let s = self.edge_var_off[ei] as usize;
-        let e = self.edge_var_off[ei + 1] as usize;
-        &self.edge_vars[s..e]
-    }
 }
 
 /// The denominators of the two relative stopping tests, taken from the *whole* problem at
 /// the start rather than from the part being solved.
 ///
-/// The parts are solved independently only because they are decoupled; the problem is one.
-/// Measured against its own energy, a part with almost nothing to gain (a frame edge, a
-/// speck) keeps iterating for gains of a ten-thousandth of nothing, and a large part looks
-/// converged early; measured against the whole, each part stops when its next step would
-/// not move the whole problem's energy, which is the test the un-split solve would apply
-/// (Byrd et al. 1995 test the reduction relative to the objective). The cost of the
-/// denominators is one evaluation of the whole energy and gradient at the start.
+/// The parts are solved one after another only because they are independent; the problem
+/// is one. Measured against its own energy, a part with almost nothing to gain (a frame
+/// edge, a speck) keeps iterating for gains of a ten-thousandth of nothing, and a large
+/// part looks converged early; measured against the whole, each part stops when its next
+/// step would not move the whole problem's energy, which is the test the un-split solve
+/// would apply (Byrd et al. 1995 test the reduction relative to the objective). The cost of
+/// the denominators is one evaluation of the whole energy and gradient at the start.
 #[derive(Clone, Copy, Debug)]
 struct Scales {
     /// The whole problem's changeable energy at the start: its energy less the residual of
@@ -169,34 +149,13 @@ struct Scales {
     pg: f64,
 }
 
-/// Immutable per-solve problem context shared across component workers.
-#[derive(Clone, Copy)]
-struct SolveCtx<'a> {
-    data: &'a ProblemData<'a>,
-    index: &'a CompIndex,
-    vars: &'a Vars,
-    deadline: Option<(Instant, u128)>,
-    scales: Scales,
-    max_iters: usize,
-    dbg: bool,
-}
-
-/// Per-worker L-BFGS scratch reused across all components a worker solves.
-#[derive(Default)]
-struct WorkerScratch {
-    part: Part,
-    eval: EvalScratch,
-    mem: Vec<(Vec<Point>, Vec<Point>, f64)>,
-    free_pairs: Vec<(Vec<Point>, Vec<Point>)>,
-}
-
 fn dot(a: &[Point], b: &[Point]) -> f64 {
     a.iter().zip(b).map(|(p, q)| p.x * q.x + p.y * q.y).sum()
 }
 
-/// Minimise `prob`'s energy from the start (the band term must be set up), solving
-/// independent boundary groups in parallel via `rayon`. Returns the report and the solved
-/// positions, or `None` when the energy did not fall.
+/// Minimise `prob`'s energy from the start (the band term must be set up), one
+/// independent part at a time. Returns the report and the solved positions, or `None`
+/// when the energy did not fall.
 /// `deadline` is the caller's wall-clock budget (its start and length in ms); with `None`
 /// the result depends only on the input. `max_iters` caps the iterations of every part
 /// below [`MAX_ITERS`] (`None`: [`MAX_ITERS`] itself); the solve stops at whichever of
@@ -209,70 +168,34 @@ pub(super) fn descend(
     max_iters: Option<usize>,
     dbg: bool,
 ) -> Option<(Report, Vec<Point>)> {
-    descend_with_mode(prob, vars, deadline, max_iters, dbg, true)
-}
-
-/// Internal entry point for [`descend`], parameterised on `parallel` so equivalence tests
-/// can verify sequential and parallel component solves side by side.
-pub(super) fn descend_with_mode(
-    prob: &mut Problem,
-    vars: &Vars,
-    deadline: Option<(Instant, u128)>,
-    max_iters: Option<usize>,
-    dbg: bool,
-    parallel: bool,
-) -> Option<(Report, Vec<Point>)> {
     let max_iters = max_iters.map_or(MAX_ITERS, |k| k.min(MAX_ITERS));
     let n = vars.start.len();
-    let (data0, _) = prob.data.band_norm;
-    let kink0 = prob.data.priors(&vars.start, None);
+    let (data0, _) = prob.band_norm;
+    let kink0 = prob.priors(&vars.start, None);
     if data0 <= 0.0 || kink0 <= 0.0 {
         return None;
     }
-    prob.data.w_kink = K_KINK * data0 / kink0;
-    prob.data.w_anchor = K_ANCHOR * data0 / n as f64;
+    prob.w_kink = K_KINK * data0 / kink0;
+    prob.w_anchor = K_ANCHOR * data0 / n as f64;
+    let comps = super::band::components(prob);
+    let mut pos = vars.start.clone();
     let mut gfull = vec![Point::new(0.0, 0.0); n];
     // The whole problem at the start, for the stopping tests' denominators (`Scales`).
     let e_all = prob.energy(&vars.start, Some(&mut gfull));
-    let (comps, comp_index) = super::band::components_from_buckets(&prob.data, &prob.eval);
     let scales = Scales {
-        f: (e_all - prob.data.band_norm.1).max(1e-12),
+        f: (e_all - prob.band_norm.1).max(1e-12),
         pg: gfull.iter().map(|g| g.x.hypot(g.y)).fold(0.0f64, f64::max),
     };
-    let ctx = SolveCtx {
-        data: &prob.data,
-        index: &comp_index,
-        vars,
-        deadline,
-        scales,
-        max_iters,
-        dbg,
-    };
-    let progress = inkvec_core::progress::handle();
-    let solved: Vec<(f64, f64, usize, Vec<Point>)> = if parallel && comps.len() > 1 {
-        use rayon::prelude::*;
-        comps
-            .par_iter()
-            .map_init(WorkerScratch::default, |ws, comp| {
-                progress.scoped(|| solve_component(ctx, comp, ws))
-            })
-            .collect()
-    } else {
-        let mut ws = WorkerScratch::default();
-        comps
-            .iter()
-            .map(|comp| solve_component(ctx, comp, &mut ws))
-            .collect()
-    };
-    let mut pos = vars.start.clone();
     let (mut before, mut after, mut iters) = (0.0, 0.0, 0usize);
-    for (comp, (e0, e1, it, x)) in comps.iter().zip(solved) {
+    for comp in comps {
+        prob.active = Some(comp);
+        let (e0, e1, it) = solve(
+            prob, vars, &mut pos, &mut gfull, deadline, scales, max_iters, dbg,
+        );
+        prob.active = None;
         before += e0;
         after += e1;
         iters = iters.max(it);
-        for (&v, p) in comp.vars.iter().zip(x) {
-            pos[v as usize] = p;
-        }
     }
     if after >= before || iters == 0 {
         return None;
@@ -289,68 +212,61 @@ pub(super) fn descend_with_mode(
     ))
 }
 
-/// L-BFGS on one independent component in local `0..comp.vars.len()` coordinates,
-/// returning `(e0, e_final, iters, solved_local_x)`.
-fn solve_component(
-    ctx: SolveCtx<'_>,
-    comp: &Active,
-    ws: &mut WorkerScratch,
-) -> (f64, f64, usize, Vec<Point>) {
-    while let Some((s, y, _)) = ws.mem.pop() {
-        ws.free_pairs.push((s, y));
-    }
-    let WorkerScratch {
-        part,
-        eval,
-        mem,
-        free_pairs,
-    } = ws;
-    part.init(comp, ctx.vars);
-    let mut e = ctx
-        .data
-        .energy_local(ctx.index, comp, &part.x, Some(&mut part.g), eval);
+/// L-BFGS on the active component, updating its unknowns in `pos`, for at most `max_iters`
+/// iterations. Returns its energy before and after, and the iterations taken (steps
+/// accepted).
+///
+/// The loop is the module docs' steps 1-4. Each iteration renders the band once per
+/// line-search trial (usually one); nothing is allocated per trial except when a trial
+/// becomes the search's best, whose points and gradient are copied.
+#[allow(clippy::too_many_arguments)]
+fn solve(
+    prob: &mut Problem,
+    vars: &Vars,
+    pos: &mut [Point],
+    gfull: &mut [Point],
+    deadline: Option<(Instant, u128)>,
+    scales: Scales,
+    max_iters: usize,
+    dbg: bool,
+) -> (f64, f64, usize) {
+    let mut part = Part::new(prob, vars, pos);
+    let mut e = Part::eval(&part.ids, prob, pos, gfull, &part.x, &mut part.g);
     let e0 = e;
+    let mut mem: Vec<(Vec<Point>, Vec<Point>, f64)> = Vec::new();
     let mut done = 0usize;
-    for it in 0..ctx.max_iters {
-        if ctx
-            .deadline
-            .is_some_and(|(t0, ms)| t0.elapsed().as_millis() > ms)
-        {
+    for it in 0..max_iters {
+        if deadline.is_some_and(|(t0, ms)| t0.elapsed().as_millis() > ms) {
             break;
         }
         // Step 1: the projected gradient is (relatively) zero: a stationary point of the
         // constrained problem.
         let pg = projected_gradient_norm(&part.start, &part.x, &part.g);
-        if pg <= PG_TOL * ctx.scales.pg {
-            if ctx.dbg {
+        if pg <= PG_TOL * scales.pg {
+            if dbg {
                 eprintln!(
                     "  [bopt] it {it} projected gradient {pg:.3e} <= {PG_TOL:.0e} of {:.3e}",
-                    ctx.scales.pg
+                    scales.pg
                 );
             }
             break;
         }
         // Step 2: the direction, kept inside the tangent cone of the active discs.
-        let Some((gd, dmax)) = descent_direction(
-            &part.g,
-            mem,
-            free_pairs,
-            &part.start,
-            &part.x,
-            &mut part.dir,
-        ) else {
+        let Some((gd, dmax)) =
+            descent_direction(&part.g, &mut mem, &part.start, &part.x, &mut part.dir)
+        else {
             break;
         };
         // Step 3: the unit quasi-Newton step, or on the first iteration a move of
         // `MAX_STEP`; never more than `MAX_STEP` for the furthest point.
         let amax = MAX_STEP / dmax;
         let a0 = if it == 0 { amax } else { amax.min(1.0) };
-        let (accepted, trials) = part.search(ctx.data, ctx.index, comp, eval, (e, gd, a0, amax));
+        let (accepted, trials) = part.search(prob, pos, gfull, (e, gd, a0, amax));
         let Some((et, a)) = accepted else {
             break;
         };
-        let rel = (e - et) / ctx.scales.f;
-        if ctx.dbg {
+        let rel = (e - et) / scales.f;
+        if dbg {
             let moved = (part.x.iter().zip(&part.trial))
                 .map(|(p, q)| p.dist(*q))
                 .fold(0.0f64, f64::max);
@@ -359,7 +275,7 @@ fn solve_component(
             );
         }
         // Step 4: the curvature pair, then the step is taken.
-        let pair = curvature_pair(&part.x, &part.trial, &part.g, &part.tg, free_pairs);
+        let pair = curvature_pair(&part.x, &part.trial, &part.g, &part.tg);
         std::mem::swap(&mut part.x, &mut part.trial);
         std::mem::swap(&mut part.g, &mut part.tg);
         e = et;
@@ -370,20 +286,23 @@ fn solve_component(
         }
         if let Some(pair) = pair {
             if mem.len() == MEMORY {
-                let (s, y, _) = mem.remove(0);
-                free_pairs.push((s, y));
+                mem.remove(0);
             }
             mem.push(pair);
         }
     }
-    (e0, e, done, part.x.clone())
+    for (&v, p) in part.ids.iter().zip(&part.x) {
+        pos[v as usize] = *p;
+    }
+    (e0, e, done)
 }
 
-/// Reused per-worker buffers for the component being solved: the current point `x` and its
-/// gradient `g`, the direction, the trial point and its gradient, and the line search's
-/// best trial.
-#[derive(Default)]
+/// The unknowns of the part being solved, gathered out of the whole problem's, and the
+/// buffers its iterations reuse: the current point `x` and its gradient `g`, the
+/// direction, the trial point and its gradient, and the line search's best trial.
 struct Part {
+    /// The part's unknowns, as indices into the whole problem's.
+    ids: Vec<u32>,
     /// Their starting positions.
     start: Vec<Point>,
     /// Their frame pins (see `band::pin_frame`).
@@ -398,30 +317,45 @@ struct Part {
 }
 
 impl Part {
-    /// Reuse local buffer capacity for `comp`, initialised at `vars.start`.
-    fn init(&mut self, comp: &Active, vars: &Vars) {
-        let m = comp.vars.len();
-        self.start.clear();
-        self.start
-            .extend(comp.vars.iter().map(|&v| vars.start[v as usize]));
-        self.pin.clear();
-        self.pin
-            .extend(comp.vars.iter().map(|&v| vars.pin[v as usize]));
-        self.x.clear();
-        self.x.extend_from_slice(&self.start);
-        self.trial.clear();
-        self.trial.extend_from_slice(&self.start);
-        self.best_x.clear();
-        self.best_x.extend_from_slice(&self.start);
-        let z = Point::new(0.0, 0.0);
-        self.g.clear();
-        self.g.resize(m, z);
-        self.dir.clear();
-        self.dir.resize(m, z);
-        self.tg.clear();
-        self.tg.resize(m, z);
-        self.best_g.clear();
-        self.best_g.resize(m, z);
+    /// The active part of `prob`, its points read from `pos`.
+    fn new(prob: &Problem, vars: &Vars, pos: &[Point]) -> Self {
+        let ids: Vec<u32> = prob.active.as_ref().map_or(Vec::new(), |a| a.vars.clone());
+        let gather =
+            |src: &[Point]| -> Vec<Point> { ids.iter().map(|&v| src[v as usize]).collect() };
+        let zero = vec![Point::new(0.0, 0.0); ids.len()];
+        let x = gather(pos);
+        Part {
+            start: gather(&vars.start),
+            pin: ids.iter().map(|&v| vars.pin[v as usize]).collect(),
+            trial: x.clone(),
+            best_x: x.clone(),
+            x,
+            g: zero.clone(),
+            dir: zero.clone(),
+            tg: zero.clone(),
+            best_g: zero,
+            ids,
+        }
+    }
+
+    /// The energy at the part's points `at` (written into `pos`, the rest of `pos`
+    /// unchanged), with the part's share of the gradient gathered into `g`.
+    fn eval(
+        ids: &[u32],
+        prob: &mut Problem,
+        pos: &mut [Point],
+        gfull: &mut [Point],
+        at: &[Point],
+        g: &mut [Point],
+    ) -> f64 {
+        for (&v, p) in ids.iter().zip(at) {
+            pos[v as usize] = *p;
+        }
+        let e = prob.energy(pos, Some(&mut *gfull));
+        for (gi, &v) in g.iter_mut().zip(ids) {
+            *gi = gfull[v as usize];
+        }
+        e
     }
 
     /// Step 3: the Moré–Thuente search along the projected path from `x` along `dir`,
@@ -430,10 +364,9 @@ impl Part {
     /// the step are returned; with the number of trials either way.
     fn search(
         &mut self,
-        data: &ProblemData<'_>,
-        index: &CompIndex,
-        comp: &Active,
-        eval: &mut EvalScratch,
+        prob: &mut Problem,
+        pos: &mut [Point],
+        gfull: &mut [Point],
         (e, gd, a0, amax): (f64, f64, f64, f64),
     ) -> (Option<(f64, f64)>, usize) {
         let mut ls = MoreThuente::new(e, gd, a0, amax);
@@ -449,7 +382,7 @@ impl Part {
                 a,
                 &mut self.trial,
             );
-            let et = data.energy_local(index, comp, &self.trial, Some(&mut self.tg), eval);
+            let et = Self::eval(&self.ids, prob, pos, gfull, &self.trial, &mut self.tg);
             let slope = path_slope(&self.start, &self.x, &self.dir, a, &self.tg);
             let next = ls.update(et, slope);
             if ls.best().is_some_and(|(ab, _)| ab == a) && best_a != a {
@@ -487,7 +420,6 @@ impl Part {
 fn descent_direction(
     g: &[Point],
     mem: &mut Vec<(Vec<Point>, Vec<Point>, f64)>,
-    free_pairs: &mut Vec<(Vec<Point>, Vec<Point>)>,
     start: &[Point],
     x: &[Point],
     dir: &mut [Point],
@@ -496,9 +428,7 @@ fn descent_direction(
     tangent_cone(start, x, dir);
     let mut gd = dot(g, dir);
     if gd >= 0.0 {
-        for (s, y, _) in mem.drain(..) {
-            free_pairs.push((s, y));
-        }
+        mem.clear();
         lbfgs_direction(g, mem, dir);
         tangent_cone(start, x, dir);
         gd = dot(g, dir);
@@ -515,26 +445,16 @@ fn curvature_pair(
     trial: &[Point],
     g: &[Point],
     tg: &[Point],
-    free_pairs: &mut Vec<(Vec<Point>, Vec<Point>)>,
 ) -> Option<(Vec<Point>, Vec<Point>, f64)> {
-    let fill_diff = |out: &mut Vec<Point>, a: &[Point], b: &[Point]| {
-        out.clear();
-        out.extend(
-            a.iter()
-                .zip(b)
-                .map(|(p, q)| Point::new(p.x - q.x, p.y - q.y)),
-        );
+    let diff = |a: &[Point], b: &[Point]| -> Vec<Point> {
+        a.iter()
+            .zip(b)
+            .map(|(p, q)| Point::new(p.x - q.x, p.y - q.y))
+            .collect()
     };
-    let (mut s, mut y) = free_pairs.pop().unwrap_or_default();
-    fill_diff(&mut s, trial, x);
-    fill_diff(&mut y, tg, g);
+    let (s, y) = (diff(trial, x), diff(tg, g));
     let ys = dot(&y, &s);
-    if ys > 1e-12 * dot(&y, &y).sqrt() * dot(&s, &s).sqrt() {
-        Some((s, y, 1.0 / ys))
-    } else {
-        free_pairs.push((s, y));
-        None
-    }
+    (ys > 1e-12 * dot(&y, &y).sqrt() * dot(&s, &s).sqrt()).then(|| (s, y, 1.0 / ys))
 }
 
 /// Whether a point at `p` with start `s` sits on the edge of its disc (to rounding), and
@@ -643,15 +563,14 @@ fn project(start: &[Point], pin: &[u8], x: &[Point], dir: &[Point], a: f64, out:
 }
 
 /// The L-BFGS two-loop recursion: `dir = −H·g` with `H` the limited-memory inverse Hessian
-/// (the plain negative gradient with no pairs stored), reusing `dir` in place so no
-/// heap allocation happens per iteration.
+/// (the plain negative gradient with no pairs stored).
 fn lbfgs_direction(g: &[Point], mem: &[(Vec<Point>, Vec<Point>, f64)], dir: &mut [Point]) {
-    dir.copy_from_slice(g);
-    let mut alphas = [0.0; MEMORY];
+    let mut q: Vec<Point> = g.to_vec();
+    let mut alphas = vec![0.0; mem.len()];
     for (i, (s, y, rho)) in mem.iter().enumerate().rev() {
-        let a = rho * dot(s, dir);
+        let a = rho * dot(s, &q);
         alphas[i] = a;
-        for (qq, yy) in dir.iter_mut().zip(y) {
+        for (qq, yy) in q.iter_mut().zip(y) {
             qq.x -= a * yy.x;
             qq.y -= a * yy.y;
         }
@@ -659,18 +578,18 @@ fn lbfgs_direction(g: &[Point], mem: &[(Vec<Point>, Vec<Point>, f64)], dir: &mut
     let gamma = mem
         .last()
         .map_or(1.0, |(s, y, _)| dot(s, y) / dot(y, y).max(1e-300));
-    for qq in dir.iter_mut() {
+    for qq in q.iter_mut() {
         qq.x *= gamma;
         qq.y *= gamma;
     }
     for (i, (s, y, rho)) in mem.iter().enumerate() {
-        let b = rho * dot(y, dir);
-        for (qq, ss) in dir.iter_mut().zip(s) {
+        let b = rho * dot(y, &q);
+        for (qq, ss) in q.iter_mut().zip(s) {
             qq.x += (alphas[i] - b) * ss.x;
             qq.y += (alphas[i] - b) * ss.y;
         }
     }
-    for d in dir.iter_mut() {
-        *d = Point::new(-d.x, -d.y);
+    for (d, qq) in dir.iter_mut().zip(&q) {
+        *d = Point::new(-qq.x, -qq.y);
     }
 }

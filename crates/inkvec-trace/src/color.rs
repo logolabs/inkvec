@@ -66,6 +66,16 @@ impl Oklab {
 /// Reciprocal of 12.92 so the linear sRGB toe uses multiply instead of division.
 const INV_12_92: f32 = 1.0 / 12.92;
 
+/// Use the exact sRGB transfer curves (`powf`) and cube root (`cbrt`) inside the batch
+/// kernels below instead of their polynomial and bit-trick approximations.
+///
+/// The approximations are within 1e-7 of the exact values, but the palette is a chain of
+/// discrete decisions (merge or keep, ramp or flat) and that is enough to flip some: on the
+/// 2026-12 gate noto-emoji `u1f468_1f3ff_200d_1f393` went from 14 to 31 gradients and
+/// +0.145 dE00 at 512ssop, failing the condition. Exact, every colour converts to the same
+/// bits as before the SIMD rewrite, and the batch structure is kept.
+const EXACT_TRANSFER: bool = true;
+
 /// Two-interval centered degree-7 Chebyshev evaluation of `((c + 0.055) / 1.055)^2.4` on
 /// `(0.04045, 1.0]` written branchlessly (zero `sqrt`, zero division, `max_err ~ 6.7e-8`) for
 /// `c <= 1.0` so scalar and chunk-of-8 slice loops auto-vectorise cleanly.
@@ -91,6 +101,12 @@ fn srgb_to_linear_unit_core(c: f32) -> f32 {
         1.358_492_9,
         0.413_208_25,
     ];
+    if c <= 0.04045 {
+        return c / 12.92;
+    }
+    if EXACT_TRANSFER {
+        return ((c + 0.055) / 1.055).powf(2.4);
+    }
     let lin = c * INV_12_92;
     let hi_band = c > 0.35;
     let w = c - if hi_band { 0.675 } else { 0.2 };
@@ -123,6 +139,9 @@ fn srgb_to_linear_unit_core(c: f32) -> f32 {
 /// one residual Newton step `y1 + (ax - y1^3) / (3*y1^2)` (`<= 1 ULP`).
 #[inline(always)]
 fn fast_cbrt_pos_normal(ax: f32) -> f32 {
+    if EXACT_TRANSFER {
+        return ax.cbrt();
+    }
     let b = ax.to_bits();
     let mut q = (b >> 2).wrapping_add(b >> 4);
     q = q.wrapping_add(q >> 4);
@@ -203,6 +222,12 @@ fn linear_to_srgb_unit_core(c: f32) -> f32 {
     const C2: f32 = 0.694_917_3;
     const C1: f32 = 1.250_842_2;
     const C0: f32 = 0.395_302_65;
+    if c <= 0.003_130_8 {
+        return c * 12.92;
+    }
+    if EXACT_TRANSFER {
+        return 1.055 * c.powf(1.0 / 2.4) - 0.055;
+    }
     let lin = c * 12.92;
     let c_safe = if c <= 0.003_130_8 { 1.0 } else { c };
     let u = c_safe.sqrt().sqrt() - 0.6;
@@ -245,7 +270,7 @@ fn linear_to_srgb_8(cs: [f32; 8]) -> [f32; 8] {
 #[inline]
 pub(crate) fn srgb_to_linear(c: f32) -> f32 {
     if c <= 0.04045 {
-        c * INV_12_92
+        c / 12.92
     } else if c <= 1.0 {
         srgb_to_linear_unit_core(c)
     } else {

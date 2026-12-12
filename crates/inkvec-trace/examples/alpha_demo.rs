@@ -18,7 +18,7 @@
 //! the three circles actually induce.
 
 use inkvec_trace::alpha::{
-    composite, composite_in, decompose, decompose_with, AlphaOptions, Layer, Space,
+    composite, composite_in, decompose, decompose_with, AlphaAnalysis, AlphaOptions, Layer, Space,
 };
 use inkvec_trace::color::to_hex;
 
@@ -90,16 +90,7 @@ fn main() {
     ];
 
     // --- areas, by classifying pixel centres -----------------------------------------
-    let mut face_area = [0usize; 8];
-    for y in 0..CANVAS {
-        for x in 0..CANVAS {
-            let (px, py) = (x as f64 + 0.5, y as f64 + 0.5);
-            let inside = |(cx, cy, r): (f64, f64, f64)| {
-                (px - cx) * (px - cx) + (py - cy) * (py - cy) <= r * r
-            };
-            face_area[region(inside(DISCS[0]), inside(DISCS[1]), inside(DISCS[2]))] += 1;
-        }
-    }
+    let face_area = face_areas();
 
     // --- adjacency the three circles induce ------------------------------------------
     // Crossing one circle's arc flips exactly one membership bit, so two regions share a
@@ -159,6 +150,34 @@ fn main() {
     }
 
     // --- what the emitter would write -------------------------------------------------
+    print_emitted(&res);
+
+    println!(
+        "\nground truth: 1 background + 3 discs, two at fill-opacity 0.85.\n\
+         ideal:        4 shapes.  observed flat regions: 8."
+    );
+
+    real_raster(blue_on_white, &face_area, &adjacency);
+}
+
+/// Pixel centres classified by which discs hold them: the area of each of the eight faces.
+fn face_areas() -> [usize; 8] {
+    let mut face_area = [0usize; 8];
+    for y in 0..CANVAS {
+        for x in 0..CANVAS {
+            let (px, py) = (x as f64 + 0.5, y as f64 + 0.5);
+            let inside = |(cx, cy, r): (f64, f64, f64)| {
+                (px - cx) * (px - cx) + (py - cy) * (py - cy) <= r * r
+            };
+            face_area[region(inside(DISCS[0]), inside(DISCS[1]), inside(DISCS[2]))] += 1;
+        }
+    }
+    face_area
+}
+
+/// What the emitter would write for a decomposition: one path per base colour, then the
+/// layers.
+fn print_emitted(res: &AlphaAnalysis) {
     let mut bases: Vec<(String, Vec<usize>)> = Vec::new();
     for (i, c) in res.base_rgb.iter().enumerate() {
         let hex = to_hex(*c);
@@ -182,12 +201,11 @@ fn main() {
             l.faces
         );
     }
+}
 
-    println!(
-        "\nground truth: 1 background + 3 discs, two at fill-opacity 0.85.\n\
-         ideal:        4 shapes.  observed flat regions: 8."
-    );
-
+/// The same picture composited in sRGB, as a renderer produces it, decomposed by both
+/// solvers.
+fn real_raster(blue_on_white: [f32; 3], face_area: &[usize; 8], adjacency: &[(usize, usize)]) {
     // --- and what the *real* raster looks like ----------------------------------------
     //
     // Everything above composites in linear light, which is where alpha blending is
@@ -232,7 +250,7 @@ fn main() {
             },
         ),
     ] {
-        let r = decompose_with(&face_srgb, &face_area, &rasterised, &opt);
+        let r = decompose_with(&face_srgb, face_area, &rasterised, &opt);
         print!("  {label} -> {} layer(s)", r.layers.len());
         for l in &r.layers {
             print!("  [{}]", describe(l));

@@ -10,7 +10,7 @@
 //! here the scores are only read out (`inkvec --report-input`), and the trace is the same
 //! with or without them.
 //!
-//! Everything except the ONNX Runtime session ([`OnnxIntakeGate`], behind feature
+//! Everything except the ONNX Runtime session (`OnnxIntakeGate`, behind feature
 //! `onnxruntime`) is pure Rust with zero ML runtime dependencies. The model card is
 //! `Logolabs/inkvec-intake-gate-001` (`intake_gate_v2.onnx`, SHA-256
 //! `f52b2e18...04b5da`).

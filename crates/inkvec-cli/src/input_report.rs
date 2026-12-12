@@ -16,7 +16,8 @@
 //! The ten model outputs are independent sigmoids, not a distribution over classes, so they
 //! are printed as they come and do not sum to one. `clean`, `jpeg`, `ai` and `blur` are the
 //! model's `clean_prob`, `codec_strength` (JPEG, WebP, AVIF), `vae_strength` and
-//! `blur_strength`.
+//! `blur_strength`. They are printed for inspection, not as a diagnosis: only the verdict,
+//! clean or degraded, has been measured to be right (see `verdict`).
 
 use std::path::Path;
 
@@ -79,15 +80,17 @@ fn json_string(s: &str) -> String {
     out
 }
 
-/// The verdict word: `clean`, or the strongest artefact under the report's names.
+/// The verdict word: `clean` or `degraded`, from `clean_prob` at the model card's threshold.
+///
+/// Deliberately not the strongest artefact's name. Clean against not-clean is what has been
+/// measured (0 of 738 clean gate inputs called degraded, 246 of 246 web JPEGs caught), but
+/// the artefact scores do not name the damage reliably: on the gate's web tier, all JPEG q80,
+/// `ai` (the VAE score) is the largest on 159 of 246 and `jpeg` on only 35.
 fn verdict(s: &IntakeScores) -> &'static str {
     if s.is_clean() {
-        return "clean";
-    }
-    match s.dominant_artefact() {
-        "codec" => "jpeg",
-        "vae" => "ai",
-        other => other,
+        "clean"
+    } else {
+        "degraded"
     }
 }
 
@@ -179,7 +182,7 @@ mod tests {
         let line = format_report(Path::new("logo.png"), &s, 210.04, 95.26);
         assert_eq!(
             line,
-            "{\"input_report\":{\"file\":\"logo.png\",\"verdict\":\"jpeg\",\
+            "{\"input_report\":{\"file\":\"logo.png\",\"verdict\":\"degraded\",\
              \"clean\":0.0200,\"jpeg\":0.9300,\"ai\":0.0800,\"blur\":0.0400,\
              \"ringing\":0.1200,\"dither\":0.0200,\"severity\":0.6500,\
              \"lossy_need\":0.8200,\"restore_need\":0.7400,\"sr_need\":0.0100,\
@@ -189,13 +192,14 @@ mod tests {
     }
 
     #[test]
-    fn the_verdict_is_clean_at_the_threshold_and_names_the_strongest_artefact_below_it() {
-        let clean = scores([0.01, 0.9, 0.9, 0.9, 0.01, 0.01, 0.01, 0.0, 0.0, 0.5]);
+    fn the_verdict_is_clean_from_the_threshold_up_and_degraded_below_it() {
+        // Clean even when every artefact and need score is high: only clean_prob decides.
+        let clean = scores([0.01, 0.9, 0.9, 0.9, 0.9, 0.9, 0.9, 0.9, 0.9, 0.5]);
         assert_eq!(verdict(&clean), "clean");
         let ai = scores([0.6, 0.8, 0.7, 0.0, 0.1, 0.1, 0.88, 0.04, 0.02, 0.02]);
-        assert_eq!(verdict(&ai), "ai");
-        let blur = scores([0.6, 0.1, 0.1, 0.0, 0.1, 0.1, 0.1, 0.7, 0.02, 0.3]);
-        assert_eq!(verdict(&blur), "blur");
+        assert_eq!(verdict(&ai), "degraded");
+        let blur = scores([0.6, 0.1, 0.1, 0.0, 0.1, 0.1, 0.1, 0.7, 0.02, 0.4999]);
+        assert_eq!(verdict(&blur), "degraded");
     }
 
     #[test]

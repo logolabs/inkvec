@@ -298,8 +298,7 @@ pub(super) fn alpha_params(m: &gradient::FillModel) -> f64 {
 /// 1 at infinite cost.
 pub(super) fn fit_opacity(
     grey: &[[f32; 3]],
-    w: usize,
-    h: usize,
+    (w, h): (usize, usize),
     pixels: &[usize],
     member: impl Fn(usize) -> bool + Sync,
     sigma: f64,
@@ -368,9 +367,6 @@ pub(super) fn merge_fades(
     sigma: f64,
     lambda: f64,
 ) -> Vec<Option<Fade>> {
-    /// An opacity at or above this is paint, not a fade.
-    const OPAQUE_BAND: f32 = 0.98;
-    let n = w * h;
     let n_labels = labels
         .iter()
         .map(|&l| l as usize + 1)
@@ -381,29 +377,7 @@ pub(super) fn merge_fades(
         .max(pal.len());
     let ink_of = |l: usize, label_ink: &[usize]| label_ink.get(l).copied().unwrap_or(l);
 
-    // Each translucent label's colour, from its own pixels: every pixel of a colour `s` at
-    // opacity `a` is `W - (1 - a) = s·a` exactly, so `s = Σ(W - (1 - a)) / Σa` whatever the
-    // opacities are. Un-matting the band's one colour by its one opacity instead divides a
-    // colour error by `a`: a black shadow's faint bands came out #353535 and #2a2a2a and were
-    // never recognised as one colour.
-    let mut pm = vec![([0.0f64; 3], 0.0f64); n_labels];
-    for p in 0..n {
-        let (c, a) = (rgb[p], alpha[p]);
-        let e = &mut pm[labels[p] as usize];
-        for k in 0..3 {
-            e.0[k] += (c[k] - (1.0 - a)) as f64;
-        }
-        e.1 += a as f64;
-    }
-    let colour_of = |acc: &([f64; 3], f64)| -> Option<[f32; 3]> {
-        (acc.1 > 1e-6).then(|| {
-            [
-                (acc.0[0] / acc.1).clamp(0.0, 1.0) as f32,
-                (acc.0[1] / acc.1).clamp(0.0, 1.0) as f32,
-                (acc.0[2] / acc.1).clamp(0.0, 1.0) as f32,
-            ]
-        })
-    };
+    let pm = straight_colour_sums(labels, rgb, alpha, w * h, n_labels);
 
     // The washes: every translucent label, whatever fill the colour merge gave it. A band
     // of a fade carries a stretch of the ramp inside it, so the merge over white often fits
@@ -414,52 +388,29 @@ pub(super) fn merge_fades(
     let wash: Vec<bool> = (0..n_labels)
         .map(|l| {
             let a = pal.alpha.get(ink_of(l, label_ink)).copied().unwrap_or(1.0);
-            (0.05..OPAQUE_BAND).contains(&a) && colour_of(&pm[l]).is_some()
+            (0.05..OPAQUE_BAND).contains(&a) && straight_colour(&pm[l]).is_some()
         })
         .collect();
     if !wash.iter().any(|&b| b) {
         return vec![None; n_labels];
     }
 
-    // Connected clusters of wash pixels. Colour does not split them: two washes of
-    // different colours join only if one colour profile explains both, and the cost below
-    // says whether it does.
-    let mut cluster = vec![u32::MAX; n];
-    let mut clusters: Vec<Vec<usize>> = Vec::new();
-    for start in 0..n {
-        if !wash[labels[start] as usize] || cluster[start] != u32::MAX {
-            continue;
-        }
-        let id = clusters.len() as u32;
-        let mut stack = vec![start];
-        let mut px = Vec::new();
-        cluster[start] = id;
-        while let Some(p) = stack.pop() {
-            px.push(p);
-            let (x, y) = (p % w, p / w);
-            for q in [
-                (x > 0).then(|| p - 1),
-                (x + 1 < w).then(|| p + 1),
-                (y > 0).then(|| p - w),
-                (y + 1 < h).then(|| p + w),
-            ]
-            .into_iter()
-            .flatten()
-            {
-                if cluster[q] == u32::MAX && wash[labels[q] as usize] {
-                    cluster[q] = id;
-                    stack.push(q);
-                }
-            }
-        }
-        px.sort_unstable();
-        clusters.push(px);
-    }
+    let (cluster, clusters) = wash_clusters(labels, &wash, w, h);
 
     let grey: Vec<[f32; 3]> = alpha.iter().map(|&a| [a, a, a]).collect();
     let mut fade_of: Vec<Option<Fade>> = vec![None; n_labels];
     let mut next = n_labels;
     let dbg = inkvec_core::env::flag("INKVEC_FADEDBG");
+    let fit = FadeFit {
+        grey: &grey,
+        rgb,
+        alpha,
+        w,
+        h,
+        sigma,
+        lambda,
+        dbg,
+    };
     if dbg {
         let translucent_gradient = (0..n_labels)
             .filter(|&l| {
@@ -491,52 +442,10 @@ pub(super) fn merge_fades(
             continue;
         }
         let cid = cid as u32;
-        // The geometry comes from the opacity, which is what a fade is.
-        let (alpha_model, _) =
-            fit_opacity(&grey, w, h, px, |p| cluster[p] == cid, sigma, lambda, false);
-        if !alpha_model.is_gradient() {
-            if dbg {
-                eprintln!(
-                    "  fade cluster {cid}: {} bands, {} px -- opacity fits flat",
-                    bands.len(),
-                    px.len()
-                );
-            }
+        let Some((fade, union_chi2, union, n_stops)) =
+            fit.try_fade(cid, px, &cluster, &bands, labels, &pm)
+        else {
             continue;
-        }
-        let color_model = fit_colour_stops(&alpha_model, px, rgb, alpha, w);
-        let n_stops = model_stops(&alpha_model).len() as f64;
-        let union_chi2 = fade_chi2(px, rgb, alpha, sigma, |p| {
-            let (x, y) = ((p % w) as f64, (p / w) as f64);
-            (color_model.color_at(x, y), alpha_model.color_at(x, y)[0])
-        });
-        let union = 0.5 * union_chi2 + lambda * (alpha_params(&alpha_model) + 3.0 * n_stops);
-        // The separate washes: each band one opacity and one colour of its own.
-        let mut separate = 0.0;
-        for &b in &bands {
-            let bp: Vec<usize> = px.iter().copied().filter(|&p| labels[p] == b).collect();
-            let Some(s) = colour_of(&pm[b as usize]) else {
-                continue;
-            };
-            let mut av: Vec<f32> = bp.iter().map(|&p| alpha[p]).collect();
-            let mid = av.len() / 2;
-            let a_b = *av.select_nth_unstable_by(mid, |x, y| x.total_cmp(y)).1;
-            separate += 0.5 * fade_chi2(&bp, rgb, alpha, sigma, |_| (s, a_b)) + lambda * 4.0;
-        }
-        if dbg {
-            eprintln!(
-                "  fade cluster {cid}: {} bands, {} px, {} union {union:.1} vs separate {separate:.1}",
-                bands.len(),
-                px.len(),
-                alpha_model.kind()
-            );
-        }
-        if union >= separate {
-            continue;
-        }
-        let fade = Fade {
-            color: color_model,
-            alpha: alpha_model,
         };
         let id = next;
         next += 1;
@@ -546,15 +455,7 @@ pub(super) fn merge_fades(
         }
         // Any label without a fill of its own falls back to its palette colour downstream;
         // padding must say the same, not invent one.
-        while fills_by_label.len() <= id {
-            let l = fills_by_label.len();
-            fills_by_label.push(gradient::FillFit {
-                model: gradient::FillModel::Flat(pal.rgb.get(l).copied().unwrap_or([1.0; 3])),
-                chi2: 0.0,
-                params: gradient::PARAMS_FLAT,
-                cost: 0.0,
-            });
-        }
+        pad_fills(fills_by_label, pal, id);
         fills_by_label[id] = gradient::FillFit {
             model: fade.over_white(),
             chi2: union_chi2,
@@ -572,28 +473,230 @@ pub(super) fn merge_fades(
         fade_of[id] = Some(fade);
     }
 
-    // The washes that stay washes get the same colour estimate. The emitter recovers a
-    // wash's colour by un-matting its fill at its opacity, so the fill is written as that
-    // colour over white at that opacity, and the division by `a` recovers it exactly.
+    rewrite_washes(labels, &wash, &pm, pal, label_ink, fills_by_label);
+    fade_of
+}
+
+/// What [`merge_fades`] fits one cluster's fade against.
+struct FadeFit<'a> {
+    /// The alpha replicated into three channels.
+    grey: &'a [[f32; 3]],
+    rgb: &'a [[f32; 3]],
+    alpha: &'a [f32],
+    w: usize,
+    h: usize,
+    sigma: f64,
+    lambda: f64,
+    /// `INKVEC_FADEDBG`: print each verdict.
+    dbg: bool,
+}
+
+impl FadeFit<'_> {
+    /// Step 4 of [`merge_fades`] for cluster `cid` (pixels `px`, `cluster` the cluster id
+    /// per pixel, `bands` its labels): the fade and its `(χ², cost, stop count)` when one
+    /// fade costs less than the separate washes, else `None`.
+    fn try_fade(
+        &self,
+        cid: u32,
+        px: &[usize],
+        cluster: &[u32],
+        bands: &[u16],
+        labels: &[u16],
+        pm: &[([f64; 3], f64)],
+    ) -> Option<(Fade, f64, f64, f64)> {
+        let (grey, rgb, alpha, w, h) = (self.grey, self.rgb, self.alpha, self.w, self.h);
+        let (sigma, lambda) = (self.sigma, self.lambda);
+        // The geometry comes from the opacity, which is what a fade is.
+        let (alpha_model, _) = fit_opacity(
+            grey,
+            (w, h),
+            px,
+            |p| cluster[p] == cid,
+            sigma,
+            lambda,
+            false,
+        );
+        if !alpha_model.is_gradient() {
+            if self.dbg {
+                eprintln!(
+                    "  fade cluster {cid}: {} bands, {} px -- opacity fits flat",
+                    bands.len(),
+                    px.len()
+                );
+            }
+            return None;
+        }
+        let color_model = fit_colour_stops(&alpha_model, px, rgb, alpha, w);
+        let n_stops = model_stops(&alpha_model).len() as f64;
+        let union_chi2 = fade_chi2(px, rgb, alpha, sigma, |p| {
+            let (x, y) = ((p % w) as f64, (p / w) as f64);
+            (color_model.color_at(x, y), alpha_model.color_at(x, y)[0])
+        });
+        let union = 0.5 * union_chi2 + lambda * (alpha_params(&alpha_model) + 3.0 * n_stops);
+        let separate = separate_washes_cost(px, bands, labels, pm, (rgb, alpha), sigma, lambda);
+        if self.dbg {
+            eprintln!(
+                "  fade cluster {cid}: {} bands, {} px, {} union {union:.1} vs separate {separate:.1}",
+                bands.len(),
+                px.len(),
+                alpha_model.kind()
+            );
+        }
+        if union >= separate {
+            return None;
+        }
+        let fade = Fade {
+            color: color_model,
+            alpha: alpha_model,
+        };
+        Some((fade, union_chi2, union, n_stops))
+    }
+}
+
+/// An opacity at or above this is paint, not a fade.
+const OPAQUE_BAND: f32 = 0.98;
+
+/// Per label, the sums `(Σ(W − (1 − a)), Σ a)` over its pixels (the first `n`), from which
+/// [`straight_colour`] reads its straight colour.
+///
+/// Each translucent label's colour, from its own pixels: every pixel of a colour `s` at
+/// opacity `a` is `W - (1 - a) = s·a` exactly, so `s = Σ(W - (1 - a)) / Σa` whatever the
+/// opacities are. Un-matting the band's one colour by its one opacity instead divides a
+/// colour error by `a`: a black shadow's faint bands came out #353535 and #2a2a2a and were
+/// never recognised as one colour.
+fn straight_colour_sums(
+    labels: &[u16],
+    rgb: &[[f32; 3]],
+    alpha: &[f32],
+    n: usize,
+    n_labels: usize,
+) -> Vec<([f64; 3], f64)> {
+    let mut pm = vec![([0.0f64; 3], 0.0f64); n_labels];
+    for p in 0..n {
+        let (c, a) = (rgb[p], alpha[p]);
+        let e = &mut pm[labels[p] as usize];
+        for k in 0..3 {
+            e.0[k] += (c[k] - (1.0 - a)) as f64;
+        }
+        e.1 += a as f64;
+    }
+    pm
+}
+
+/// The straight colour `s = Σ(W − (1 − a)) / Σ a` of a label's sums, or `None` when its
+/// pixels hold no opacity.
+fn straight_colour(acc: &([f64; 3], f64)) -> Option<[f32; 3]> {
+    (acc.1 > 1e-6).then(|| {
+        [
+            (acc.0[0] / acc.1).clamp(0.0, 1.0) as f32,
+            (acc.0[1] / acc.1).clamp(0.0, 1.0) as f32,
+            (acc.0[2] / acc.1).clamp(0.0, 1.0) as f32,
+        ]
+    })
+}
+
+/// Connected clusters of wash pixels: the cluster id per pixel (`u32::MAX` outside any),
+/// and each cluster's pixels in ascending order.
+///
+/// Colour does not split them: two washes of different colours join only if one colour
+/// profile explains both, and the cost in [`merge_fades`] says whether it does.
+fn wash_clusters(labels: &[u16], wash: &[bool], w: usize, h: usize) -> (Vec<u32>, Vec<Vec<usize>>) {
+    let n = w * h;
+    let mut cluster = vec![u32::MAX; n];
+    let mut clusters: Vec<Vec<usize>> = Vec::new();
+    for start in 0..n {
+        if !wash[labels[start] as usize] || cluster[start] != u32::MAX {
+            continue;
+        }
+        let id = clusters.len() as u32;
+        let mut stack = vec![start];
+        let mut px = Vec::new();
+        cluster[start] = id;
+        while let Some(p) = stack.pop() {
+            px.push(p);
+            let (x, y) = (p % w, p / w);
+            for q in [
+                (x > 0).then(|| p - 1),
+                (x + 1 < w).then(|| p + 1),
+                (y > 0).then(|| p - w),
+                (y + 1 < h).then(|| p + w),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                if cluster[q] == u32::MAX && wash[labels[q] as usize] {
+                    cluster[q] = id;
+                    stack.push(q);
+                }
+            }
+        }
+        px.sort_unstable();
+        clusters.push(px);
+    }
+    (cluster, clusters)
+}
+
+/// The separate washes' cost for one cluster `px`: each band one opacity (its median
+/// alpha) and one colour of its own (its [`straight_colour`]), `½ χ² + 4 λ` per band.
+fn separate_washes_cost(
+    px: &[usize],
+    bands: &[u16],
+    labels: &[u16],
+    pm: &[([f64; 3], f64)],
+    (rgb, alpha): (&[[f32; 3]], &[f32]),
+    sigma: f64,
+    lambda: f64,
+) -> f64 {
+    let mut separate = 0.0;
+    for &b in bands {
+        let bp: Vec<usize> = px.iter().copied().filter(|&p| labels[p] == b).collect();
+        let Some(s) = straight_colour(&pm[b as usize]) else {
+            continue;
+        };
+        let mut av: Vec<f32> = bp.iter().map(|&p| alpha[p]).collect();
+        let mid = av.len() / 2;
+        let a_b = *av.select_nth_unstable_by(mid, |x, y| x.total_cmp(y)).1;
+        separate += 0.5 * fade_chi2(&bp, rgb, alpha, sigma, |_| (s, a_b)) + lambda * 4.0;
+    }
+    separate
+}
+
+/// Pad `fills_by_label` through index `id` with flat palette colours (white past the
+/// palette), as any label without a fill of its own falls back to downstream.
+fn pad_fills(fills_by_label: &mut Vec<gradient::FillFit>, pal: &Palette, id: usize) {
+    while fills_by_label.len() <= id {
+        let l = fills_by_label.len();
+        fills_by_label.push(gradient::FillFit {
+            model: gradient::FillModel::Flat(pal.rgb.get(l).copied().unwrap_or([1.0; 3])),
+            chi2: 0.0,
+            params: gradient::PARAMS_FLAT,
+            cost: 0.0,
+        });
+    }
+}
+
+/// The washes that stay washes get the same colour estimate. The emitter recovers a
+/// wash's colour by un-matting its fill at its opacity, so the fill is written as that
+/// colour over white at that opacity, and the division by `a` recovers it exactly.
+fn rewrite_washes(
+    labels: &[u16],
+    wash: &[bool],
+    pm: &[([f64; 3], f64)],
+    pal: &Palette,
+    label_ink: &[usize],
+    fills_by_label: &mut Vec<gradient::FillFit>,
+) {
+    let ink_of = |l: usize| label_ink.get(l).copied().unwrap_or(l);
     let still_present: std::collections::HashSet<u16> = labels.iter().copied().collect();
-    for l in 0..n_labels {
+    for l in 0..wash.len() {
         if !wash[l] || !still_present.contains(&(l as u16)) {
             continue;
         }
-        let (Some(s), Some(&a)) = (colour_of(&pm[l]), pal.alpha.get(ink_of(l, label_ink))) else {
+        let (Some(s), Some(&a)) = (straight_colour(&pm[l]), pal.alpha.get(ink_of(l))) else {
             continue;
         };
-        while fills_by_label.len() <= l {
-            let k = fills_by_label.len();
-            fills_by_label.push(gradient::FillFit {
-                model: gradient::FillModel::Flat(pal.rgb.get(k).copied().unwrap_or([1.0; 3])),
-                chi2: 0.0,
-                params: gradient::PARAMS_FLAT,
-                cost: 0.0,
-            });
-        }
+        pad_fills(fills_by_label, pal, l);
         fills_by_label[l].model =
             gradient::FillModel::Flat([s[0] * a + 1.0 - a, s[1] * a + 1.0 - a, s[2] * a + 1.0 - a]);
     }
-    fade_of
 }

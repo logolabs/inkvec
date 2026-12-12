@@ -37,7 +37,7 @@ concurrency:
 jobs:
   audit:
     name: cargo audit
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
       - uses: taiki-e/install-action@v2
@@ -55,7 +55,7 @@ jobs:
     # dependency fails here before it reaches docs/THIRD_PARTY.md. Advisories are checked
     # too; `cargo audit` above remains the one that also covers Studio's lockfile.
     name: cargo deny
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
       - uses: taiki-e/install-action@v2

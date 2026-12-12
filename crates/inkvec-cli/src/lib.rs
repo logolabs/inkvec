@@ -556,8 +556,9 @@ fn trace_prepared_priced(prepared: Intake) -> Result<Traced, Box<dyn std::error:
         replicated,
         normalised,
         stretch,
-        display: (display_w, display_h),
+        display,
     } = prepared;
+    let (display_w, display_h) = display;
     let args = &args;
     let mut sr_note: Option<String> = None;
 
@@ -577,11 +578,7 @@ fn trace_prepared_priced(prepared: Intake) -> Result<Traced, Box<dyn std::error:
         // `auto` kept the input, and nothing else is going to look at it: the probe is the
         // trace, stage log and lambda included, as the plain path reports them.
         if let Some((svg, stats, lambda)) = probe.take() {
-            let svg = if normalised || (img.width, img.height) != (display_w, display_h) {
-                present(&svg, display_w, display_h, stretch)
-            } else {
-                svg
-            };
+            let svg = present_if(svg, normalised, (img.width, img.height), display, stretch);
             return Ok(Traced {
                 svg,
                 stats: restore_note.into_iter().chain(stats).collect(),
@@ -595,17 +592,12 @@ fn trace_prepared_priced(prepared: Intake) -> Result<Traced, Box<dyn std::error:
     // Restored input is traced with soft intake on, the configuration the restorer was
     // validated in. It has to be forced: a restored image can look clean enough that the
     // edge-width and ringing detectors no longer open soft intake by themselves.
-    let lossy_args;
-    let args = if restored {
-        lossy_args = Args {
-            lossy: inkvec_sr::Mode::On,
-            restored: true,
-            ..args.clone()
-        };
-        &lossy_args
-    } else {
-        args
-    };
+    let lossy_args = restored.then(|| Args {
+        lossy: inkvec_sr::Mode::On,
+        restored: true,
+        ..args.clone()
+    });
+    let args = lossy_args.as_ref().unwrap_or(args);
 
     // `auto` needs a trace before it can decide, so it produces one and keeps it
     // when the input turns out to be undamaged -- the common case pays one trace
@@ -618,45 +610,7 @@ fn trace_prepared_priced(prepared: Intake) -> Result<Traced, Box<dyn std::error:
             Some(p) => p,
             None => trace_once(&img, args)?,
         };
-        // `Some(stats line)` when `auto` traces the input as it is instead of cleaning it. As
-        // for `--restore auto`: the residual alone reads clean shading as damage, so cleaning
-        // also needs a sign of resampling or compression (see `damage`), and that cheaper
-        // half is asked first.
-        let decision = damage::soft(&img, args.lossy)
-            .map(|_| inkvec_sr::decide(&img, &probe.0, args.sr_threshold));
-        let direct = match decision {
-            None => {
-                Some("sr            no sign of resampling or compression; traced directly".into())
-            }
-            Some(inkvec_sr::Decision::Keep { residual }) => Some(match residual {
-                Some(r) => format!(
-                    "sr            residual {r:.3} <= {:.3}, traced directly",
-                    args.sr_threshold
-                ),
-                None => "sr            could not measure the fit; traced directly".into(),
-            }),
-            Some(inkvec_sr::Decision::Clean { residual }) => {
-                let measured =
-                    residual.map(|r| format!("residual {r:.3} > {:.3}", args.sr_threshold));
-                match build_upscaler(args) {
-                    Ok(up) => {
-                        upscaler = Some(up);
-                        sr_note = measured;
-                        None
-                    }
-                    // `auto` is a request to clean *if it helps*, so no upscaler to be had --
-                    // no `tools/inkvec_sr` beside the binary, an unusable `--sr-command` --
-                    // is not a reason to fail the trace: keep the probe, as a clean input
-                    // would, and say why in the stats. `on` asked for the clean-up outright
-                    // and still fails without one. This is `--restore auto`'s rule (see
-                    // `restore_prepass`), word for word in the stats line.
-                    Err(e) => Some(format!(
-                        "sr            {}but no upscaler is available ({e}); traced directly",
-                        measured.map(|n| format!("{n}, ")).unwrap_or_default()
-                    )),
-                }
-            }
-        };
+        let direct = sr_auto_decide(&img, args, &probe.0, &mut upscaler, &mut sr_note);
         if let Some(note) = direct {
             if args.monochrome {
                 // The probe is a colour trace; a monochrome one is traced below, uncleaned.
@@ -664,11 +618,7 @@ fn trace_prepared_priced(prepared: Intake) -> Result<Traced, Box<dyn std::error:
                 sr_on = false;
             } else {
                 let (svg, stats, lambda) = probe;
-                let svg = if normalised || (img.width, img.height) != (display_w, display_h) {
-                    present(&svg, display_w, display_h, stretch)
-                } else {
-                    svg
-                };
+                let svg = present_if(svg, normalised, (img.width, img.height), display, stretch);
                 return Ok(Traced {
                     svg,
                     stats: restore_note
@@ -685,29 +635,8 @@ fn trace_prepared_priced(prepared: Intake) -> Result<Traced, Box<dyn std::error:
     }
 
     if sr_on {
-        let up = match upscaler {
-            Some(up) => up,
-            None => build_upscaler(args)?,
-        };
-        let opt = inkvec_sr::Options {
-            out_scale: args.sr_scale,
-            recolour: !args.sr_no_recolour,
-        };
-        let t = inkvec_core::clock::Instant::now();
-        let cleaned = inkvec_sr::prepass(up.as_ref(), &img, opt)?;
-        sr_note = Some(format!(
-            "sr            {}cleaned to {}x{}{} in {:.2}s, {}",
-            sr_note.map(|n| format!("{n}; ")).unwrap_or_default(),
-            cleaned.width,
-            cleaned.height,
-            if args.sr_no_recolour {
-                ", no recolour"
-            } else {
-                ""
-            },
-            t.elapsed().as_secs_f64(),
-            up.describe()
-        ));
+        let (cleaned, note) = sr_clean(&img, args, upscaler, sr_note)?;
+        sr_note = Some(note);
         img = cleaned;
     }
 
@@ -737,11 +666,7 @@ fn trace_prepared_priced(prepared: Intake) -> Result<Traced, Box<dyn std::error:
     if let Some(n) = restore_note {
         stats.insert(0, n);
     }
-    let svg = if normalised || (w, h) != (display_w, display_h) {
-        present(&svg, display_w, display_h, stretch)
-    } else {
-        svg
-    };
+    let svg = present_if(svg, normalised, (w, h), (display_w, display_h), stretch);
     Ok(Traced {
         svg,
         stats,
@@ -749,6 +674,103 @@ fn trace_prepared_priced(prepared: Intake) -> Result<Traced, Box<dyn std::error:
         height: h,
         lambda: Some(lambda),
     })
+}
+
+/// The SVG presented at `display` (see [`present`]) when the raster was normalised or
+/// traced at a size `traced` other than that; otherwise as it is.
+fn present_if(
+    svg: String,
+    normalised: bool,
+    traced: (usize, usize),
+    display: (usize, usize),
+    stretch: bool,
+) -> String {
+    if normalised || traced != display {
+        present(&svg, display.0, display.1, stretch)
+    } else {
+        svg
+    }
+}
+
+/// `--sr auto`'s decision on `img`, given its `probe` trace: `Some(stats line)` when
+/// `auto` traces the input as it is instead of cleaning it, `None` when it cleans, with
+/// the upscaler it built left in `upscaler` and the measurement in `sr_note`.
+fn sr_auto_decide(
+    img: &inkvec_trace::Rgba,
+    args: &Args,
+    probe: &str,
+    upscaler: &mut Option<Box<dyn inkvec_sr::Upscaler>>,
+    sr_note: &mut Option<String>,
+) -> Option<String> {
+    // As for `--restore auto`: the residual alone reads clean shading as damage, so cleaning
+    // also needs a sign of resampling or compression (see `damage`), and that cheaper
+    // half is asked first.
+    let decision =
+        damage::soft(img, args.lossy).map(|_| inkvec_sr::decide(img, probe, args.sr_threshold));
+    match decision {
+        None => Some("sr            no sign of resampling or compression; traced directly".into()),
+        Some(inkvec_sr::Decision::Keep { residual }) => Some(match residual {
+            Some(r) => format!(
+                "sr            residual {r:.3} <= {:.3}, traced directly",
+                args.sr_threshold
+            ),
+            None => "sr            could not measure the fit; traced directly".into(),
+        }),
+        Some(inkvec_sr::Decision::Clean { residual }) => {
+            let measured = residual.map(|r| format!("residual {r:.3} > {:.3}", args.sr_threshold));
+            match build_upscaler(args) {
+                Ok(up) => {
+                    *upscaler = Some(up);
+                    *sr_note = measured;
+                    None
+                }
+                // `auto` is a request to clean *if it helps*, so no upscaler to be had --
+                // no `tools/inkvec_sr` beside the binary, an unusable `--sr-command` --
+                // is not a reason to fail the trace: keep the probe, as a clean input
+                // would, and say why in the stats. `on` asked for the clean-up outright
+                // and still fails without one. This is `--restore auto`'s rule (see
+                // `restore_prepass`), word for word in the stats line.
+                Err(e) => Some(format!(
+                    "sr            {}but no upscaler is available ({e}); traced directly",
+                    measured.map(|n| format!("{n}, ")).unwrap_or_default()
+                )),
+            }
+        }
+    }
+}
+
+/// The SR pre-pass: `img` cleaned by `upscaler` (built from `args` when `auto` did not
+/// already build one), and the stats line saying so, after `sr_note` when there is one.
+fn sr_clean(
+    img: &inkvec_trace::Rgba,
+    args: &Args,
+    upscaler: Option<Box<dyn inkvec_sr::Upscaler>>,
+    sr_note: Option<String>,
+) -> Result<(inkvec_trace::Rgba, String), Box<dyn std::error::Error>> {
+    let up = match upscaler {
+        Some(up) => up,
+        None => build_upscaler(args)?,
+    };
+    let opt = inkvec_sr::Options {
+        out_scale: args.sr_scale,
+        recolour: !args.sr_no_recolour,
+    };
+    let t = inkvec_core::clock::Instant::now();
+    let cleaned = inkvec_sr::prepass(up.as_ref(), img, opt)?;
+    let note = format!(
+        "sr            {}cleaned to {}x{}{} in {:.2}s, {}",
+        sr_note.map(|n| format!("{n}; ")).unwrap_or_default(),
+        cleaned.width,
+        cleaned.height,
+        if args.sr_no_recolour {
+            ", no recolour"
+        } else {
+            ""
+        },
+        t.elapsed().as_secs_f64(),
+        up.describe()
+    );
+    Ok((cleaned, note))
 }
 
 /// One trace of `img` under `args`, through the border pad when it applies.

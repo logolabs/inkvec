@@ -407,14 +407,82 @@ pub(crate) fn choose_matte(img: &inkvec_trace::Rgba) -> ([f32; 3], f64, f64) {
         [0.0, 1.0, 1.0],
         [1.0, 0.5, 0.0],
     ];
-    // How far a drawn pixel has to land from the matte to survive it, and how much of the
-    // drawn mass may be swallowed before the candidate is rejected. DRAWN is high on
+    // How far a drawn pixel has to land from the matte to survive it; see `matte_votes` for
+    // which pixels vote.
+    const MARGIN: f32 = 10.0;
+    // A glow gets no vote and, when there is enough of it, keeps white outright; see
+    // `matte_votes`.
+    const SOFT_SHARE: f64 = 0.05;
+    let MatteVotes {
+        hist,
+        drawn,
+        soft,
+        lost,
+    } = matte_votes(img);
+    if drawn == 0 || soft as f64 > SOFT_SHARE * (drawn + soft) as f64 {
+        return ([1.0, 1.0, 1.0], 0.0, 0.0);
+    }
+    let lost_to_white = lost as f64 / drawn as f64;
+    let buckets: Vec<([f32; 3], f32, usize)> = hist
+        .into_iter()
+        .map(|(b, n)| {
+            (
+                [b[0] as f32 / 15.0, b[1] as f32 / 15.0, b[2] as f32 / 15.0],
+                b[3] as f32 / 15.0,
+                n,
+            )
+        })
+        .collect();
+    // Composited over the candidate, how much of that mass lands on the candidate itself.
+    let swallowed = |cand: [f32; 3]| -> f64 {
+        let lost: usize = buckets
+            .iter()
+            .filter(|&&(c, a, _)| {
+                let over = [
+                    c[0] * a + cand[0] * (1.0 - a),
+                    c[1] * a + cand[1] * (1.0 - a),
+                    c[2] * a + cand[2] * (1.0 - a),
+                ];
+                inkvec_trace::color::de00(over, cand) < MARGIN
+            })
+            .map(|&(_, _, n)| n)
+            .sum();
+        lost as f64 / drawn as f64
+    };
+    let cost_of_white = swallowed(CANDIDATES[0]);
+    for cand in CANDIDATES {
+        if swallowed(cand) < SWALLOWED {
+            return (cand, cost_of_white, lost_to_white);
+        }
+    }
+    (
+        CANDIDATES
+            .into_iter()
+            .min_by(|&x, &y| swallowed(x).total_cmp(&swallowed(y)))
+            .unwrap_or([1.0, 1.0, 1.0]),
+        cost_of_white,
+        lost_to_white,
+    )
+}
+
+/// What [`choose_matte`] counts in its one pass over the alpha: the voting pixels in
+/// coarse (colour, alpha) buckets, how many vote (`drawn`), how many are glows (`soft`),
+/// and how many voters are lost to white.
+struct MatteVotes {
+    hist: std::collections::HashMap<[u8; 4], usize>,
+    drawn: usize,
+    soft: usize,
+    lost: usize,
+}
+
+/// The pass behind [`choose_matte`]: which pixels vote for the matte, bucketed.
+fn matte_votes(img: &inkvec_trace::Rgba) -> MatteVotes {
+    // How much alpha makes a pixel drawn for certain. DRAWN is high on
     // purpose: faint content is baked against the matte whatever it is — only a face with
     // a *flat* alpha interior is un-composited — and letting it vote flipped two emoji with
     // soft glows onto a black matte, which bakes them dark and cost dE00 0.22 -> 5.31 on
     // `noto-emoji/emoji_u1f56f`. What the matte must not swallow is content that is
     // actually there.
-    const MARGIN: f32 = 10.0;
     const DRAWN: f32 = 0.5;
     const DRAWN_FLOOR: f32 = 0.05;
 
@@ -436,7 +504,6 @@ pub(crate) fn choose_matte(img: &inkvec_trace::Rgba) -> ([f32; 3], f64, f64) {
     // and white is the conventional one. On `noto-emoji/emoji_u1f56f`, a white candle with
     // a soft flame, letting the flame vote chose a black matte that read the silhouette
     // correctly and baked the flame dark — dE00 0.22 -> 5.31.
-    const SOFT_SHARE: f64 = 0.05;
     const FLAT_ALPHA: f32 = 0.02;
     let mut hist: std::collections::HashMap<[u8; 4], usize> = std::collections::HashMap::new();
     let mut drawn = 0usize;
@@ -495,50 +562,12 @@ pub(crate) fn choose_matte(img: &inkvec_trace::Rgba) -> ([f32; 3], f64, f64) {
                 .or_default() += 1;
         }
     }
-    if drawn == 0 || soft as f64 > SOFT_SHARE * (drawn + soft) as f64 {
-        return ([1.0, 1.0, 1.0], 0.0, 0.0);
+    MatteVotes {
+        hist,
+        drawn,
+        soft,
+        lost,
     }
-    let lost_to_white = lost as f64 / drawn as f64;
-    let buckets: Vec<([f32; 3], f32, usize)> = hist
-        .into_iter()
-        .map(|(b, n)| {
-            (
-                [b[0] as f32 / 15.0, b[1] as f32 / 15.0, b[2] as f32 / 15.0],
-                b[3] as f32 / 15.0,
-                n,
-            )
-        })
-        .collect();
-    // Composited over the candidate, how much of that mass lands on the candidate itself.
-    let swallowed = |cand: [f32; 3]| -> f64 {
-        let lost: usize = buckets
-            .iter()
-            .filter(|&&(c, a, _)| {
-                let over = [
-                    c[0] * a + cand[0] * (1.0 - a),
-                    c[1] * a + cand[1] * (1.0 - a),
-                    c[2] * a + cand[2] * (1.0 - a),
-                ];
-                inkvec_trace::color::de00(over, cand) < MARGIN
-            })
-            .map(|&(_, _, n)| n)
-            .sum();
-        lost as f64 / drawn as f64
-    };
-    let cost_of_white = swallowed(CANDIDATES[0]);
-    for cand in CANDIDATES {
-        if swallowed(cand) < SWALLOWED {
-            return (cand, cost_of_white, lost_to_white);
-        }
-    }
-    (
-        CANDIDATES
-            .into_iter()
-            .min_by(|&x, &y| swallowed(x).total_cmp(&swallowed(y)))
-            .unwrap_or([1.0, 1.0, 1.0]),
-        cost_of_white,
-        lost_to_white,
-    )
 }
 
 /// The input made opaque over `matte`, and the alphas it had, kept for the emitter.

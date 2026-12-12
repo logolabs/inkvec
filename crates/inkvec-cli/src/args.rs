@@ -192,6 +192,12 @@ pub struct Args {
     pub uncertainty: Option<PathBuf>,
     /// Width of the confidence bands, in sigmas.
     pub uncertainty_k: f64,
+    /// Print the trained input detector's verdict on the file (one JSON line on stderr)
+    /// before tracing. Informational only: the trace is the same with or without it.
+    pub report_input: bool,
+    /// The input detector's network (`intake_gate_v2.onnx`). Falls back to
+    /// `INKVEC_INTAKE_GATE_ONNX`, then the file beside the binary.
+    pub report_input_weights: Option<PathBuf>,
     /// Resample an oversampled input before tracing.
     pub intake_scale: bool,
     /// Emit line art as strokes -- one path and one width -- instead of as filled
@@ -310,6 +316,8 @@ impl Default for Args {
             restore_weights: None,
             uncertainty: None,
             uncertainty_k: 2.0,
+            report_input: false,
+            report_input_weights: None,
             restore_command: None,
             intake_scale: false,
             strokes: false,
@@ -525,6 +533,13 @@ OPTIONS:
                             explains the input in the fewest nats (description length).
                             -6% colour error at 128 px, -1% at 512 px (-9% on the
                             hardest tenth), for about 3.6x the time; off by default
+        --report-input      Before tracing, print what the trained input detector
+                            thinks of the file -- clean, or JPEG-style compression,
+                            AI-generator texture, blur -- as one JSON line on stderr.
+                            Reports only: the SVG is the same with or without it.
+                            Needs a build with `--features input-report`
+        --report-input-weights <file>  The detector's network (intake_gate_v2.onnx);
+                            else INKVEC_INTAKE_GATE_ONNX, else beside the binary
     -q, --quiet             Only write the file
     -V, --version           Print the version
     -h, --help
@@ -633,6 +648,7 @@ pub(crate) fn parse_args_from(mut it: impl Iterator<Item = String>) -> Result<Ar
                 std::process::exit(0);
             }
             "-q" | "--quiet" => a.quiet = true,
+            "--report-input" | "--report-input-weights" => report_flag(&mut a, &flag, &mut it)?,
             "-o" | "--output" => a.output = Some(it.next().ok_or("--output needs a path")?.into()),
             "--tau" => a.tau = parse_value(&mut it, "--tau")?,
             "--precision" => a.precision = parse_value(&mut it, "--precision")?,
@@ -810,6 +826,21 @@ fn parse_hex_color(s: &str) -> Result<[f32; 3], String> {
     ])
 }
 
+/// `--report-input` and `--report-input-weights <file>`, kept out of [`parse_args_from`]'s
+/// match so the opt-in detector's two flags cost it one arm.
+fn report_flag(
+    a: &mut Args,
+    flag: &str,
+    it: &mut impl Iterator<Item = String>,
+) -> Result<(), String> {
+    if flag == "--report-input" {
+        a.report_input = true;
+    } else {
+        a.report_input_weights = Some(parse_value(it, flag)?);
+    }
+    Ok(())
+}
+
 /// Take the next argument as the value of `flag` and parse it. On failure the message names
 /// both the flag and the value that was rejected.
 fn parse_value<T: std::str::FromStr>(
@@ -838,6 +869,18 @@ mod tests {
             ..Args::default()
         };
         assert_eq!(format!("{parsed:?}"), format!("{expected:?}"));
+    }
+
+    /// `--report-input` is off unless asked for, and its weights flag takes a path.
+    #[test]
+    fn report_input_is_opt_in() {
+        let plain = parse("logo.png").expect("parses");
+        assert!(!plain.report_input);
+        assert_eq!(plain.report_input_weights, None);
+        let on = parse("logo.png --report-input --report-input-weights g.onnx").expect("parses");
+        assert!(on.report_input);
+        assert_eq!(on.report_input_weights, Some(PathBuf::from("g.onnx")));
+        assert!(parse("logo.png --report-input-weights").is_err());
     }
 
     /// `--restore`'s default is the mode's: `auto` in Quality mode when the build can restore,

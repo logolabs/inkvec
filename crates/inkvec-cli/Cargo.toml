@@ -55,6 +55,10 @@ research = ["inkvec-trace/research", "inkvec-fit/research"]
 #: Runtime (downloaded at build time). Reads the network from a separate .onnx file
 #: (--restore-weights, else INKVEC_RESTORE_ONNX, else restorer.onnx beside the binary).
 restore-model = ["inkvec-restore/onnxruntime"]
+#: `--report-input`: the trained input detector (intake_gate_v2.onnx, ONNX Runtime on the
+#: CPU) prints its verdict on the input. Reports only; never changes the trace, and unlike
+#: `restore-model` does not turn `--restore auto` on.
+input-report = ["inkvec-restore/onnxruntime"]
 #: The same network through Burn on the CPU: pure Rust, no native library, ~4x slower.
 restore-burn = ["inkvec-restore/flex"]
 #: The restorer through Burn on the GPU (wgpu: Vulkan / DX12 / Metal).

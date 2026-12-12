@@ -36,6 +36,7 @@
 #![allow(rustdoc::private_intra_doc_links)]
 
 pub mod external;
+pub mod intake_gate;
 pub mod planar;
 
 pub use planar::MULTIPLE;

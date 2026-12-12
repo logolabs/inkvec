@@ -54,6 +54,7 @@ mod emit;
 mod faces;
 mod fast;
 mod harmonize;
+mod input_report;
 mod layers;
 mod mirror_fit;
 mod mono;
@@ -886,6 +887,10 @@ fn run(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     let (img, (arr_w, arr_h)) = load_image_capped(&args.input, args.max_dim)?;
+    // Read-only: the detector borrows the decoded pixels and only prints (`input_report`).
+    if args.report_input {
+        input_report::report(&img, args);
+    }
     // `--lossy auto` is a question about the file, so it is answered here, where the file
     // is, and not inside the tracer, which only ever sees decoded pixels. Reading the
     // first few bytes is enough for every container the tracer accepts.

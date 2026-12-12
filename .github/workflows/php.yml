@@ -63,8 +63,8 @@ jobs:
         include:
           # The oldest PHP the package supports and the newest, on Linux; one job each on
           # macOS (arm64) and Windows for the other two library names and loaders.
-          - { os: ubuntu-latest, php: "8.1" }
-          - { os: ubuntu-latest, php: "8.4" }
+          - { os: ubuntu-24.04, php: "8.1" }
+          - { os: ubuntu-24.04, php: "8.4" }
           - { os: macos-latest, php: "8.4" }
           - { os: windows-latest, php: "8.4" }
     steps:
@@ -120,13 +120,13 @@ jobs:
 
   preload:
     name: preloading (the path a PHP-FPM pool takes)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@1.98.0
       - uses: Swatinem/rust-cache@v2
         with:
-          key: ffi-ubuntu-latest
+          key: ffi-ubuntu-24.04
       - run: cargo build --release --locked -p inkvec-ffi
       - uses: shivammathur/setup-php@v2
         with:
@@ -164,7 +164,7 @@ jobs:
     name: sync to github.com/logolabs/inkvec-php
     needs: [test, preload]
     if: startsWith(github.ref, 'refs/tags/v')
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     env:
       DEPLOY_KEY: ${{ secrets.PHP_MIRROR_DEPLOY_KEY }}
     steps:

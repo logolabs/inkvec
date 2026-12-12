@@ -26,7 +26,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-24.04, windows-latest, macos-latest]
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@1.98.0
@@ -45,7 +45,7 @@ jobs:
     # Before it, the hard-case suite (bench/cases.py) holds the set of passing cases in
     # Quality and in Fast to the sets recorded in bench/quality_budget.json (`cases:*`).
     name: regression gate
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 75
     steps:
       - uses: actions/checkout@v7
@@ -82,7 +82,7 @@ jobs:
     # fidelity for description length, so savings and dE00 are gated against each other
     # rather than each ratcheted downwards. See the docstring in bench/svgmin_gate.py.
     name: minifier gate
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@1.98.0
@@ -101,7 +101,7 @@ jobs:
     # crate's line coverage (cargo llvm-cov) to a floor and unused dependencies (cargo
     # machete) at zero.
     name: quality ratchet
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@1.98.0
@@ -119,7 +119,7 @@ jobs:
 
   fmt:
     name: fmt
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@1.98.0
@@ -132,7 +132,7 @@ jobs:
     # (including the 39 grandfathered clippy::too_many_lines hits the quality ratchet
     # tracks separately in bench/quality_budget.json) must not fail CI here.
     name: clippy
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@1.98.0
@@ -143,7 +143,7 @@ jobs:
 
   docs:
     name: docs
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     env:
       RUSTDOCFLAGS: -Dwarnings
     steps:
@@ -156,7 +156,7 @@ jobs:
     # Pinned to the exact rust-version in the workspace Cargo.toml. If that version is
     # bumped, bump the toolchain input here in the same PR.
     name: msrv (1.89)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@master
@@ -167,7 +167,7 @@ jobs:
 
   wasm:
     name: wasm
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@1.98.0
@@ -181,7 +181,7 @@ jobs:
     # downloads a prebuilt ONNX Runtime at build time; this needs outbound network
     # access, which GitHub-hosted runners have by default.
     name: restore-model build
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@1.98.0
@@ -194,7 +194,7 @@ jobs:
     # any copy disagrees, which is how the 0.1.6 tag shipped a 0.1.5 npm package.json and
     # POM. The fix is named in tools/check_versions.py's docstring.
     name: versions
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -206,7 +206,7 @@ jobs:
     # docs/THIRD_PARTY.md is generated from `cargo tree`; this fails if it drifts from
     # the actual dependency graph (see tools/third_party.py).
     name: licences
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     env:
       CARGO_TERM_COLOR: never
     steps:

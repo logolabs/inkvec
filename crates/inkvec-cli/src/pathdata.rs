@@ -194,11 +194,17 @@ pub(crate) fn fmt_ring_with(
         return;
     }
 
-    smooth_seam_overrides(start, &mut segments, &mut edge_info);
-    simplify_ring_collinear(&mut start, &mut segments, &mut edge_info);
-    smooth_ring_line_cubic(&mut start, &mut segments, &mut edge_info);
-    snap_ring_axis_lines(&mut start, &mut segments);
-    smooth_ring_tangents_and_handles(start, &mut segments);
+    // Each clean-up pass is undone on a ring it would move by more than `RING_PASS_TOL`.
+    let tol = RING_PASS_TOL;
+    guarded(&mut start, &mut segments, &mut edge_info, tol, |s, g, e| {
+        smooth_seam_overrides(*s, g, e)
+    });
+    guarded(&mut start, &mut segments, &mut edge_info, tol, simplify_ring_collinear);
+    guarded(&mut start, &mut segments, &mut edge_info, tol, smooth_ring_line_cubic);
+    // `snap_ring_axis_lines` is not run: see its note.
+    guarded(&mut start, &mut segments, &mut edge_info, tol, |s, g, _| {
+        smooth_ring_tangents_and_handles(*s, g)
+    });
     if segments.len() < 2 {
         return;
     }
@@ -297,6 +303,109 @@ pub(crate) fn fmt_ring_with(
         buf.push('Z');
         d.push_str(&buf);
     }
+}
+
+/// How far, in input pixels, one of the ring clean-up passes below may move the outline it
+/// is given (symmetric Hausdorff distance between the ring before and after the pass). A
+/// pass that moves it further is undone for that ring.
+///
+/// The passes run on each ring separately, after the boundary solve has placed every edge
+/// to a few hundredths of a pixel, and with no look at the image: an edit that moves the
+/// outline is a fidelity loss nobody prices, and since the face on the other side of an edge
+/// walks that edge in its own ring and gets its own edits, a moved edge also opens a gap or
+/// an overlap between the two faces.
+///
+/// Unguarded, the passes cost the 2026-12 gate +290 % dE00 at 512ssop (a 0.4 px line stub
+/// merged into the next cubic turns that cubic's handle along the stub: a corner becomes a
+/// bulge). Guarded at 0.05 px they are within noise of no passes at 512ssop and 128ss; at
+/// 0.1 px 128ss dE00 rises 1 % and fails, at 0.2 px both fail. Each pass is measured
+/// against the ring it is handed, so four passes may move an outline up to 0.2 px in all.
+const RING_PASS_TOL: f64 = 0.05;
+
+/// Run `pass` on the ring, and undo it when it moved the outline by more than `tol`.
+fn guarded(
+    start: &mut Point,
+    segments: &mut Vec<Segment>,
+    edge_info: &mut Vec<(usize, bool)>,
+    tol: f64,
+    pass: impl FnOnce(&mut Point, &mut Vec<Segment>, &mut Vec<(usize, bool)>),
+) {
+    let (s0, g0, e0) = (*start, segments.clone(), edge_info.clone());
+    pass(start, segments, edge_info);
+    if !within(&ring_points(s0, &g0), &ring_points(*start, segments), tol) {
+        *start = s0;
+        *segments = g0;
+        *edge_info = e0;
+    }
+}
+
+/// The ring flattened to a polyline (`layers::flatten_segment`), with no piece longer than
+/// one pixel, so that a point-to-piece test by piece midpoints is exact to half a pixel of
+/// search radius.
+fn ring_points(start: Point, segments: &[Segment]) -> Vec<Point> {
+    let mut flat = vec![start];
+    let mut from = start;
+    for seg in segments {
+        crate::layers::flatten_segment(from, seg, &mut flat);
+        from = seg.end();
+    }
+    let mut out = Vec::with_capacity(flat.len());
+    out.push(flat[0]);
+    for w in flat.windows(2) {
+        let n = w[0].dist(w[1]).ceil().max(1.0) as usize;
+        for i in 1..=n {
+            let t = i as f64 / n as f64;
+            out.push(Point::new(
+                w[0].x + (w[1].x - w[0].x) * t,
+                w[0].y + (w[1].y - w[0].y) * t,
+            ));
+        }
+    }
+    out
+}
+
+/// Whether the polylines `a` and `b` are within `tol` of each other both ways: every vertex
+/// of each lies within `tol` of the other (pieces are at most one pixel long, see
+/// [`ring_points`]).
+fn within(a: &[Point], b: &[Point], tol: f64) -> bool {
+    one_way(a, b, tol) && one_way(b, a, tol)
+}
+
+fn one_way(a: &[Point], b: &[Point], tol: f64) -> bool {
+    use std::collections::HashMap;
+    if b.len() < 2 {
+        return a.iter().all(|p| b.first().is_some_and(|q| p.dist(*q) <= tol));
+    }
+    let cell = |x: f64| x.floor() as i64;
+    let mut grid: HashMap<(i64, i64), Vec<usize>> = HashMap::new();
+    for i in 0..b.len() - 1 {
+        let m = Point::new(0.5 * (b[i].x + b[i + 1].x), 0.5 * (b[i].y + b[i + 1].y));
+        grid.entry((cell(m.x), cell(m.y))).or_default().push(i);
+    }
+    let r = tol + 0.5;
+    a.iter().all(|p| {
+        for cx in cell(p.x - r)..=cell(p.x + r) {
+            for cy in cell(p.y - r)..=cell(p.y + r) {
+                if let Some(v) = grid.get(&(cx, cy)) {
+                    if v.iter().any(|&i| point_piece_dist(*p, b[i], b[i + 1]) <= tol) {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    })
+}
+
+fn point_piece_dist(p: Point, a: Point, b: Point) -> f64 {
+    let (dx, dy) = (b.x - a.x, b.y - a.y);
+    let l2 = dx * dx + dy * dy;
+    let t = if l2 > 0.0 {
+        (((p.x - a.x) * dx + (p.y - a.y) * dy) / l2).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    p.dist(Point::new(a.x + t * dx, a.y + t * dy))
 }
 
 /// Replaces 3-line seam underlap tapers with a single smooth cubic curve bowed outward
@@ -745,6 +854,10 @@ fn smooth_ring_tangents_and_handles(start: Point, segments: &mut [Segment]) {
     }
 }
 
+/// Not run (2026-12 repair). Even guarded at [`RING_PASS_TOL`] it cost fast-512ssop
+/// +0.62 % dE00 (gate fail), for `ties` 0.227 -> 0.214 in the design battery; and its
+/// mirror snap assumes a 512 px canvas (centre 256.0, width 512.0), wrong at any other size.
+#[allow(dead_code)]
 /// Snaps near-axis lines (turn within 2.5° of an axis and displacement <= 0.40 px)
 /// so both endpoints share identical horizontal or vertical coordinates, eliminating
 /// residual slope noise and matching human artist axis alignment (0.000° axis deviation).
@@ -1078,6 +1191,32 @@ mod tests {
             line((4.0, 4.0), (0.0, 0.0)),
         ];
         (vec![(0, false), (1, true), (2, false)], fitted)
+    }
+
+    /// simple-icons/mamp at 512 px: a 0.42 px line stub at a corner, then a cubic leaving
+    /// downward. Merging the stub into the cubic turned its first handle along the stub
+    /// (`C175.27,286.33 ...` for `C72.37,397.05 ...`), a bulge of tens of pixels; the guard
+    /// must leave the corner as fitted.
+    #[test]
+    fn a_ring_pass_that_moves_the_outline_is_undone() {
+        let fitted = vec![
+            FittedPath {
+                start: Point::new(28.84, 253.71),
+                segments: vec![
+                    Segment::Line(Point::new(29.25, 253.80)),
+                    Segment::Cubic(
+                        Point::new(72.37, 397.05),
+                        Point::new(77.96, 445.38),
+                        Point::new(82.69, 470.75),
+                    ),
+                ],
+                closed: false,
+            },
+            line((82.69, 470.75), (28.84, 253.71)),
+        ];
+        let mut d = String::new();
+        fmt_ring(&vec![(0, false), (1, false)], &fitted, 2, &mut d);
+        assert!(d.contains("L29.25,253.80C72.37,397.05 77.96,445.38 82.69,470.75"), "{d}");
     }
 
     #[test]

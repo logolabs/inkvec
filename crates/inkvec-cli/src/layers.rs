@@ -66,6 +66,7 @@ use inkvec_fit::FittedPath;
 use crate::faces::FaceRings;
 use crate::pathdata::{fmt_segments_certified, ring_to_segments};
 pub(crate) use check::gate_count;
+pub(crate) use shape::flatten_segment;
 use region::{Region, Rule};
 pub(crate) use shape::{EndCap, JoinKind};
 

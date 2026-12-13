@@ -273,15 +273,7 @@ pub fn extract_palette(
         }
         let shape = BlendEvidence::measure(&view, c, colors, nearest_px, merge_distance, escaped)?;
         if paldbg {
-            eprintln!(
-                "  native cand w={} k={} a={:.3} bin={n} claim={claim} near={nearest:.4} blend={} interior={:.3} straddle={:.3}",
-                color::to_hex(oklab_to_rgb(c.w)),
-                color::to_hex(oklab_to_rgb(c.k)),
-                c.alpha(),
-                shape.blend,
-                shape.interior,
-                shape.straddle
-            );
+            print_candidate(c, n, claim, nearest, &shape);
         }
         // The escape rule (`crate::color::escape_needs_interior`), as the shipped walk.
         Some(
@@ -322,8 +314,62 @@ pub fn extract_palette(
             colors.push(ink);
         }
     }
-    // The twin rule (`palette::Walk::drop_twin_coverage`): a translucent ink whose opaque
-    // version is an accepted opaque ink is weighed again with every other ink in place.
+    drop_twin_coverage(&mut colors, merge_distance, view.px.len(), gate, lower);
+    if colors.is_empty() {
+        colors.push(modes.first().map(|m| m.2).unwrap_or(Ink2::opaque(Oklab {
+            l: 1.0,
+            a: 0.0,
+            b: 0.0,
+        })));
+    }
+
+    let weight = refine_to_members(&view.px, &mut colors, merge_distance, total_px);
+    let alpha: Vec<f32> = colors.iter().map(|c| c.alpha()).collect();
+    if paldbg {
+        print_inks(&colors, &alpha);
+    }
+    Palette {
+        colors: colors.iter().map(|c| c.w).collect(),
+        rgb: colors.iter().map(|c| oklab_to_rgb(c.w)).collect(),
+        weight,
+        alpha,
+    }
+}
+
+/// The `INKVEC_PALDBG` lines for the inks [`extract_palette`] settled on.
+fn print_inks(colors: &[Ink2], alpha: &[f32]) {
+    for (c, a) in colors.iter().zip(alpha) {
+        eprintln!(
+            "  native ink {} alpha {a:.3}",
+            color::to_hex(oklab_to_rgb(c.w))
+        );
+    }
+}
+
+/// The `INKVEC_PALDBG` line for one candidate of [`extract_palette`].
+fn print_candidate(c: Ink2, n: u32, claim: usize, nearest: f32, shape: &BlendEvidence) {
+    eprintln!(
+        "  native cand w={} k={} a={:.3} bin={n} claim={claim} near={nearest:.4} blend={} interior={:.3} straddle={:.3}",
+        color::to_hex(oklab_to_rgb(c.w)),
+        color::to_hex(oklab_to_rgb(c.k)),
+        c.alpha(),
+        shape.blend,
+        shape.interior,
+        shape.straddle
+    );
+}
+
+/// The twin rule of [`extract_palette`] (`palette::Walk::drop_twin_coverage`): a
+/// translucent ink whose opaque version is an accepted opaque ink is weighed again with
+/// every other ink in place, by `gate`; `lower` lowers a per-pixel distance map (of
+/// `n_px` pixels) by one ink.
+fn drop_twin_coverage(
+    colors: &mut Vec<Ink2>,
+    merge_distance: f32,
+    n_px: usize,
+    gate: impl Fn(Ink2, u32, &[Ink2], &[f32]) -> Option<bool>,
+    lower: impl Fn(&mut [f32], Ink2),
+) {
     let mut i = 0;
     while i < colors.len() {
         let c = colors[i];
@@ -342,39 +388,15 @@ pub fn extract_palette(
             .filter(|&(j, _)| j != i)
             .map(|(_, &p)| p)
             .collect();
-        let mut near = vec![f32::INFINITY; view.px.len()];
+        let mut near = vec![f32::INFINITY; n_px];
         for &p in &others {
             lower(&mut near, p);
         }
         if gate(c, 0, &others, &near) == Some(true) {
             i += 1;
         } else {
-            colors = others;
+            *colors = others;
         }
-    }
-    if colors.is_empty() {
-        colors.push(modes.first().map(|m| m.2).unwrap_or(Ink2::opaque(Oklab {
-            l: 1.0,
-            a: 0.0,
-            b: 0.0,
-        })));
-    }
-
-    let weight = refine_to_members(&view.px, &mut colors, merge_distance, total_px);
-    let alpha: Vec<f32> = colors.iter().map(|c| c.alpha()).collect();
-    if paldbg {
-        for (c, a) in colors.iter().zip(&alpha) {
-            eprintln!(
-                "  native ink {} alpha {a:.3}",
-                color::to_hex(oklab_to_rgb(c.w))
-            );
-        }
-    }
-    Palette {
-        colors: colors.iter().map(|c| c.w).collect(),
-        rgb: colors.iter().map(|c| oklab_to_rgb(c.w)).collect(),
-        weight,
-        alpha,
     }
 }
 

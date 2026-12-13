@@ -153,6 +153,24 @@ class CompareTests(unittest.TestCase):
         self.assertTrue(math.isinf(c.rel))
         self.assertFalse(gs.decide(c, 0.05).passed)
 
+    def test_geo_aggregate_is_the_geometric_mean_of_per_icon_ratios(self):
+        # Family a: one icon 2x slower, one unchanged; family b: one icon 4x faster. The
+        # family-macro geometric mean ratio is exp(mean(mean(ln2, ln1), ln0.25)).
+        base = {"a/0": 10.0, "a/1": 0.1, "b/0": 2.0}
+        cur = {"a/0": 20.0, "a/1": 0.1, "b/0": 0.5}
+        fam = {k: k[0] for k in base}
+        c = gs.compare(base, cur, fam, "geo")
+        want = math.exp((math.log(2.0) / 2 + math.log(0.25)) / 2) - 1
+        self.assertAlmostEqual(c.rel, want)
+        # A uniform slowdown reads as exactly that slowdown, whatever the icons' sizes.
+        c = gs.compare(base, {k: v * 1.5 for k, v in base.items()}, fam, "geo")
+        self.assertAlmostEqual(c.rel, 0.5)
+        self.assertAlmostEqual(c.p05, 0.5)
+        self.assertAlmostEqual(c.p95, 0.5)
+        # Zero times are floored, not log(0).
+        c = gs.compare({"a/0": 0.0, "a/1": 1.0}, {"a/0": 0.0, "a/1": 1.0}, {"a/0": "a", "a/1": "a"}, "geo")
+        self.assertEqual(c.rel, 0.0)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -576,13 +576,12 @@ mod tests {
     }
 
     #[test]
-    fn refit_arcs_match_the_reference_geometry_and_join_exactly() {
+    fn refit_arcs_with_adequate_radii_match_the_reference_and_join_exactly() {
         use svgtypes::SimplePathSegment as S;
 
         for d in [
-            "M9 42 a25 18 15 0 1 65 -3 l10 5",
-            "M9 42 A25 18 15 1 0 74 39 L84 44",
-            "M9 42 A2 1 45 0 1 74 39 L84 44",
+            "M9 42 a42 31 15 0 1 65 -3 l10 5",
+            "M9 42 A42 31 15 1 0 74 39 L84 44",
         ] {
             let src = parse_d(d).unwrap().remove(0);
             let expected: Vec<_> = svgtypes::SimplifyingPathParser::from(d)
@@ -615,6 +614,38 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn refit_scales_undersized_arc_radii_to_a_half_ellipse() {
+        // The chord requires radii of 20 and 10. Scaling puts the center at its
+        // midpoint, where the center formula's radicand is theoretically zero.
+        // Use the two analytical quarter-ellipse cubics as the reference.
+        let src = parse_d("M0 0 A2 1 0 0 1 40 0 L45 5").unwrap().remove(0);
+        let [Src::Cubic(start, c1, c2, middle), Src::Cubic(next, c3, c4, end), Src::Line(join, line_end)] =
+            src.segs.as_slice()
+        else {
+            panic!("expected two quarter-ellipse cubics followed by a line");
+        };
+        let arm = (4.0 / 3.0) * (2.0_f64.sqrt() - 1.0);
+        for (got, expected) in [
+            (*c1, Point::new(0.0, -10.0 * arm)),
+            (*c2, Point::new(20.0 - 20.0 * arm, -10.0)),
+            (*middle, Point::new(20.0, -10.0)),
+            (*c3, Point::new(20.0 + 20.0 * arm, -10.0)),
+            (*c4, Point::new(40.0, -10.0 * arm)),
+        ] {
+            assert!(got.dist(expected) < 1e-9, "{got:?} vs {expected:?}");
+        }
+        assert_eq!(*start, Point::new(0.0, 0.0));
+        assert_eq!(middle, next);
+        assert_eq!(*end, Point::new(40.0, 0.0));
+        assert_eq!(end, join);
+        assert_eq!(*line_end, Point::new(45.0, 5.0));
+    }
+
+    #[test]
+    fn refit_treats_zero_radius_as_a_line_and_skips_coincident_endpoints() {
         let degenerate = parse_d("M1 2 A0 10 0 0 0 4 5 A10 10 0 0 0 4 5").unwrap();
         assert!(matches!(degenerate[0].segs.as_slice(), [Src::Line(_, _)]));
     }

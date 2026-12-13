@@ -59,7 +59,7 @@ use crate::color::{
     PaletteEvidence,
 };
 use crate::regions::{tally_contacts, SliverRound};
-use crate::{coverage, gradient, regularize, ColorOptions, ColorTrace, Rgba, Stopwatch};
+use crate::{front_end, gradient, regularize, ColorOptions, ColorTrace, Rgba, Stopwatch};
 
 mod fade;
 mod palette;
@@ -902,114 +902,43 @@ pub fn trace_color(img: &Rgba, opts: &ColorOptions, alpha: &[f32]) -> ColorTrace
     let (w, h) = (img.width, img.height);
     let rgb = img.composited([1.0, 1.0, 1.0]);
 
-    let lum: Vec<f32> = rgb
-        .iter()
-        .map(|c| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2])
-        .collect();
-    let mut sigma_noise = coverage::estimate_noise(&lum, w, h);
+    let sigma_noise = front_end::luminance_noise(&rgb, w, h);
     let min_region = opts.min_region;
     let mut sw = Stopwatch::start();
     inkvec_core::progress::begin("palette");
-    let edge_width = coverage::intake_scale(&rgb, w, h);
-    let ringing = coverage::ringing_score(&rgb, w, h);
-    let ringing_gate = if w.min(h) >= color::RINGING_MIN_DIM {
-        color::SOFT_RINGING_LARGE
-    } else {
-        color::SOFT_RINGING
-    };
-    let soft_intake =
-        edge_width > color::SOFT_INTAKE_EDGE || opts.lossy_intake || ringing > ringing_gate;
-    let noise_sigmas = if soft_intake {
-        color::SOFT_NOISE_SIGMAS
-    } else {
-        color::NOISE_SIGMAS
-    };
-    let same_ink_de00 = if soft_intake {
-        color::SOFT_SAME_INK_DE00
-    } else {
-        color::SAME_INK_DE00
-    };
-    crate::diag!(
-        "intake",
-        "native alpha: w={w} h={h} edge_width={edge_width:.3} ringing={ringing:.4} soft={soft_intake}"
-    );
+    let gates = front_end::IntakeGates::measure(&rgb, w, h, opts.lossy_intake);
+    gates.report_native(w, h);
+    let soft_intake = gates.soft_intake;
 
-    let ids = ColourIds::of_rgba(&rgb, alpha);
-    let pal = extract_palette_ids(
-        &rgb,
-        alpha,
-        &ids,
-        w,
-        h,
-        opts.merge_distance,
-        opts.max_colors,
-        PaletteEvidence {
-            sigma_noise,
-            lambda: gradient::bic_lambda(w * h),
-            noise_sigmas,
-            same_ink_de00,
-        },
-    );
-    sw.mark("palette");
-    inkvec_core::progress::begin("labels");
-    let mut labels = palette::label(&rgb, alpha, &ids, &pal);
-    drop(ids);
-    if soft_intake {
-        let cap = color::MEASURED_SIGMA_CAP / 255.0;
-        let measured = (regularize::residual_sigma(&rgb, &labels, w, h, &pal)
-            * color::MEASURED_SIGMA_SCALE)
-            .min(cap);
-        sigma_noise = sigma_noise.max(measured);
-    }
+    let (pal, mut labels, sigma_noise) =
+        palette_and_labels(&rgb, alpha, (w, h), opts, sigma_noise, &gates, &mut sw);
     sw.mark("labels");
     inkvec_core::progress::begin("despeckle");
     crate::despeckle(&mut labels, w, h, min_region);
     sw.mark("despeckle");
     inkvec_core::progress::begin("blend_absorb");
     if opts.absorb_blends && !inkvec_core::env::flag("INKVEC_NO_ABSORB") {
-        let px4 = rgba_w(&rgb, alpha);
-        let inks4 = ink_rgba_w(&pal);
-        let absorbed = absorb_blend_slivers(&mut labels, &px4, w, h, &inks4, sigma_noise);
-        let moved = reassign_blend_pixels(&mut labels, &px4, w, h, &inks4, sigma_noise);
-        if absorbed > 0 || moved > 0 {
-            crate::despeckle(&mut labels, w, h, min_region);
-        }
+        absorb_blends(
+            &mut labels,
+            (&rgb, alpha),
+            (w, h),
+            &pal,
+            sigma_noise,
+            min_region,
+        );
     }
     sw.mark("blend_absorb");
     inkvec_core::progress::begin("merge_bands");
-    let (mut fills_by_label, mut label_ink) = if opts.gradients {
-        gradient::bands::merge_gradient_bands_guarded(
-            &mut labels,
-            &rgb,
-            w,
-            h,
-            &pal,
-            sigma_noise,
-            gradient::bic_lambda(w * h),
-            opts.deadline,
-            Some(&same_opacity(&pal)),
-        )
-    } else {
-        (Vec::new(), Vec::new())
-    };
+    let stages = front_end::LabelStages::new(img, &rgb, &pal, sigma_noise, opts);
+    let (mut fills_by_label, mut label_ink) =
+        stages.merge_bands_guarded(&mut labels, Some(&same_opacity(&pal)));
     sw.mark("merge_bands");
     inkvec_core::progress::begin("carve");
-    if opts.gradients && !inkvec_core::env::flag("INKVEC_NO_CARVE") {
-        let carved_from = fills_by_label.len();
-        gradient::carve_residual_features_with_detail_noise(
-            &mut labels,
-            &rgb,
-            w,
-            h,
-            &pal,
-            &mut fills_by_label,
-            &mut label_ink,
-            sigma_noise,
-            gradient::bic_lambda(w * h),
-            min_region.max(2),
-            None,
-            crate::codec_band(opts),
-        );
+    let carved_from = fills_by_label.len();
+    if stages
+        .carve(&mut labels, &mut fills_by_label, &mut label_ink, None)
+        .is_some()
+    {
         name_carved_paint(&labels, &rgb, alpha, &pal, &mut label_ink, carved_from);
     }
     sw.mark("carve");
@@ -1035,59 +964,22 @@ pub fn trace_color(img: &Rgba, opts: &ColorOptions, alpha: &[f32]) -> ColorTrace
     let (labels, face_src) = crate::split_components(&labels, w, h);
     sw.mark("split");
     let n_faces = face_src.len();
-    let face_fill: Vec<gradient::FillFit> = face_src
-        .iter()
-        .map(|&l| {
-            fills_by_label
-                .get(l)
-                .cloned()
-                .unwrap_or_else(|| gradient::FillFit {
-                    model: gradient::FillModel::Flat(
-                        pal.rgb.get(l).copied().unwrap_or([1.0, 1.0, 1.0]),
-                    ),
-                    chi2: 0.0,
-                    params: gradient::PARAMS_FLAT,
-                    cost: 0.0,
-                })
-        })
-        .collect();
-    let face_color: Vec<usize> = face_src
-        .iter()
-        .map(|&l| label_ink.get(l).copied().unwrap_or(l))
-        .collect();
+    let mut face_fill = front_end::face_fills(&face_src, &fills_by_label, &pal, [1.0, 1.0, 1.0]);
+    let face_color = front_end::face_inks(&face_src, &label_ink);
     let face_fade: Vec<Option<Fade>> = face_src
         .iter()
         .map(|&l| fade_of_label.get(l).cloned().flatten())
         .collect();
-    // One artist ink, one hex (`color::snap`): over white, as every fill here is fitted.
-    // A fade's fill is its colour profile and keeps it.
-    let mut face_fill = face_fill;
-    let snapped =
-        color::snap::snap_flat_fills(&labels, w, h, &mut face_fill, &face_color, &pal, |f| {
-            face_fade.get(f).is_some_and(Option::is_some)
-        });
-    let thin = paint_thin_faces_their_ink(
+    settle_fills(
         &labels,
         (w, h),
         (&rgb, alpha),
         &mut face_fill,
         &face_color,
+        &face_fade,
         &pal,
     );
-    crate::diag!(
-        "fills",
-        "native alpha: snapped to their ink's colour: {snapped}; thin faces given their ink: {thin}"
-    );
-    // Where a face meets the ground the boundary is placed by its opacity there: a fade's
-    // rim, a wash's one opacity.
-    let face_alpha: Vec<f32> = face_fade
-        .iter()
-        .zip(&face_color)
-        .map(|(fade, &ink)| match fade {
-            Some(f) => f.rim_alpha(),
-            None => pal.alpha.get(ink).copied().unwrap_or(1.0),
-        })
-        .collect();
+    let face_alpha = rim_alpha(&face_fade, &face_color, &pal);
     let mut tr = crate::finish_color_trace_alpha(
         img,
         opts,
@@ -1107,6 +999,104 @@ pub fn trace_color(img: &Rgba, opts: &ColorOptions, alpha: &[f32]) -> ColorTrace
         tr.face_fade = face_fade;
     }
     tr
+}
+
+/// Stages 2 and 3 of [`trace_color`]: the two-ground palette, then the nearest ink per
+/// pixel, then on a soft intake the measured residual noise raises `σ`. Marks `palette` on
+/// `sw` and opens `labels`; returns the palette, the labels and the noise level.
+fn palette_and_labels(
+    rgb: &[[f32; 3]],
+    alpha: &[f32],
+    (w, h): (usize, usize),
+    opts: &ColorOptions,
+    sigma_noise: f64,
+    gates: &front_end::IntakeGates,
+    sw: &mut Stopwatch,
+) -> (Palette, Vec<u16>, f64) {
+    let mut sigma_noise = sigma_noise;
+    let ids = ColourIds::of_rgba(rgb, alpha);
+    let pal = extract_palette_ids(
+        rgb,
+        alpha,
+        &ids,
+        w,
+        h,
+        opts.merge_distance,
+        opts.max_colors,
+        PaletteEvidence {
+            sigma_noise,
+            lambda: gradient::bic_lambda(w * h),
+            noise_sigmas: gates.noise_sigmas,
+            same_ink_de00: gates.same_ink_de00,
+        },
+    );
+    sw.mark("palette");
+    inkvec_core::progress::begin("labels");
+    let labels = palette::label(rgb, alpha, &ids, &pal);
+    drop(ids);
+    if gates.soft_intake {
+        let cap = color::MEASURED_SIGMA_CAP / 255.0;
+        let measured = (regularize::residual_sigma(rgb, &labels, w, h, &pal)
+            * color::MEASURED_SIGMA_SCALE)
+            .min(cap);
+        sigma_noise = sigma_noise.max(measured);
+    }
+    (pal, labels, sigma_noise)
+}
+
+/// Stage 5 of [`trace_color`], **blend_absorb**, in `[W, a]`: slivers and blend pixels go
+/// back to the inks they are blends of, then despeckle again if anything moved.
+fn absorb_blends(
+    labels: &mut [u16],
+    (rgb, alpha): (&[[f32; 3]], &[f32]),
+    (w, h): (usize, usize),
+    pal: &Palette,
+    sigma_noise: f64,
+    min_region: usize,
+) {
+    let px4 = rgba_w(rgb, alpha);
+    let inks4 = ink_rgba_w(pal);
+    let absorbed = absorb_blend_slivers(labels, &px4, w, h, &inks4, sigma_noise);
+    let moved = reassign_blend_pixels(labels, &px4, w, h, &inks4, sigma_noise);
+    if absorbed > 0 || moved > 0 {
+        crate::despeckle(labels, w, h, min_region);
+    }
+}
+
+/// The face fills of [`trace_color`] settled before the geometry: one artist ink, one hex
+/// (`color::snap`), over white, as every fill here is fitted (a fade's fill is its colour
+/// profile and keeps it); then thin faces painted their ink
+/// ([`paint_thin_faces_their_ink`]).
+fn settle_fills(
+    labels: &[u16],
+    (w, h): (usize, usize),
+    (rgb, alpha): (&[[f32; 3]], &[f32]),
+    face_fill: &mut [gradient::FillFit],
+    face_color: &[usize],
+    face_fade: &[Option<Fade>],
+    pal: &Palette,
+) {
+    let snapped = color::snap::snap_flat_fills(labels, w, h, face_fill, face_color, pal, |f| {
+        face_fade.get(f).is_some_and(Option::is_some)
+    });
+    let thin = paint_thin_faces_their_ink(labels, (w, h), (rgb, alpha), face_fill, face_color, pal);
+    crate::diag!(
+        "fills",
+        "native alpha: snapped to their ink's colour: {snapped}; thin faces given their ink: {thin}"
+    );
+}
+
+/// Where a face meets the ground the boundary is placed by its opacity there: a fade's
+/// rim, a wash's one opacity.
+fn rim_alpha(face_fade: &[Option<Fade>], face_color: &[usize], pal: &Palette) -> Vec<f32> {
+    face_fade
+        .iter()
+        .zip(face_color)
+        .map(|(fade, &ink)| match fade {
+            Some(f) => f.rim_alpha(),
+            None => pal.alpha.get(ink).copied().unwrap_or(1.0),
+        })
+        .collect()
 }
 
 #[cfg(test)]

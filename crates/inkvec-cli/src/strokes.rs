@@ -9,6 +9,7 @@
 
 use crate::args::Args;
 use crate::diag;
+use crate::emit::for_nonzero;
 use crate::pathdata::{emit_decimals, fmt_fitted};
 use inkvec_fit::{multimodel, FitConfig};
 use inkvec_trace::{trace_bilevel, TraceOptions};
@@ -270,6 +271,12 @@ fn residual_fills(
     }
     let mut fills = String::new();
     let mut fill_params = 0.0f64;
+    // Every contour goes into one `d`, wound by nesting depth, as `emit_bilevel` does. Each
+    // contour used to be a `<path>` of its own, so a hole ring was painted as ink: once a
+    // pinch at a saddle cell joins the squares around a background cell, that cell is a
+    // hole, and on `qr_code` two of the checker's empty squares came out black (luminance
+    // error 0.019 -> 0.033 at 128 px).
+    let mut d = String::new();
     if residual_ink >= 8 {
         let (contours, _) = trace_bilevel(
             &residual,
@@ -291,14 +298,17 @@ fn residual_fills(
             if fitted.segments.is_empty() {
                 continue;
             }
-            let mut d = String::new();
+            let before = d.len();
             fmt_fitted(&fitted, true, decimals, &mut d);
-            if d.is_empty() {
+            if d.len() == before {
                 continue;
             }
             fill_params += fitted.params();
-            fills.push_str(&format!("<path d=\"{d}\" fill=\"{ink}\"/>"));
         }
+    }
+    if !d.is_empty() {
+        let (d, rule) = for_nonzero(&d);
+        fills = format!("<path d=\"{d}\" fill=\"{ink}\"{rule}/>");
     }
 
     (fills, fill_params, residual_ink)

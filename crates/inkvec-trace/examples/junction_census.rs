@@ -30,7 +30,7 @@
 use std::collections::HashMap;
 
 use inkvec_core::Point;
-use inkvec_trace::{load_image, trace_color_full, ColorOptions};
+use inkvec_trace::{load_image, trace_color_full, ColorOptions, ColorTrace};
 
 /// Direction a boundary leaves a node, from a few points in so the estimate is not one
 /// pixel of staircase.
@@ -94,58 +94,7 @@ fn main() {
             );
             images += 1;
 
-            let mut at: HashMap<u32, Vec<(f64, f64)>> = HashMap::new();
-            for e in &traced.map.edges {
-                if e.closed {
-                    continue;
-                }
-                if let Some(d) = leaving(&e.points, true) {
-                    at.entry(e.start_node).or_default().push(d);
-                }
-                if let Some(d) = leaving(&e.points, false) {
-                    at.entry(e.end_node).or_default().push(d);
-                }
-            }
-
-            for (_, dirs) in at {
-                if dirs.len() < 2 {
-                    continue;
-                }
-                *degree.entry(dirs.len()).or_default() += 1;
-                total += 1;
-                // The through pair: the two that most nearly continue each other.
-                let (mut best, mut pair) = (0.0f64, (0usize, 1usize));
-                for i in 0..dirs.len() {
-                    for j in i + 1..dirs.len() {
-                        let a = angle_between(dirs[i], dirs[j]);
-                        if a > best {
-                            best = a;
-                            pair = (i, j);
-                        }
-                    }
-                }
-                // How far the remaining boundaries sit from that through direction. A
-                // stem at 90 degrees is an ordinary T; one lying along it is a taper.
-                let through = dirs[pair.0];
-                let mut off = 90.0f64;
-                for (k, d) in dirs.iter().enumerate() {
-                    if k == pair.0 || k == pair.1 {
-                        continue;
-                    }
-                    let a = angle_between(through, *d);
-                    // Distance from parallel, in either sense.
-                    off = off.min(a.min(180.0 - a));
-                }
-                let b = match off {
-                    o if o < 10.0 => 0,
-                    o if o < 20.0 => 1,
-                    o if o < 30.0 => 2,
-                    o if o < 45.0 => 3,
-                    o if o < 70.0 => 4,
-                    _ => 5,
-                };
-                buckets[b] += 1;
-            }
+            census(&traced, &mut buckets, &mut total, &mut degree);
         }
     }
 
@@ -171,4 +120,67 @@ fn main() {
     let mut d: Vec<_> = degree.into_iter().collect();
     d.sort();
     println!("  junction degree: {d:?}");
+}
+
+/// Add one traced image's junctions to the census: per junction where two or more open
+/// boundaries meet, its degree, and the bucket of how far the branching boundaries lie
+/// from the through direction.
+fn census(
+    traced: &ColorTrace,
+    buckets: &mut [usize; 6],
+    total: &mut usize,
+    degree: &mut HashMap<usize, usize>,
+) {
+    let mut at: HashMap<u32, Vec<(f64, f64)>> = HashMap::new();
+    for e in &traced.map.edges {
+        if e.closed {
+            continue;
+        }
+        if let Some(d) = leaving(&e.points, true) {
+            at.entry(e.start_node).or_default().push(d);
+        }
+        if let Some(d) = leaving(&e.points, false) {
+            at.entry(e.end_node).or_default().push(d);
+        }
+    }
+
+    for (_, dirs) in at {
+        if dirs.len() < 2 {
+            continue;
+        }
+        *degree.entry(dirs.len()).or_default() += 1;
+        *total += 1;
+        // The through pair: the two that most nearly continue each other.
+        let (mut best, mut pair) = (0.0f64, (0usize, 1usize));
+        for i in 0..dirs.len() {
+            for j in i + 1..dirs.len() {
+                let a = angle_between(dirs[i], dirs[j]);
+                if a > best {
+                    best = a;
+                    pair = (i, j);
+                }
+            }
+        }
+        // How far the remaining boundaries sit from that through direction. A
+        // stem at 90 degrees is an ordinary T; one lying along it is a taper.
+        let through = dirs[pair.0];
+        let mut off = 90.0f64;
+        for (k, d) in dirs.iter().enumerate() {
+            if k == pair.0 || k == pair.1 {
+                continue;
+            }
+            let a = angle_between(through, *d);
+            // Distance from parallel, in either sense.
+            off = off.min(a.min(180.0 - a));
+        }
+        let b = match off {
+            o if o < 10.0 => 0,
+            o if o < 20.0 => 1,
+            o if o < 30.0 => 2,
+            o if o < 45.0 => 3,
+            o if o < 70.0 => 4,
+            _ => 5,
+        };
+        buckets[b] += 1;
+    }
 }

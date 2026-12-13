@@ -179,11 +179,13 @@ pub fn trace(field: &CoverageField) -> Vec<Polyline> {
                         &[(Side::Left, Side::Top), (Side::Right, Side::Bottom)]
                     }
                 }
+                // Mirror of case 5: joined is the case-14 and case-11 segments (the
+                // outside corners cut off), separated is the case-2 and case-8 segments.
                 10 => {
                     if saddle_inside {
-                        &[(Side::Top, Side::Right), (Side::Bottom, Side::Left)]
-                    } else {
                         &[(Side::Top, Side::Left), (Side::Bottom, Side::Right)]
+                    } else {
+                        &[(Side::Top, Side::Right), (Side::Bottom, Side::Left)]
                     }
                 }
                 c => segments_for(c),

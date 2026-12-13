@@ -68,6 +68,8 @@
 //! "over"s. Simulated on the gate set, the answers it has to look up cost 2% (push order)
 //! to 8% (pull order) of the residual work the bounds save.
 
+mod line_price;
+
 use super::*;
 use crate::candidates::{
     best_cubic_bounded, free_cubic_enabled, Abandon, ArcSpan, EllipseSpan, FreeFit, G1Fit,
@@ -454,33 +456,6 @@ impl<'a> SpanScorer<'a> {
         } else {
             Bound::NONE
         }
-    }
-
-    /// The line's price with one chord length and the precomputed tangent lengths.
-    #[inline]
-    fn line_cost(&self, i: usize, j: usize, chi2: f64) -> f64 {
-        let lambda = self.cfg.lambda;
-        let chord = self.pts[j] - self.pts[i];
-        let length = chord.norm();
-        let corner = |a, b, na, nb| {
-            let cosine = crate::tangents::turn_cosine(a, b, na, nb);
-            if cosine.is_some_and(|c| c < self.full_corner_cosine)
-                && self.break_radians > 0.0
-                && self.break_radians <= std::f64::consts::PI
-            {
-                return lambda;
-            }
-            let fraction = cosine.map_or(0.0, f64::acos) / self.break_radians;
-            lambda * (fraction * fraction).min(1.0)
-        };
-        let mut breaks = 0.0;
-        if i > 0 || self.joins_at_ends {
-            breaks += corner(self.tan.outgoing[i], chord, self.outgoing[i].length, length);
-        }
-        if j + 1 < self.pts.len() || self.joins_at_ends {
-            breaks += corner(chord, self.tan.incoming[j], length, self.incoming[j].length);
-        }
-        0.5 * chi2 + lambda * PARAMS_LINE + breaks
     }
 
     /// An ellipse is asked about only where a circle has not already described the span
@@ -1133,38 +1108,6 @@ mod tests {
         }
         let n = pts.len();
         Polyline::new(pts, vec![0.35; n], false)
-    }
-
-    #[test]
-    fn cached_line_prices_match_direct_prices_bit_for_bit() {
-        let pts = [
-            Point::new(0.0, 0.0),
-            Point::new(0.0, 0.0),
-            Point::new(1.0, 0.0),
-            Point::new(1.0, 1.0),
-        ];
-        let sigma = [0.5; 4];
-        let cfg = FitConfig::default();
-        let pre = Prefix::new(&pts, &sigma);
-        let degrees = G1_BREAK_DEGREES;
-        let directions = [degrees - 1e-10, degrees, degrees + 1e-10, 180.0].map(|deg| Vec2 {
-            x: deg.to_radians().cos(),
-            y: deg.to_radians().sin(),
-        });
-        let tan = Tangents {
-            incoming: directions.to_vec(),
-            outgoing: directions.to_vec(),
-        };
-        for closed in [false, true] {
-            let scoring = SpanScorer::new(&pts, &sigma, &tan, &pre, &cfg, closed);
-            for j in 1..pts.len() {
-                for i in 0..j {
-                    let chi2 = pre.chi2_line(i, j);
-                    let direct = line_cost_terms(&pts, &tan, i, j, chi2, &cfg, closed);
-                    assert_eq!(scoring.line_cost(i, j, chi2).to_bits(), direct.to_bits());
-                }
-            }
-        }
     }
 
     /// A deterministic pseudo-random stream in `[0, 1)`.

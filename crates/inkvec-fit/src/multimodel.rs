@@ -121,8 +121,12 @@ pub use crate::tangents::{
 use crate::{adjust_vertices_at, FitConfig, FittedPath, Segmentation, PARAMS_LINE};
 use inkvec_core::{Point, Polyline, Vec2};
 
+mod closed;
 mod limits;
 mod scan;
+#[cfg(test)]
+use closed::open_at;
+use closed::solve_closed;
 pub use limits::optimal_multimodel_forced;
 pub(crate) use limits::Limits;
 use scan::{SpanScorer, Table};
@@ -1286,123 +1290,6 @@ fn solve_and_refine(
         );
     }
     (sol, path)
-}
-
-// --- closed loops -----------------------------------------------------------------
-
-/// Open a closed polyline at `cut`, duplicating the cut vertex at the end, with the
-/// wrapped tangent estimates re-indexed to match.
-///
-/// The result has `n + 1` points: index `k` is original index `(cut + k) mod n`.
-fn open_at(poly: &Polyline, tan: &Tangents, cut: usize) -> (Polyline, Tangents) {
-    let n = poly.len();
-    let mut points = Vec::with_capacity(n + 1);
-    let mut sigma = Vec::with_capacity(n + 1);
-    let mut incoming = Vec::with_capacity(n + 1);
-    let mut outgoing = Vec::with_capacity(n + 1);
-    for k in 0..=n {
-        let i = (cut + k) % n;
-        points.push(poly.points[i]);
-        sigma.push(poly.sigma[i]);
-        incoming.push(tan.incoming[i]);
-        outgoing.push(tan.outgoing[i]);
-    }
-    (
-        // Marked closed so vertex adjustment treats the cut as a join.
-        Polyline::new(points, sigma, true),
-        Tangents { incoming, outgoing },
-    )
-}
-
-/// Closed loops: cut, solve the open problem, and try once more from a better cut.
-///
-/// The true optimum is a minimum-cost *cycle*; fixing a cut vertex is an approximation
-/// that can cost one segment when the cut lands mid-curve (a rounded rectangle cut in
-/// the middle of a fillet needs an extra cubic for that fillet). Two mitigations, both
-/// heuristic: the first cut is placed at the sharpest corner when there is one, and
-/// otherwise at the point farthest from the centroid; then the program is run again
-/// from the chosen vertex farthest from that cut — a vertex of a near-optimal solution
-/// is a far better cut than an arbitrary point — and the cheaper result is kept.
-/// Potrace solves the cyclic problem exactly; that remains future work.
-///
-/// The cut vertex itself is charged its [`vertex_cost`], which the opened program cannot
-/// see. Returned vertex indices refer to `poly` (the cut appears at both ends).
-///
-/// With forced vertices in `lim` there is no heuristic: the loop is cut at the first forced
-/// vertex, which every admissible solution has, so the opened program's optimum is the
-/// cycle's, and it is solved once ([`optimal_multimodel_forced`]). The other forced
-/// vertices become indices of the opened polyline, `(f − cut) mod n`.
-fn solve_closed(poly: &Polyline, cfg: &FitConfig, lim: &Limits) -> MultimodelFit {
-    let n = poly.len();
-    let tan = estimate_tangents(poly, cfg);
-
-    let run_limited = |cut: usize, lim: &Limits| -> MultimodelFit {
-        let (opened, otan) = open_at(poly, &tan, cut);
-        let (sol, path) = solve_and_refine(&opened, &otan, cfg, true, lim);
-        MultimodelFit {
-            path,
-            vertices: sol.vertices.iter().map(|&i| (cut + i) % n).collect(),
-            kinds: sol.kinds,
-            cost: sol.cost + vertex_cost(&tan, cut, cfg),
-        }
-    };
-    if let Some(&cut) = lim.forced.first() {
-        // Opened index of original `f` is `(f + n − cut) mod n`; the cut itself is 0 (and n).
-        let mut forced: Vec<usize> = lim
-            .forced
-            .iter()
-            .map(|&f| (f + n - cut) % n)
-            .filter(|&f| f > 0)
-            .collect();
-        forced.sort_unstable();
-        let opened = Limits {
-            max_span: lim.max_span,
-            forced,
-        };
-        return run_limited(cut, &opened);
-    }
-
-    // `total_cmp` orders these angles (in [0, π], never negative zero) and distances
-    // exactly as `partial_cmp` does, and gives NaN an order instead of a panic.
-    let sharpest = (0..n)
-        .max_by(|&a, &b| {
-            turn_angle(tan.incoming[a], tan.outgoing[a])
-                .total_cmp(&turn_angle(tan.incoming[b], tan.outgoing[b]))
-        })
-        .unwrap_or(0);
-    let cut1 = if turn_angle(tan.incoming[sharpest], tan.outgoing[sharpest]) >= g1_break_radians() {
-        sharpest
-    } else {
-        let cx = poly.points.iter().map(|p| p.x).sum::<f64>() / n as f64;
-        let cy = poly.points.iter().map(|p| p.y).sum::<f64>() / n as f64;
-        let c = Point::new(cx, cy);
-        (0..n)
-            .max_by(|&a, &b| poly.points[a].dist(c).total_cmp(&poly.points[b].dist(c)))
-            .unwrap_or(0)
-    };
-
-    let run = |cut: usize| -> MultimodelFit { run_limited(cut, lim) };
-
-    let first = run(cut1);
-    let circ = |a: usize, b: usize| -> usize {
-        let d = (a + n - b) % n;
-        d.min(n - d)
-    };
-    let cut2 = first
-        .vertices
-        .iter()
-        .copied()
-        .max_by_key(|&v| circ(v, cut1))
-        .unwrap_or(cut1);
-    if cut2 == cut1 {
-        return first;
-    }
-    let second = run(cut2);
-    if second.cost < first.cost {
-        second
-    } else {
-        first
-    }
 }
 
 // --- evaluation -------------------------------------------------------------------

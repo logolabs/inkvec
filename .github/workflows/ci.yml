@@ -36,7 +36,8 @@ jobs:
 
   gate:
     # The 246-icon screen set under Quality and Fast at 128 px, 512 px and 512 px flattened
-    # onto white, each condition's dE00, turning and parameter ratio judged against the
+    # onto white, each condition's dE00, turning and parameter ratio (and, since 2026-12-11,
+    # the tracer's wall time, normalised by a calibration workload) judged against the
     # per-icon baseline for this platform (bench/gate/baselines/linux-x86_64.json) by a
     # paired bootstrap non-inferiority rule; see bench/ci_gate.py. Until that file is
     # committed the gate runs the 09-19 rule against bench/gate/baseline.json. Either way

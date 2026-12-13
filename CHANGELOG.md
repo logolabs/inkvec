@@ -7,10 +7,25 @@ API in particular should be treated as unstable release to release).
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-12-13
+
 ### Fixed
 
+- **`--strokes` no longer paints the holes of its leftover fill as ink.** The fill that covers what the centrelines miss wrote each traced contour as a filled path of its own, so a hole ring (the counter of an `O`) was painted solid. All leftover contours now go into one path written for the nonzero rule, as `--bilevel` already did. On 492 traces, `--strokes` mean error −0.0045 (26 better, 9 worse, worst +0.00007), `openmoji/1F195` 0.231 → 0.012.
+- **Marching squares resolves its saddle case 10 the same way as case 5.** The two saddles were joined in opposite senses, so mirrored inputs traced differently. Only `--bilevel` and the `--strokes` leftover fill use this tracer; the regression gate is byte-identical.
+- **A diverged ellipse fit can no longer hang `canonical_angle`.** Its normalisation loops took `|angle|/π` steps, and Levenberg–Marquardt on a near-straight ring had let the angle run off to −5.3e14 rad (about 39 hours of looping; an infinite angle never left the loop). A non-finite angle is now returned unchanged, and one beyond 1e6 rad is first reduced by `%`; every angle seen in practice is normalised bit for bit as before.
 - **`--editability` is fast again.** 0.3.1 prices every candidate edit with an exact `χ²` both ways between the curve and the evidence, and both nearest-point searches scanned every piece: an arc enters the point-to-curve term as chords every 0.02 px, so a ring of arcs was thousands of pieces measured against each of its points, twice per candidate edit. `lucide/bug` took 53 s where 0.3.0 took 1.05 s. Both searches now walk bounding boxes over runs of consecutive pieces, nearer first, and skip a run whose box is already further than the best piece found (`inkvec_fit::nearest`, the branch-and-bound search of Friedman, Bentley & Finkel, ACM TOMS 1977). The boxes are grown and the bounds shrunk past rounding, so a skipped piece can never have been the minimum, and the minimum of a set of floats does not depend on the order it is taken in: the output is byte-identical to 0.3.1 (65 screen icons at 512 px opaque, Quality with and without `--editability`, 65/65 each).
   - With `--editability`, on those 65 icons: median 1.15 → 0.43 s, mean 3.14 → 0.51 s, slowest 53.0 → 1.25 s (`lucide/bug`; `twemoji/1f42b` 17.3 → 0.68 s, `lucide/bath` 13.7 → 0.61 s). In a separate run, 0.3.0 took 0.39 s median and 0.47 s mean, this build 0.51 s and 0.60 s. Plain Quality is unchanged (0.34 s median both ways).
+
+### Security
+
+- Lockfile updates for the RustSec advisories open against 0.3.1 (among them rustls 0.23.48, rustls-webpki 0.103.17, tokio 1.54.1, url 2.5.9). Inkvec Studio moves to `zip` 9, which fixes RUSTSEC-2026-0367, -0368, -0429, -0545, -0547 and -0548.
+
+### Development
+
+- **The regression gate also gates trace time.** Each icon's wall time goes into the baseline, compared as a geometric mean against a calibration workload so a faster or slower machine cancels out; a build more than 25 % slower in Quality (40 % in Fast, whose times are dominated by process start) fails. Faster builds never move the baseline. Inactive in CI until the Linux baseline is re-recorded there.
+- CI runs on pinned runner images (`ubuntu-24.04`, `macos-15`): `ubuntu-latest` moved to 26.04, whose libm changes the contract hashes, and `macos-14` was retired.
+- Clippy's pedantic `too_many_lines`, `too_many_arguments` and `type_complexity` are at zero (the colour front end shared by three entry points lives once, in `inkvec-trace`'s `front_end`), and the quality budget holds them there. Output is byte-identical (1968 of 1968 gate traces).
 
 ## [0.3.1] - 2026-10-13
 

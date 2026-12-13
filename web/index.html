@@ -209,9 +209,11 @@ html.framed .top{box-shadow:0 -6px 0 var(--void),inset 0 1px 0 rgba(201,117,74,.
 </section>
 
 <section class="sec" id="new">
-  <h2>What's new in 0.3.1</h2>
-  <p class="lede">With editability on, a trace is drawn more the way artists draw, and on a JPEG the edges land closer to the artist's. 0.3.0 brought traces closer to what the artist drew in every mode and condition, and much closer on the resized JPEGs and screenshots logos usually arrive as.</p>
+  <h2>What's new in 0.3.2</h2>
+  <p class="lede">Editability is fast again, and the centreline mode no longer fills the holes of its leftover shapes. 0.3.1 drew traces more the way artists draw, and 0.3.0 brought them closer to what the artist drew in every mode and condition.</p>
   <div class="newgrid">
+    <div class="new"><span class="tag">Speed</span><h3>Editability without the wait</h3><p>Pricing each edit measured every curve against every point. The searches now skip whole runs of the curve at once, with the same result to the byte: the slowest screen icon went from 53 s to 1.25 s, and a large 1200 px image from 93 s to 4.4 s.</p></div>
+    <div class="new"><span class="tag">Strokes</span><h3>Holes stay holes</h3><p>With strokes detected, the fill for what the centrelines miss painted the inside of a letter O solid. It is now drawn as one shape with its holes cut out.</p></div>
     <div class="new"><span class="tag">Editing</span><h3>Every edit has to pay for itself</h3><p>With editability on, a smooth join, a node at an extreme or an arc rewritten as cubics is kept only when the numbers it saves outweigh the fit it costs. The bonus each kind of edit receives was learned from the artists' own files. Against the plain trace, edge placement improves by up to 0.9%, and the drawing is 8 to 9% closer to the artists' by a battery of 28 drawing statistics.</p></div>
     <div class="new"><span class="tag">Noisy input</span><h3>Edges on a JPEG</h3><p>The boundary solve fitted edges to the codec's ringing. On a lossy image that is not restored it is now skipped. On icons resized and saved at quality 80, edges sit 7% closer to the artist's and Quality's dE00 is 5.6% lower.</p></div>
     <div class="new"><span class="tag">Fidelity</span><h3>Closer to the artist's file</h3><p>Quality's colour difference from the artist's own file (dE00) is 12.5% lower at 128 px, 12.1% at 512 px and 15.2% at 512 px on an opaque ground; Fast's is 9 to 12% lower. Quality also writes fewer parameters: 1.32 per artist parameter at 512 px opaque, down from 1.96.</p></div>

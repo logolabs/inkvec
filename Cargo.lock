@@ -4140,6 +4140,7 @@ dependencies = [
 name = "inkvec-fit"
 version = "0.3.2"
 dependencies = [
+ "arrayvec",
  "inkvec-core",
  "kurbo",
  "rayon",
@@ -4201,6 +4202,7 @@ version = "0.3.2"
 dependencies = [
  "inkvec-core",
  "inkvec-fit",
+ "kurbo",
  "rayon",
  "roxmltree",
  "svgtypes",

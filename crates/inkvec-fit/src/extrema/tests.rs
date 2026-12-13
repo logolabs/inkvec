@@ -268,3 +268,18 @@ fn distance_to_an_arc_is_through_its_centre_inside_and_to_its_ends_outside() {
             < 1e-9
     );
 }
+
+#[test]
+fn host_math_extrema_distance_to_cubic() {
+    let start = Point::new(0.0, 0.0);
+    let end = Point::new(8.0, 0.0);
+    let cubic = Segment::Cubic(Point::new(0.0, 6.0), Point::new(8.0, 6.0), end);
+    // The top of the symmetric cubic is (4, 4.5). The query is one pixel
+    // above it, so the interior nearest point must win over the endpoints.
+    let distance = dist2_to(&cubic, start, Point::new(4.0, 5.5));
+    assert!(
+        (distance - 1.0).abs() < 1e-8,
+        "distance squared: {distance}"
+    );
+    println!("inkvec-fit-value: {:016x}", distance.to_bits());
+}

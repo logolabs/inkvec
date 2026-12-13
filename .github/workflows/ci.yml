@@ -141,6 +141,8 @@ jobs:
           components: clippy
       - uses: Swatinem/rust-cache@v2
       - run: cargo clippy --workspace --all-targets -- -D clippy::correctness -D clippy::suspicious
+      - name: Deterministic math in production code
+        run: cargo clippy --workspace --lib --bins -- -D clippy::disallowed_methods
 
   docs:
     name: docs

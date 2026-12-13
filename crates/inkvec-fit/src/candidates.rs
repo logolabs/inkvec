@@ -29,10 +29,11 @@
 //! costs O(1) in the span length (or O([`MAX_RESIDUAL_SAMPLES`]) for a cubic's
 //! residual), which is what keeps the dynamic program O(n²).
 
+use crate::kurbo_math::{factor_quartic_inner, solve_cubic};
 use crate::tangents::{break_cost, turn_angle, Tangents};
 use crate::{FitConfig, PARAMS_LINE};
 use inkvec_core::{math::DetMath, Point, Vec2};
-use kurbo::common::{factor_quartic_inner, solve_cubic, solve_quadratic};
+use kurbo::common::solve_quadratic;
 
 mod bounded;
 pub(crate) use bounded::{best_cubic_bounded, Abandon, G1Fit};
@@ -1437,77 +1438,4 @@ fn ellipse_end_tangents(frame: &crate::curves::ArcFrame) -> Option<(Vec2, Vec2)>
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_unit_and_edge_terms() {
-        let v = Vec2 { x: 3.0, y: 4.0 };
-        let u = unit(v).unwrap();
-        assert!((u.norm() - 1.0).abs() < 1e-9);
-        assert!((u.x - 0.6).abs() < 1e-9);
-        assert!((u.y - 0.8).abs() < 1e-9);
-
-        let (a, x, y) = edge_terms(Point::new(0.0, 0.0), Point::new(2.0, 2.0));
-        assert!(a > 0.0 && x > 0.0 && y > 0.0);
-    }
-
-    #[test]
-    fn test_circle_prefix_and_bow_penalty() {
-        let pts = vec![
-            Point::new(0.0, 0.0),
-            Point::new(1.0, 1.0),
-            Point::new(2.0, 0.0),
-        ];
-        let sigmas = vec![0.1, 0.1, 0.1];
-        let pre = CirclePrefix::new(&pts, &sigmas);
-        let fit = pre.fit(0, 2);
-        assert!(fit.is_some());
-
-        let penalty = bow_penalty(10.0, 1.0, 5);
-        assert!(penalty > 0.0);
-    }
-
-    #[test]
-    fn test_dist2_lanes_is_dist2_from_bit_for_bit() {
-        let mut st = 3u64;
-        let mut rnd = || {
-            st = st
-                .wrapping_mul(6_364_136_223_846_793_005)
-                .wrapping_add(1_442_695_040_888_963_407);
-            (st >> 11) as f64 / (1u64 << 53) as f64
-        };
-        for case in 0..400 {
-            let mut pt = || Point::new(40.0 * rnd() - 20.0, 40.0 * rnd() - 20.0);
-            let (p0, p1, p2, p3) = (pt(), pt(), pt(), pt());
-            // Degenerate curves too: every control point on one spot (a vanishing
-            // derivative everywhere), and cusps where two coincide.
-            let cb = match case % 5 {
-                0 => Cubic {
-                    p0,
-                    p1: p0,
-                    p2: p0,
-                    p3: p0,
-                },
-                1 => Cubic { p0, p1: p0, p2, p3 },
-                _ => Cubic { p0, p1, p2, p3 },
-            };
-            let mut p = [Point::new(0.0, 0.0); LANES];
-            let mut t = [0.0; LANES];
-            for q in 0..LANES {
-                p[q] = Point::new(40.0 * rnd() - 20.0, 40.0 * rnd() - 20.0);
-                // Starts outside [0, 1] and exactly on its ends as well as inside it.
-                t[q] = match (case + q) % 4 {
-                    0 => 0.0,
-                    1 => 1.0,
-                    2 => 1.4 * rnd() - 0.2,
-                    _ => rnd(),
-                };
-            }
-            let lanes = cb.dist2_lanes(&p, &t);
-            for q in 0..LANES {
-                assert_eq!(lanes[q].to_bits(), cb.dist2_from(p[q], t[q]).to_bits());
-            }
-        }
-    }
-}
+mod tests;

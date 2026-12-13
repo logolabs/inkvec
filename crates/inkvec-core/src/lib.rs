@@ -25,13 +25,15 @@
 //! Coordinates throughout are in pixels of the input raster, `x` to the right and `y`
 //! down, as `f64`.
 
-use crate::math::DetMath;
 pub mod env;
 pub mod likelihood;
+#[doc(hidden)]
 pub mod math;
 pub mod noise;
 pub mod predicates;
 pub mod progress;
+
+use crate::math::DetMath;
 
 /// A point in image space, in pixel units. Sub-pixel positions are the normal case.
 #[derive(Debug, Clone, Copy, PartialEq)]

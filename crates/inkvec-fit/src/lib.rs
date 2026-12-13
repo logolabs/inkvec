@@ -108,6 +108,7 @@ pub mod cost;
 pub mod curves;
 pub mod extrema;
 pub mod harmonize;
+mod kurbo_math;
 pub mod merge;
 pub mod multimodel;
 pub mod nearest;

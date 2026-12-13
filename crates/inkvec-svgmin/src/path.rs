@@ -6,6 +6,8 @@ use inkvec_core::math::DetMath;
 use inkvec_core::Point;
 use inkvec_fit::curves::Segment;
 
+mod arcs;
+
 /// One segment of a source path, absolute, with its start point.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Src {
@@ -138,72 +140,74 @@ pub(crate) struct Subpath {
 /// Parse a `d` attribute into absolute subpaths of lines and cubics. Arcs and quadratics
 /// become cubics (the arc conversion is the only lossy step, at ~1e-6 of the radius).
 ///
-/// `svgtypes`' simplifying parser resolves relative, `H`/`V`, smooth and arc commands; a
-/// quadratic with control point `q` is raised exactly to the cubic with controls
-/// `p0 + 2/3·(q − p0)` and `p + 2/3·(q − p)`. Zero-length lines are dropped, a `Z` adds the
-/// closing line when the pen is away from the start, and a subpath with no segments (a bare
-/// `M`) is not returned. Fails with the parser's message on malformed data.
+/// Resolve commands with the same parser as the compact writer and expand arcs
+/// at the fitter's 0.1 px tolerance.
 pub(crate) fn parse_d(d: &str) -> Result<Vec<Subpath>, String> {
-    use svgtypes::SimplePathSegment as S;
-    let mut out: Vec<Subpath> = Vec::new();
-    let mut cur: Vec<Src> = Vec::new();
-    let mut start = Point::new(0.0, 0.0);
-    let mut pen = start;
-    let flush = |cur: &mut Vec<Src>, out: &mut Vec<Subpath>, closed: bool| {
-        if !cur.is_empty() {
-            out.push(Subpath {
-                segs: std::mem::take(cur),
-                closed,
-            });
-        }
-    };
-    for seg in svgtypes::SimplifyingPathParser::from(d) {
-        match seg.map_err(|e| format!("bad path data: {e}"))? {
-            S::MoveTo { x, y } => {
-                flush(&mut cur, &mut out, false);
-                start = Point::new(x, y);
-                pen = start;
-            }
-            S::LineTo { x, y } => {
-                let p = Point::new(x, y);
-                if p.dist(pen) > 1e-12 {
-                    cur.push(Src::Line(pen, p));
-                }
-                pen = p;
-            }
-            S::CurveTo {
-                x1,
-                y1,
-                x2,
-                y2,
-                x,
-                y,
+    Ok(parse_d_written(d)?
+        .into_iter()
+        .map(to_source_path)
+        .filter(|path| !path.segs.is_empty())
+        .collect())
+}
+
+fn to_source_path(written: WrittenSubpath) -> Subpath {
+    let mut segs = Vec::with_capacity(written.segs.len());
+    let mut pen = written.start;
+    for segment in written.segs {
+        match segment {
+            Segment::Line(end) => segs.push(Src::Line(pen, end)),
+            Segment::Cubic(c1, c2, end) => segs.push(Src::Cubic(pen, c1, c2, end)),
+            Segment::Arc {
+                rx,
+                ry,
+                phi,
+                large_arc,
+                sweep,
+                end,
             } => {
-                let p = Point::new(x, y);
-                cur.push(Src::Cubic(pen, Point::new(x1, y1), Point::new(x2, y2), p));
-                pen = p;
-            }
-            S::Quadratic { x1, y1, x, y } => {
-                let (q, p) = (Point::new(x1, y1), Point::new(x, y));
-                let c1 = Point::new(
-                    pen.x + 2.0 / 3.0 * (q.x - pen.x),
-                    pen.y + 2.0 / 3.0 * (q.y - pen.y),
-                );
-                let c2 = Point::new(p.x + 2.0 / 3.0 * (q.x - p.x), p.y + 2.0 / 3.0 * (q.y - p.y));
-                cur.push(Src::Cubic(pen, c1, c2, p));
-                pen = p;
-            }
-            S::ClosePath => {
-                if pen.dist(start) > 1e-9 && !cur.is_empty() {
-                    cur.push(Src::Line(pen, start));
-                }
-                flush(&mut cur, &mut out, true);
-                pen = start;
+                append_arc(&mut segs, pen, end, (rx, ry), phi, large_arc, sweep);
             }
         }
+        pen = segment.end();
     }
-    flush(&mut cur, &mut out, false);
-    Ok(out)
+    Subpath {
+        segs,
+        closed: written.closed,
+    }
+}
+
+fn append_arc(
+    segs: &mut Vec<Src>,
+    mut start: Point,
+    end: Point,
+    (rx, ry): (f64, f64),
+    phi: f64,
+    large_arc: bool,
+    sweep: bool,
+) {
+    let input = kurbo::SvgArc {
+        from: kurbo::Point::new(start.x, start.y),
+        to: kurbo::Point::new(end.x, end.y),
+        radii: kurbo::Vec2::new(rx, ry),
+        x_rotation: phi,
+        large_arc,
+        sweep,
+    };
+    let Some(arc) = arcs::from_svg_arc(&input) else {
+        segs.push(Src::Line(start, end));
+        return;
+    };
+    let count = segs.len();
+    let point = |p: kurbo::Point| Point::new(p.x, p.y);
+    arcs::for_each_cubic(arc, |c1, c2, p| {
+        segs.push(Src::Cubic(start, point(c1), point(c2), point(p)));
+        start = point(p);
+    });
+    // The next SVG command begins at the declared endpoint, including if arc
+    // arithmetic rounded the cubic endpoint by a few ULPs.
+    if let Some(Src::Cubic(_, _, _, p)) = segs.get_mut(count..).and_then(|arc| arc.last_mut()) {
+        *p = end;
+    }
 }
 /// A subpath as it was written, for respelling only: absolute, with arcs kept as arcs.
 ///
@@ -569,6 +573,50 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn refit_arcs_match_the_reference_geometry_and_join_exactly() {
+        use svgtypes::SimplePathSegment as S;
+
+        for d in [
+            "M9 42 a25 18 15 0 1 65 -3 l10 5",
+            "M9 42 A25 18 15 1 0 74 39 L84 44",
+            "M9 42 A2 1 45 0 1 74 39 L84 44",
+        ] {
+            let src = parse_d(d).unwrap().remove(0);
+            let expected: Vec<_> = svgtypes::SimplifyingPathParser::from(d)
+                .map(Result::unwrap)
+                .collect();
+            assert_eq!(src.segs.len() + 1, expected.len(), "{d}");
+            for (segment, reference) in src.segs.iter().zip(&expected[1..]) {
+                match (segment, reference) {
+                    (
+                        Src::Cubic(_, c1, c2, end),
+                        S::CurveTo {
+                            x1,
+                            y1,
+                            x2,
+                            y2,
+                            x,
+                            y,
+                        },
+                    ) => {
+                        assert!(c1.dist(Point::new(*x1, *y1)) < 1e-9);
+                        assert!(c2.dist(Point::new(*x2, *y2)) < 1e-9);
+                        assert!(end.dist(Point::new(*x, *y)) < 1e-9);
+                    }
+                    (Src::Line(start, end), S::LineTo { x, y }) => {
+                        assert_eq!(*start, Point::new(74.0, 39.0));
+                        assert_eq!(*end, Point::new(84.0, 44.0));
+                        assert!(end.dist(Point::new(*x, *y)) < 1e-9);
+                    }
+                    pair => panic!("{d}: {pair:?}"),
+                }
+            }
+        }
+        let degenerate = parse_d("M1 2 A0 10 0 0 0 4 5 A10 10 0 0 0 4 5").unwrap();
+        assert!(matches!(degenerate[0].segs.as_slice(), [Src::Line(_, _)]));
     }
 
     /// Arcs come through as arcs, with their end resolved to absolute and their rotation in

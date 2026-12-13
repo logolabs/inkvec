@@ -6,8 +6,8 @@
 //! cascades through contour tracing and curve fitting and breaks exact SVG contract hashes
 //! across runner updates.
 //!
-//! Routing elementary math through `libm` keeps results identical across `libm.so.6`
-//! versions and platforms.
+//! Routing these operations through Rust `libm` removes their dependence on the
+//! system math library. This module is shared internally by the Inkvec crates.
 
 /// Extension trait providing deterministic, pure-Rust `libm`-backed transcendental math
 /// on `f64` and `f32`.
@@ -36,6 +36,8 @@ pub trait DetMath: Copy {
     fn det_exp(self) -> Self;
     /// Natural logarithm `ln(self)`.
     fn det_ln(self) -> Self;
+    /// Base-2 logarithm `log2(self)`.
+    fn det_log2(self) -> Self;
     /// Base-10 logarithm `log10(self)`.
     fn det_log10(self) -> Self;
     /// Floating-point power `self^n`.
@@ -103,6 +105,11 @@ impl DetMath for f64 {
     #[inline]
     fn det_ln(self) -> Self {
         libm::log(self)
+    }
+
+    #[inline]
+    fn det_log2(self) -> Self {
+        libm::log2(self)
     }
 
     #[inline]
@@ -180,6 +187,11 @@ impl DetMath for f32 {
     #[inline]
     fn det_ln(self) -> Self {
         libm::logf(self)
+    }
+
+    #[inline]
+    fn det_log2(self) -> Self {
+        libm::log2f(self)
     }
 
     #[inline]

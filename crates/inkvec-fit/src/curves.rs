@@ -6,12 +6,10 @@
 //! cubics track the same circle to about 0.02% error. The segmentation was already
 //! optimal; it was optimal over the wrong alphabet.
 //!
-//! We do not implement the fitting. `kurbo::fit_to_bezpath_opt` computes optimal
-//! subdivision points and is, by its author's assessment, the best implementation in
-//! either the literature or shipping products: it works to an approximate Fréchet
-//! distance (orientation-preserving, unlike Hausdorff), and it solves the G1 control-arm
-//! problem in closed form via a quartic rather than iterating — which sidesteps the three
-//! local minima that make Schneider's Graphics Gems algorithm get stuck.
+//! The fitter adapts Kurbo's optimal subdivision. It compares curves by an approximate
+//! Fréchet distance and solves for the G1 control arms with a quartic. Inkvec uses fixed
+//! elementary math for the adjustment so that Cargo's Kurbo features cannot switch it
+//! to a different system library.
 //!
 //! What we supply is the *source curve*: the measured boundary, parametrized by arc
 //! length, with corners already removed by splitting. Corners are handled here rather
@@ -35,10 +33,9 @@
 
 use inkvec_core::math::DetMath;
 use inkvec_core::{Point, Vec2};
-use kurbo::{
-    fit_to_bezpath_opt, BezPath, CurveFitSample, ParamCurveFit, PathEl, Point as KPoint,
-    Vec2 as KVec2,
-};
+use kurbo::{BezPath, CurveFitSample, ParamCurveFit, PathEl, Point as KPoint, Vec2 as KVec2};
+
+use crate::kurbo_math::{fit_to_bezpath, fit_to_bezpath_opt};
 
 /// A measured polyline presented to kurbo as a smooth source curve.
 ///
@@ -119,7 +116,7 @@ impl<'a> PolylineCurve<'a> {
         let e = 1e-4;
         let (a, b) = (self.pos((t - e).max(0.0)), self.pos((t + e).min(1.0)));
         let d = KVec2::new(b.x - a.x, b.y - a.y);
-        let n = d.hypot();
+        let n = d.hypot2().sqrt();
         if n < 1e-12 {
             return (p, KVec2::new(1.0, 0.0));
         }
@@ -665,7 +662,7 @@ pub fn fit_cubics_with(pts: &[Point], accuracy: f64, optimal: bool) -> Option<Ve
     let path: BezPath = if optimal {
         fit_to_bezpath_opt(&curve, acc)
     } else {
-        kurbo::fit_to_bezpath(&curve, acc)
+        fit_to_bezpath(&curve, acc)
     };
 
     let mut out = Vec::new();

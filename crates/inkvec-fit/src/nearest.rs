@@ -197,8 +197,9 @@ impl BoxTree {
             }
             let node = self.nodes[n as usize];
             if node.left == NO_CHILD {
-                for i in node.lo as usize..node.hi as usize {
-                    if self.pieces[i].bound(p) > best {
+                let (lo, hi) = (node.lo as usize, node.hi as usize);
+                for (i, piece) in (lo..hi).zip(&self.pieces[lo..hi]) {
+                    if piece.bound(p) > best {
                         continue;
                     }
                     best = best.min(value(i));

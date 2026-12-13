@@ -673,7 +673,7 @@ fn fit_opacity_prices_the_evidence_once_and_each_stop_at_one_number() {
     let grey: Vec<[f32; 3]> = alpha.iter().map(|&a| [a; 3]).collect();
     let px: Vec<usize> = (0..w * h).collect();
     let (sigma, lambda) = (1.0 / 255.0, 2.0);
-    let (m, cost) = fit_opacity(&grey, w, h, &px, |_| true, sigma, lambda, false);
+    let (m, cost) = fit_opacity(&grey, (w, h), &px, |_| true, sigma, lambda, false);
     assert!(m.is_gradient(), "{m:?}");
     // A ramp is explained exactly: the cost is the geometry and two opacity stops.
     assert!(
@@ -683,7 +683,7 @@ fn fit_opacity_prices_the_evidence_once_and_each_stop_at_one_number() {
     assert_eq!(alpha_params(&m), 6.0);
     // Flat only: one number, and the grey fitter's misfit counted once, not once per
     // channel it repeats the alpha in.
-    let (m, cost) = fit_opacity(&grey, w, h, &px, |_| true, sigma, lambda, true);
+    let (m, cost) = fit_opacity(&grey, (w, h), &px, |_| true, sigma, lambda, true);
     let flat = gradient::fit_pixels(&grey, w, h, &px, |_| true, |_| true, sigma, lambda)
         .into_iter()
         .find(|f| !f.model.is_gradient())

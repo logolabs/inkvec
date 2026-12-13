@@ -83,6 +83,8 @@ pub mod decode;
 pub mod diag;
 pub mod evidence;
 pub mod fast;
+// Stages the colour entry points share; see the module docs.
+mod front_end;
 pub mod gradient;
 #[cfg(feature = "research")]
 pub mod ink_ideas;
@@ -326,221 +328,25 @@ pub fn trace_color_full_with_alpha(
 
     // Noise first: the palette needs it to judge whether two nearby modes are two inks or
     // one ink measured twice.
-    let lum: Vec<f32> = rgb
-        .iter()
-        .map(|c| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2])
-        .collect();
-    let mut sigma_noise = coverage::estimate_noise(&lum, img.width, img.height);
+    let mut sigma_noise = front_end::luminance_noise(&rgb, img.width, img.height);
     let detail_sigma = sigma_noise;
-    if (sigma_noise - coverage::NOISE_FLOOR).abs() < 1e-12 {
-        // Pinned at the floor means the estimator measured nothing and the constant is
-        // speaking instead. Everything that divides by sigma is then dividing by a
-        // constant, which is how a wrong noise gain survived every benchmark in the corpus.
-        diag::saturated(
-            "noise",
-            "sigma_noise",
-            sigma_noise,
-            coverage::NOISE_FLOOR,
-            diag::Stop::Floor,
-        );
-    } else {
-        crate::diag!(
-            "noise",
-            "sigma_noise={sigma_noise:.5} levels={:.2}",
-            sigma_noise * 255.0
-        );
-    }
+    front_end::report_noise(sigma_noise);
 
     let min_region = opts.min_region;
     let mut sw = Stopwatch::start();
     progress::begin("palette");
-
-    // The noise guard is free on a clean render and costs 2.8 % on the screen set when
-    // it is on, so it is switched by what the raster is: the measured edge width. A
-    // native render has one-pixel edges and the guard stays off, bit-identical to
-    // before; a resampled, blurred or upscaled intake has wider ones, and there the
-    // anti-aliasing ramps carry colours the palette must not take for inks.
-    // ...and by what the file is. Compression damages flat regions without widening an
-    // edge, so `intake_scale` alone leaves the guard off on exactly the input that needs
-    // it most; `lossy_container` supplies the other half.
-    let edge_width = coverage::intake_scale(&rgb, img.width, img.height);
-    // ...and by what the pixels say, which is the only one of the three a re-encode cannot
-    // launder. `lossy_intake` reads the container, so a JPEG re-saved as PNG defeats it, and
-    // `intake_scale` reads edge width, which compression leaves at 1.00. See
-    // `coverage::ringing_score`.
-    let ringing = coverage::ringing_score(&rgb, img.width, img.height);
-    let ringing_gate = if img.width.min(img.height) >= color::RINGING_MIN_DIM {
-        color::SOFT_RINGING_LARGE
-    } else {
-        color::SOFT_RINGING
-    };
-    let soft_intake =
-        edge_width > color::SOFT_INTAKE_EDGE || opts.lossy_intake || ringing > ringing_gate;
-    let noise_sigmas = if soft_intake {
-        color::SOFT_NOISE_SIGMAS
-    } else {
-        color::NOISE_SIGMAS
-    };
-    // The ramp between two inks on a soft intake is a family of colours that are not
-    // inks; see `color::SOFT_SAME_INK_DE00`.
-    let same_ink_de00 = if soft_intake {
-        color::SOFT_SAME_INK_DE00
-    } else {
-        color::SAME_INK_DE00
-    };
-    crate::diag!(
-        "intake",
-        "w={} h={} edge_width={edge_width:.3} ringing={ringing:.4} lossy={} noise_guard={noise_sigmas} same_ink={same_ink_de00:.2}",
-        img.width,
-        img.height,
-        opts.lossy_intake
-    );
-    if !soft_intake {
-        // The palette's noise guard is switched by this and by nothing else, so a reader
-        // asking why an upscaled image kept 13 inks needs to see that the gate was shut.
-        diag::saturated(
-            "intake",
-            "edge_width",
-            edge_width,
-            color::SOFT_INTAKE_EDGE,
-            diag::Stop::GateNeverFired,
-        );
-    }
-    if inkvec_core::env::flag("INKVEC_PALDBG") {
-        eprintln!(
-            "  intake edge width {edge_width:.2} px, ringing {ringing:.4} (gate {ringing_gate}), lossy {} -> noise guard {noise_sigmas} sigma",
-            opts.lossy_intake
-        );
-    }
-    // The image's distinct colours, numbered once for the palette and the labels.
-    let ids = color::distinct::ColourIds::of_rgb(&rgb);
-    let pal = color::extract_palette_mdl_ids(
-        &rgb,
-        &ids,
-        img.width,
-        img.height,
-        opts.merge_distance,
-        opts.max_colors,
-        color::PaletteEvidence {
-            sigma_noise,
-            lambda: gradient::bic_lambda(img.width * img.height),
-            noise_sigmas,
-            same_ink_de00,
-        },
-    );
-    sw.mark("palette");
-    progress::note(|| format!("{} inks", pal.colors.len()));
-    progress::begin("labels");
-    let mut pal = pal;
-    let mut labels = color::label_image_ids(&rgb, &ids, &pal);
-    drop(ids);
+    // The palette's noise guard is switched by what the raster is, what the file is and what
+    // the pixels say; see `front_end::IntakeGates::measure`.
+    let gates = front_end::IntakeGates::measure(&rgb, img.width, img.height, opts.lossy_intake);
+    gates.report(img, opts);
+    let (mut pal, mut labels) =
+        front_end::quality_palette_and_labels(img, &rgb, opts, sigma_noise, &gates, &mut sw);
     if opts.lossy_intake && research_lossy_regularize() {
-        let sigma_lossy = sigma_noise.max(regularize::residual_sigma(
-            &rgb, &labels, img.width, img.height, &pal,
-        ));
-        let changed =
-            regularize::labels(&rgb, &mut labels, img.width, img.height, &pal, sigma_lossy);
-        if !inkvec_core::env::flag("INKVEC_LOSSY_KEEP_NOISE") {
-            sigma_noise = sigma_lossy;
-        }
-        eprintln!(
-            "  lossy regularization: {changed} label updates, noise {:.2}/255",
-            sigma_lossy * 255.0
-        );
+        sigma_noise = front_end::lossy_regularize(&rgb, &mut labels, img, &pal, sigma_noise);
     }
-    // MEASURE the noise now that there are labels to measure it against, and only when the
-    // intake has already given positive evidence of damage.
-    //
-    // `coverage::estimate_noise` cannot do this. It runs before the palette exists, reads a
-    // low quantile over every pixel; vector art is 90% exactly flat, so it returns NOISE_FLOOR
-    // for a clean render and a quality-35 JPEG alike (measured: the identical 0.00196 in both
-    // cases, while the true deviation rises to 0.0115). Everything downstream that divides by
-    // sigma was therefore dividing by a constant on exactly the input that needed it most.
-    //
-    // `regularize::residual_sigma` has none of those problems: it measures how far each
-    // interior pixel sits from its OWN ink, and at a boundary it projects out the direction
-    // the anti-aliasing ramp is allowed to move along, so only compression damage is counted.
-    // It already existed, and was reachable only behind a CLI flag AND an environment
-    // variable, so in practice it never ran. It is one pass over the pixels.
-    //
-    // Gated on `soft_intake`, which is the same positive evidence that opens the palette
-    // guard: a wide edge, a lossy container, or measured ringing. On a clean intake this
-    // branch is not taken and the trace is bit-identical to before. It can only ever RAISE
-    // the estimate, never lower it, and `residual_sigma` clamps itself to 8 display levels.
-    // With the diagnostic on, MEASURE even when the gate is shut, so it can say what the gate
-    // is turning down. `coverage::ringing_score` is built around a JPEG artefact and fires on
-    // only 21% of VAE output against 88% of JPEG, so the measurement is the more general
-    // signal and this is how we find out whether it can gate itself. Without the diagnostic,
-    // a shut gate and a clean build read neither number, so neither is computed (on a 2048 px
-    // render the two passes cost 50 ms), and the gated branch reuses this measurement.
-    let measure = soft_intake || diag::on() || cfg!(feature = "research");
-    let measured_always = if measure {
-        regularize::residual_sigma(&rgb, &labels, img.width, img.height, &pal)
-    } else {
-        coverage::NOISE_FLOOR
-    };
-    if diag::on() {
-        let incoherence =
-            regularize::residual_incoherence(&rgb, &labels, img.width, img.height, &pal);
-        crate::diag!(
-            "noise",
-            "residual_sigma={measured_always:.5} levels={:.2} incoherence={incoherence:.3} gate={}",
-            measured_always * 255.0,
-            soft_intake
-        );
-    }
-    if soft_intake {
-        let scale = color::MEASURED_SIGMA_SCALE;
-        // `residual_sigma` clamps itself to 8 display levels, which is far too generous for
-        // thin-feature content: a diagram is mostly text, and an assumed noise of 8 levels
-        // merges a glyph stroke into its background. Measured per class at quality 60, the
-        // median escalation is 1.6 levels on diagrams against 3.9 to 4.9 elsewhere, but the
-        // diagram TAIL reaches the 8-level ceiling, and those are exactly the files whose
-        // colour error doubled. The cap is therefore set from the tail, not the median.
-        let cap = color::MEASURED_SIGMA_CAP / 255.0;
-        let measured = (measured_always * scale).min(cap);
-        if measured > sigma_noise {
-            crate::diag!(
-                "noise",
-                "sigma raised by measurement {:.5} -> {:.5} ({:.2} -> {:.2} levels)",
-                sigma_noise,
-                measured,
-                sigma_noise * 255.0,
-                measured * 255.0
-            );
-            sigma_noise = measured;
-        }
-    }
-
-    // EXPERIMENT: five ink-grouping rules (`ink_ideas`). Compiled only with the `research`
-    // feature, and inert even then unless INKVEC_INK_IDEA is set. Placed after the
-    // measured-sigma step so every rule sees the same labels and the same noise level the
-    // shipped trace goes on to use.
-    #[cfg(feature = "research")]
-    if let Some(idea) = inkvec_core::env::text("INKVEC_INK_IDEA") {
-        let distinct = |ls: &[u16]| ls.iter().collect::<std::collections::HashSet<_>>().len();
-        let inks_before = distinct(&labels);
-        let t0 = std::time::Instant::now();
-        let changed = ink_ideas::apply(
-            &idea,
-            &rgb,
-            &mut labels,
-            &pal,
-            &ink_ideas::Ctx {
-                w: img.width,
-                h: img.height,
-                sigma: sigma_noise,
-                measured_sigma: measured_always,
-                edge_width,
-            },
-        );
-        crate::diag!(
-            "inks",
-            "idea={idea} relabelled={changed} inks={inks_before}->{} ms={}",
-            distinct(&labels),
-            t0.elapsed().as_millis()
-        );
-    }
+    // MEASURE the noise now that there are labels to measure it against; see
+    // `front_end::settle_noise`.
+    sigma_noise = front_end::settle_noise(&rgb, &mut labels, img, &pal, &gates, sigma_noise);
 
     if let Some(a) = source_alpha {
         if opts.alpha_inks && a.len() == labels.len() {
@@ -563,34 +369,9 @@ pub fn trace_color_full_with_alpha(
     // mints two junctions per couple of pixels: the boundary the fitter finally sees is
     // confetti before any curve model gets a say. Measured on `mosaic_grid6` (36 flat
     // cells): 128 faces and 368 edges, where the truth has 37 regions.
+    let stages = front_end::LabelStages::new(img, &rgb, &pal, sigma_noise, opts);
     if opts.absorb_blends && !inkvec_core::env::flag("INKVEC_NO_ABSORB") {
-        let alpha: Vec<f32> = match source_alpha {
-            Some(a) if a.len() == img.width * img.height => a.to_vec(),
-            _ => (0..img.width * img.height)
-                .map(|p| img.data[p * 4 + 3])
-                .collect(),
-        };
-        let absorbed = absorb_blend_slivers(
-            &mut labels,
-            &rgb,
-            &alpha,
-            img.width,
-            img.height,
-            &pal,
-            sigma_noise,
-        );
-        let moved = reassign_blend_pixels(
-            &mut labels,
-            &rgb,
-            &alpha,
-            img.width,
-            img.height,
-            &pal,
-            sigma_noise,
-        );
-        if absorbed > 0 || moved > 0 {
-            despeckle(&mut labels, img.width, img.height, min_region);
-        }
+        stages.absorb_blends(&mut labels, source_alpha, min_region);
     }
     sw.mark("blend_absorb");
     progress::begin("merge_bands");
@@ -607,28 +388,9 @@ pub fn trace_color_full_with_alpha(
     // an inner stop, costing 102 parameters where the source spent 9. Merging asks
     // whether one gradient explains two adjacent bands better than two fills do, under
     // the same MDL objective used everywhere else.
-    let (mut fills_by_label, mut label_ink) = if opts.gradients {
-        gradient::merge_gradient_bands_with_ink(
-            &mut labels,
-            &rgb,
-            img.width,
-            img.height,
-            &pal,
-            sigma_noise,
-            gradient::bic_lambda(img.width * img.height),
-            opts.deadline,
-        )
-    } else {
-        (Vec::new(), Vec::new())
-    };
+    let (mut fills_by_label, mut label_ink) = stages.merge_bands(&mut labels);
     sw.mark("merge_bands");
-    progress::note(|| {
-        let g = fills_by_label
-            .iter()
-            .filter(|f| f.model.is_gradient())
-            .count();
-        format!("{g} gradient fill{}", if g == 1 { "" } else { "s" })
-    });
+    front_end::note_gradient_fills(&fills_by_label);
     progress::begin("carve");
 
     // The residual against the FITTED fill, which is the one damage signal with no codec
@@ -647,51 +409,20 @@ pub fn trace_color_full_with_alpha(
     // is not, and contributes. `FillFit.chi2` already holds exactly that, per label, and was
     // never summed. It is normalised back to display levels here so a threshold can be
     // written in units a designer would recognise.
-    let fitted_residual = {
-        let mut counts = vec![0usize; fills_by_label.len()];
-        for &l in labels.iter() {
-            if let Some(c) = counts.get_mut(l as usize) {
-                *c += 1;
-            }
-        }
-        let (mut chi2, mut n) = (0f64, 0usize);
-        for (f, &c) in fills_by_label.iter().zip(counts.iter()) {
-            if c > 0 && f.chi2.is_finite() {
-                chi2 += f.chi2;
-                n += c * 3;
-            }
-        }
-        if n > 0 {
-            (chi2 / n as f64).sqrt() * sigma_noise * 255.0
-        } else {
-            0.0
-        }
-    };
+    let fitted_residual = front_end::fitted_residual(&labels, &fills_by_label, sigma_noise);
     crate::diag!("noise", "fitted_residual={fitted_residual:.3} levels");
 
     // A feature the palette quantised into its surroundings — a seam, a dot, a stroke
     // end — is a cluster of pixels no fill explains. Carve it out as its own region
     // before the fitter is left to explain it with a gradient. See
     // `gradient::carve_residual_features`.
-    if opts.gradients && !inkvec_core::env::flag("INKVEC_NO_CARVE") {
-        let carved = gradient::carve_residual_features_with_detail_noise(
-            &mut labels,
-            &rgb,
-            img.width,
-            img.height,
-            &pal,
-            &mut fills_by_label,
-            &mut label_ink,
-            sigma_noise,
-            gradient::bic_lambda(img.width * img.height),
-            min_region.max(2),
-            (opts.lossy_intake && research_lossy_regularize()).then_some(detail_sigma),
-            codec_band(opts),
-        );
-        if carved > 0 && inkvec_core::env::flag("INKVEC_TIMING") {
-            eprintln!("  [t] carved {carved} residual feature(s) into regions");
-        }
-    }
+    let carved = stages.carve(
+        &mut labels,
+        &mut fills_by_label,
+        &mut label_ink,
+        (opts.lossy_intake && research_lossy_regularize()).then_some(detail_sigma),
+    );
+    front_end::report_carved(carved);
     sw.mark("carve");
     progress::begin("split");
 
@@ -712,28 +443,10 @@ pub fn trace_color_full_with_alpha(
     // Each face inherits the fill of the label it came from, and a representative colour
     // for boundary unmixing: a gradient's midpoint stands in for the whole region there,
     // which is enough to locate an edge against its neighbour.
-    let face_fill: Vec<gradient::FillFit> = face_src
-        .iter()
-        .map(|&l| {
-            fills_by_label
-                .get(l)
-                .cloned()
-                .unwrap_or_else(|| gradient::FillFit {
-                    model: gradient::FillModel::Flat(
-                        pal.rgb.get(l).copied().unwrap_or([0.0, 0.0, 0.0]),
-                    ),
-                    chi2: 0.0,
-                    params: gradient::PARAMS_FLAT,
-                    cost: 0.0,
-                })
-        })
-        .collect();
+    let face_fill = front_end::face_fills(&face_src, &fills_by_label, &pal, [0.0, 0.0, 0.0]);
     // A label the merger minted (a gradient, or a flat region given its own colour) is
     // not a palette index; map it back to the entry it was cut from.
-    let face_color: Vec<usize> = face_src
-        .iter()
-        .map(|&l| label_ink.get(l).copied().unwrap_or(l))
-        .collect();
+    let face_color = front_end::face_inks(&face_src, &label_ink);
     // One artist ink, one hex: flat faces of one ink whose fills differ by less than a
     // viewer could see take the colour of the ink's best-evidenced face, before the
     // boundary stages place the edges against it. See `color::snap`.
@@ -759,12 +472,12 @@ pub fn trace_color_full_with_alpha(
         face_color,
         n_faces,
         sigma_noise,
-        soft_intake,
+        gates.soft_intake,
         &mut sw,
         None,
         None,
     );
-    evidence::with_noise(ct, &rgb, soft_intake, opts.lossy_intake, &mut sw)
+    evidence::with_noise(ct, &rgb, gates.soft_intake, opts.lossy_intake, &mut sw)
 }
 
 /// Research entry: run the colour tracer from a caller-supplied label map.
@@ -812,73 +525,12 @@ pub fn trace_color_from_labels(
 
     // The same noise estimate the classical path makes, for the same reason: everything
     // below that divides by sigma is measuring evidence against it.
-    let lum: Vec<f32> = rgb
-        .iter()
-        .map(|c| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2])
-        .collect();
-    let sigma_noise = coverage::estimate_noise(&lum, w, h);
-    if (sigma_noise - coverage::NOISE_FLOOR).abs() < 1e-12 {
-        diag::saturated(
-            "noise",
-            "sigma_noise",
-            sigma_noise,
-            coverage::NOISE_FLOOR,
-            diag::Stop::Floor,
-        );
-    } else {
-        crate::diag!(
-            "noise",
-            "sigma_noise={sigma_noise:.5} levels={:.2}",
-            sigma_noise * 255.0
-        );
-    }
-    let lambda = gradient::bic_lambda(n);
+    let sigma_noise = front_end::luminance_noise(&rgb, w, h);
+    front_end::report_noise(sigma_noise);
 
     let mut sw = Stopwatch::start();
     progress::begin("labels_in");
-
-    // Anything the caller did not label is filled in from its labelled 4-neighbours, one
-    // ring at a time, so an unlabelled band along a boundary closes from both sides at
-    // once rather than being swept in from one.
-    let mut labels: Vec<u16> = (0..n)
-        .map(|p| match labels.get(p) {
-            Some(&l) if (l as usize) < n_labels => l,
-            _ => u16::MAX,
-        })
-        .collect();
-    if labels.iter().all(|&l| l == u16::MAX) {
-        // Nothing was labelled at all; one face is the only honest answer.
-        labels.iter_mut().for_each(|l| *l = 0);
-    } else {
-        while labels.contains(&u16::MAX) {
-            let prev = labels.clone();
-            for y in 0..h {
-                for x in 0..w {
-                    let p = y * w + x;
-                    if prev[p] != u16::MAX {
-                        continue;
-                    }
-                    let mut take = |q: usize| {
-                        if labels[p] == u16::MAX && prev[q] != u16::MAX {
-                            labels[p] = prev[q];
-                        }
-                    };
-                    if x > 0 {
-                        take(p - 1);
-                    }
-                    if x + 1 < w {
-                        take(p + 1);
-                    }
-                    if y > 0 {
-                        take(p - w);
-                    }
-                    if y + 1 < h {
-                        take(p + w);
-                    }
-                }
-            }
-        }
-    }
+    let mut labels = front_end::close_unlabelled(labels, n_labels, w, h);
     sw.mark("labels_in");
     progress::begin("despeckle");
 
@@ -887,43 +539,8 @@ pub fn trace_color_from_labels(
     progress::begin("palette");
 
     // One palette entry per supplied label, standing in for the one `extract_palette_mdl`
-    // would have produced. The stages below read `pal.rgb[l]` as "the ink this region is
-    // drawn in": band merging uses it to decide whether a pixel is a blend of two inks,
-    // carving uses it to name the region a carved feature was cut from, and boundary
-    // unmixing uses it for any label the merge stage left without a fill of its own. The
-    // per-channel median is the statistic `fit_flat` uses, and it is the one that
-    // survives a label whose region swallowed a feature: a mean would drag the ink
-    // colour towards whatever the labelling got wrong.
-    let mut px_by_label: Vec<Vec<usize>> = vec![Vec::new(); n_labels.max(1)];
-    for (p, &l) in labels.iter().enumerate() {
-        if let Some(v) = px_by_label.get_mut(l as usize) {
-            v.push(p);
-        }
-    }
-    let denom = n.max(1) as f32;
-    let pal_rgb: Vec<[f32; 3]> = px_by_label
-        .iter()
-        .map(|px| {
-            if px.is_empty() {
-                return [0.0, 0.0, 0.0];
-            }
-            let mut c = [0.0f32; 3];
-            for (k, ck) in c.iter_mut().enumerate() {
-                let mut v: Vec<f32> = px.iter().map(|&p| rgb[p][k]).collect();
-                let m = v.len() / 2;
-                let (_, med, _) = v.select_nth_unstable_by(m, |a, b| a.total_cmp(b));
-                *ck = *med;
-            }
-            c
-        })
-        .collect();
-    let pal = Palette {
-        colors: pal_rgb.iter().map(|&c| color::rgb_to_oklab(c)).collect(),
-        rgb: pal_rgb,
-        weight: px_by_label.iter().map(|v| v.len() as f32 / denom).collect(),
-        alpha: vec![1.0; px_by_label.len()],
-    };
-    drop(px_by_label);
+    // would have produced; see `front_end::palette_of_labels`.
+    let pal = front_end::palette_of_labels(&rgb, &labels, n_labels, n);
     sw.mark("palette");
     progress::begin("merge_bands");
 
@@ -933,20 +550,8 @@ pub fn trace_color_from_labels(
     // gradient that made them are as necessary here as they are there. Skipping them cost
     // colour accuracy on gradient-heavy emoji while inflating the path count, which is the
     // exact disease they were written for.
-    let (mut fills_by_label, mut label_ink) = if opts.gradients {
-        gradient::merge_gradient_bands_with_ink(
-            &mut labels,
-            &rgb,
-            w,
-            h,
-            &pal,
-            sigma_noise,
-            lambda,
-            opts.deadline,
-        )
-    } else {
-        (Vec::new(), Vec::new())
-    };
+    let stages = front_end::LabelStages::new(img, &rgb, &pal, sigma_noise, opts);
+    let (mut fills_by_label, mut label_ink) = stages.merge_bands(&mut labels);
     sw.mark("merge_bands");
     progress::begin("carve");
 
@@ -955,25 +560,8 @@ pub fn trace_color_from_labels(
     // the same way a palette does, and more of them. No separate interior noise estimate:
     // that exists on the classical path to undo what lossy regularisation did to
     // `sigma_noise`, and nothing here raises it.
-    if opts.gradients && !inkvec_core::env::flag("INKVEC_NO_CARVE") {
-        let carved = gradient::carve_residual_features_with_detail_noise(
-            &mut labels,
-            &rgb,
-            w,
-            h,
-            &pal,
-            &mut fills_by_label,
-            &mut label_ink,
-            sigma_noise,
-            lambda,
-            opts.min_region.max(2),
-            None,
-            codec_band(opts),
-        );
-        if carved > 0 && inkvec_core::env::flag("INKVEC_TIMING") {
-            eprintln!("  [t] carved {carved} residual feature(s) into regions");
-        }
-    }
+    let carved = stages.carve(&mut labels, &mut fills_by_label, &mut label_ink, None);
+    front_end::report_carved(carved);
     sw.mark("carve");
     progress::begin("split");
 
@@ -987,26 +575,8 @@ pub fn trace_color_from_labels(
     // Each face inherits the fill of the label it came from, and the palette entry that
     // label was cut from — the same derivation as on the classical path, which is what
     // lets `merge_saddle_faces` and symmetry compare faces by ink.
-    let face_fill: Vec<gradient::FillFit> = face_src
-        .iter()
-        .map(|&l| {
-            fills_by_label
-                .get(l)
-                .cloned()
-                .unwrap_or_else(|| gradient::FillFit {
-                    model: gradient::FillModel::Flat(
-                        pal.rgb.get(l).copied().unwrap_or([0.0, 0.0, 0.0]),
-                    ),
-                    chi2: 0.0,
-                    params: gradient::PARAMS_FLAT,
-                    cost: 0.0,
-                })
-        })
-        .collect();
-    let face_color: Vec<usize> = face_src
-        .iter()
-        .map(|&l| label_ink.get(l).copied().unwrap_or(l))
-        .collect();
+    let face_fill = front_end::face_fills(&face_src, &fills_by_label, &pal, [0.0, 0.0, 0.0]);
+    let face_color = front_end::face_inks(&face_src, &label_ink);
 
     finish_color_trace_alpha(
         img,
@@ -1327,7 +897,10 @@ mod stage_sink_tests {
     use super::{with_stage_sink, Stopwatch};
     use std::{cell::RefCell, rc::Rc};
 
-    fn recorder() -> (Rc<RefCell<Vec<String>>>, impl Fn(&str, f64) + 'static) {
+    /// The stage names a recording sink has seen, in order.
+    type Seen = Rc<RefCell<Vec<String>>>;
+
+    fn recorder() -> (Seen, impl Fn(&str, f64) + 'static) {
         let seen = Rc::new(RefCell::new(Vec::new()));
         let sink = Rc::clone(&seen);
         (seen, move |n: &str, _ms: f64| {

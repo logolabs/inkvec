@@ -91,7 +91,7 @@ jobs:
             glibc: "2.38"
             glibcxx: "3.4.31"
           # macos-15-intel is the supported Intel (x86_64) GitHub-hosted image;
-          # macos-14 is arm64. Pinned explicitly rather than macos-latest so the mapping
+          # macos-15 is arm64 (macos-14 was retired in late 2026). Pinned explicitly rather than macos-latest so the mapping
           # doesn't silently shift under us.
           #
           # MACOSX_DEPLOYMENT_TARGET is set from `macos` below rather than left to
@@ -104,13 +104,13 @@ jobs:
             macos: "10.12"
           - target: aarch64-apple-darwin
             feature: default
-            os: macos-14
+            os: macos-15
             macos: "11.0"
           # The ONNX Runtime package has no build for Intel macOS; the Intel archive is
           # the plain one above rather than nothing at all.
           - target: aarch64-apple-darwin
             feature: restore-model
-            os: macos-14
+            os: macos-15
             macos: "11.0"
           - target: x86_64-pc-windows-msvc
             feature: default
@@ -353,7 +353,7 @@ jobs:
             denoiser: false
             macos: "10.15"
           - target: aarch64-apple-darwin
-            os: macos-14
+            os: macos-15
             bundles: app,dmg
             denoiser: true
             macos: "11.0"
@@ -498,7 +498,7 @@ jobs:
   checksums:
     name: checksums
     needs: [build, studio]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/download-artifact@v8
         with:
@@ -528,7 +528,7 @@ jobs:
     # workflow_dispatch runs are a dry run: build and checksum everything above, but never
     # reach this job, so nothing is published or touched on the releases page.
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:

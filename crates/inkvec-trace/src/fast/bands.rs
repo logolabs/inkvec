@@ -363,31 +363,12 @@ pub(crate) fn merge_ramps(
     if n < 2 || !inks_may_join(face_color, pal) {
         return 0;
     }
-    let lab: Vec<_> = face_color
-        .iter()
-        .map(|&c| rgb_to_oklab(pal.rgb.get(c).copied().unwrap_or([0.0; 3])))
-        .collect();
     let runs = RowRuns::new(labels, w, h);
-    let mut parent: Vec<usize> = (0..n).collect();
-    // `contacts` returns the pairs sorted, as the sort that used to follow it did.
-    let mut joined = false;
-    for ((a, b), len) in contacts(&runs, h) {
-        let (a, b) = (a as usize, b as usize);
-        if a >= n || b >= n || len < MIN_CONTACT || lab[a].dist(lab[b]) > RAMP_STEP {
-            continue;
-        }
-        joined = true;
-        let (ra, rb) = (find(&mut parent, a), find(&mut parent, b));
-        if ra != rb {
-            parent[ra.max(rb)] = ra.min(rb);
-        }
-    }
     // No pair joined: every face is its own cluster, no cluster has two members, and the
     // passes below would gather nothing, fit nothing and return 0 with nothing changed.
-    if !joined {
+    let Some(root) = join_ramps(&runs, h, face_color, pal) else {
         return 0;
-    }
-    let root: Vec<usize> = (0..n).map(|f| find(&mut parent, f)).collect();
+    };
     let mut members = vec![0usize; n];
     for &r in &root {
         members[r] += 1;
@@ -409,52 +390,21 @@ pub(crate) fn merge_ramps(
         .map(|&c| ((c as f64 / SAMPLE_PIXELS as f64).sqrt().ceil() as usize).max(1))
         .collect();
     let clusters = gather_samples(&runs, w, h, &root, &members, &count, &stride);
-    let sigma = crate::coverage::NOISE_FLOOR;
-    let lambda = gradient::bic_lambda(w * h);
-    let labels_ro: &[u16] = labels;
+    let ramp = RampFit {
+        rgb,
+        w,
+        h,
+        pal,
+        labels,
+        face_color,
+        root: &root,
+        members: &members,
+        sigma: crate::coverage::NOISE_FLOOR,
+        lambda: gradient::bic_lambda(w * h),
+    };
     let fits: Vec<Option<(usize, FillFit)>> = clusters
         .par_iter()
-        .map(|(r, px)| {
-            let member = |p: usize| root[labels_ro[p] as usize] == *r;
-            let interior: Vec<usize> = px
-                .iter()
-                .copied()
-                .filter(|&p| {
-                    let (x, y) = (p % w, p / w);
-                    x > 0 && y > 0 && x + 1 < w && y + 1 < h && {
-                        [p - 1, p + 1, p - w, p + w].iter().all(|&q| member(q))
-                    }
-                })
-                .collect();
-            let band = |p: usize| {
-                let c = face_color[labels_ro[p] as usize];
-                pal.rgb.get(c).copied().unwrap_or([0.0; 3])
-            };
-            // Bands that already explain their pixels are flat inks side by side, not a
-            // quantised ramp: nothing for a gradient to win, and the fit is the costly part.
-            let (_, f) = residuals(rgb, w, &interior, None, band);
-            // Two faces that already explain their pixels are two flat inks side by side. A
-            // ramp of three or more bands is fitted whatever: fine bands explain the
-            // colour well and still cost a boundary each.
-            if f <= FLAT_ENOUGH && members[*r] < 3 {
-                return None;
-            }
-            let best = gradient::select(gradient::fit_pixels(
-                rgb,
-                w,
-                h,
-                px,
-                member,
-                |_| true,
-                sigma,
-                lambda,
-            ));
-            if !best.model.is_gradient() {
-                return None;
-            }
-            let (g, _) = residuals(rgb, w, &interior, Some(&best.model), band);
-            (g <= (RATIO * f + SLACK).max(INVISIBLE)).then_some((*r, best))
-        })
+        .map(|(r, px)| ramp.fit(*r, px))
         .collect();
     let mut made = 0;
     let mut fill_of_root: HashMap<usize, FillFit> = HashMap::new();
@@ -465,7 +415,110 @@ pub(crate) fn merge_ramps(
     if made == 0 {
         return 0;
     }
-    // Renumber: a merged cluster becomes its root's face; everything else keeps its own.
+    renumber_ramps(labels, face_fill, face_color, &root, &fill_of_root);
+    made
+}
+
+/// Step 1 of [`merge_ramps`]: union-find over the faces that share at least
+/// [`MIN_CONTACT`] pixel edges and whose inks lie within [`RAMP_STEP`]; each face's root
+/// (the smallest face of its cluster), or `None` when no pair joined.
+fn join_ramps(runs: &RowRuns, h: usize, face_color: &[usize], pal: &Palette) -> Option<Vec<usize>> {
+    let n = face_color.len();
+    let lab: Vec<_> = face_color
+        .iter()
+        .map(|&c| rgb_to_oklab(pal.rgb.get(c).copied().unwrap_or([0.0; 3])))
+        .collect();
+    let mut parent: Vec<usize> = (0..n).collect();
+    // `contacts` returns the pairs sorted, as the sort that used to follow it did.
+    let mut joined = false;
+    for ((a, b), len) in contacts(runs, h) {
+        let (a, b) = (a as usize, b as usize);
+        if a >= n || b >= n || len < MIN_CONTACT || lab[a].dist(lab[b]) > RAMP_STEP {
+            continue;
+        }
+        joined = true;
+        let (ra, rb) = (find(&mut parent, a), find(&mut parent, b));
+        if ra != rb {
+            parent[ra.max(rb)] = ra.min(rb);
+        }
+    }
+    if !joined {
+        return None;
+    }
+    Some((0..n).map(|f| find(&mut parent, f)).collect())
+}
+
+/// Step 3 of [`merge_ramps`] for one cluster: what it fits and tests against.
+struct RampFit<'a> {
+    rgb: &'a [[f32; 3]],
+    w: usize,
+    h: usize,
+    pal: &'a Palette,
+    labels: &'a [u16],
+    face_color: &'a [usize],
+    root: &'a [usize],
+    members: &'a [usize],
+    sigma: f64,
+    lambda: f64,
+}
+
+impl RampFit<'_> {
+    /// The gradient cluster `r` (sampled at `px`) becomes, if it passes the test.
+    fn fit(&self, r: usize, px: &[usize]) -> Option<(usize, FillFit)> {
+        let (rgb, w, h, pal) = (self.rgb, self.w, self.h, self.pal);
+        let (labels_ro, face_color, root) = (self.labels, self.face_color, self.root);
+        let member = |p: usize| root[labels_ro[p] as usize] == r;
+        let interior: Vec<usize> = px
+            .iter()
+            .copied()
+            .filter(|&p| {
+                let (x, y) = (p % w, p / w);
+                x > 0 && y > 0 && x + 1 < w && y + 1 < h && {
+                    [p - 1, p + 1, p - w, p + w].iter().all(|&q| member(q))
+                }
+            })
+            .collect();
+        let band = |p: usize| {
+            let c = face_color[labels_ro[p] as usize];
+            pal.rgb.get(c).copied().unwrap_or([0.0; 3])
+        };
+        // Bands that already explain their pixels are flat inks side by side, not a
+        // quantised ramp: nothing for a gradient to win, and the fit is the costly part.
+        let (_, f) = residuals(rgb, w, &interior, None, band);
+        // Two faces that already explain their pixels are two flat inks side by side. A
+        // ramp of three or more bands is fitted whatever: fine bands explain the
+        // colour well and still cost a boundary each.
+        if f <= FLAT_ENOUGH && self.members[r] < 3 {
+            return None;
+        }
+        let best = gradient::select(gradient::fit_pixels(
+            rgb,
+            w,
+            h,
+            px,
+            member,
+            |_| true,
+            self.sigma,
+            self.lambda,
+        ));
+        if !best.model.is_gradient() {
+            return None;
+        }
+        let (g, _) = residuals(rgb, w, &interior, Some(&best.model), band);
+        (g <= (RATIO * f + SLACK).max(INVISIBLE)).then_some((r, best))
+    }
+}
+
+/// Step 4 of [`merge_ramps`]: a merged cluster becomes its root's face, with the fitted
+/// fill; everything else keeps its own. New ids follow the order of the old ones.
+fn renumber_ramps(
+    labels: &mut [u16],
+    face_fill: &mut Vec<FillFit>,
+    face_color: &mut Vec<usize>,
+    root: &[usize],
+    fill_of_root: &HashMap<usize, FillFit>,
+) {
+    let n = face_color.len();
     let target = |f: usize| {
         if fill_of_root.contains_key(&root[f]) {
             root[f]
@@ -496,7 +549,6 @@ pub(crate) fn merge_ramps(
     }
     *face_fill = fills;
     *face_color = colors;
-    made
 }
 
 #[cfg(test)]

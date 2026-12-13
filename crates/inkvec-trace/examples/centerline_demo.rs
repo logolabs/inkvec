@@ -202,78 +202,9 @@ fn main() {
     let mut rows: Vec<(String, f64, f64, f64, f64)> = Vec::new();
 
     for sc in scenes() {
-        let img = sc.render();
-        let field = bilevel_coverage(&img);
-        let labels = centerline::bilevel_labels(&field);
-        let res = centerline::analyse(&field, &labels, img.width, img.height);
-
-        println!("=== {} ({}x{}) ===", sc.name, sc.w, sc.h);
-        println!(
-            "  drawn: {} stroke(s), widths {:?}",
-            sc.strokes.len(),
-            sc.strokes.iter().map(|s| s.width).collect::<Vec<_>>()
-        );
-        println!(
-            "  stroke_fraction {:.3}   residual regions {}",
-            res.stroke_fraction,
-            res.residual_regions.len()
-        );
-        println!(
-            "  {:>3}  {:>8}  {:>16}  {:>6}  {:>4}  {:>6}",
-            "#", "length", "width +- sigma", "closed", "segs", "params"
-        );
-
-        let mut stroke_params = 0.0;
-        for (k, s) in res.strokes.iter().enumerate() {
-            let path = s.fit(&cfg);
-            let p = path.params() + 1.0;
-            stroke_params += p;
-            println!(
-                "  {:>3}  {:>8.2}  {:>9.3} +- {:.3}  {:>6}  {:>4}  {:>6.0}",
-                k,
-                s.length(),
-                s.width,
-                s.width_sigma,
-                s.closed,
-                path.segments.len(),
-                p
-            );
-        }
-
-        // The competing description: outline contours through the same fitter.
-        let (polys, _) = trace_bilevel(&img, &TraceOptions::default());
-        let mut filled_params = 0.0;
-        let mut filled_segs = 0usize;
-        for poly in &polys {
-            let path = optimal_multimodel(poly, &cfg);
-            filled_params += path.params();
-            filled_segs += path.segments.len();
-        }
-        let source_params: f64 = sc.strokes.iter().map(|s| s.source_params).sum();
-
-        println!(
-            "  filled outline: {} contour(s), {} segs, {:.0} params",
-            polys.len(),
-            filled_segs,
-            filled_params
-        );
-        let saving = if filled_params > 0.0 {
-            100.0 * (1.0 - stroke_params / filled_params)
-        } else {
-            0.0
-        };
-        println!(
-            "  stroke total {:.0} params   vs filled {:.0}   saving {:.0}%\n",
-            stroke_params, filled_params, saving
-        );
-
-        rows.push((
-            sc.name.to_string(),
-            stroke_params,
-            filled_params,
-            saving,
-            source_params,
-        ));
+        let row = scene_row(&sc, &cfg);
+        let (stroke_params, filled_params, source_params) = (row.1, row.2, row.4);
+        rows.push(row);
         tot_stroke += stroke_params;
         tot_filled += filled_params;
         tot_source += source_params;
@@ -320,4 +251,80 @@ fn main() {
          description the line weight is implicit in every one of those coordinates, and\n\
          there is no edit that changes it."
     );
+}
+
+/// Trace one scene both ways, print its report, and return its row of the summary table:
+/// `(name, stroke params, filled params, saving %, source params)`.
+fn scene_row(sc: &Scene, cfg: &FitConfig) -> (String, f64, f64, f64, f64) {
+    let img = sc.render();
+    let field = bilevel_coverage(&img);
+    let labels = centerline::bilevel_labels(&field);
+    let res = centerline::analyse(&field, &labels, img.width, img.height);
+
+    println!("=== {} ({}x{}) ===", sc.name, sc.w, sc.h);
+    println!(
+        "  drawn: {} stroke(s), widths {:?}",
+        sc.strokes.len(),
+        sc.strokes.iter().map(|s| s.width).collect::<Vec<_>>()
+    );
+    println!(
+        "  stroke_fraction {:.3}   residual regions {}",
+        res.stroke_fraction,
+        res.residual_regions.len()
+    );
+    println!(
+        "  {:>3}  {:>8}  {:>16}  {:>6}  {:>4}  {:>6}",
+        "#", "length", "width +- sigma", "closed", "segs", "params"
+    );
+
+    let mut stroke_params = 0.0;
+    for (k, s) in res.strokes.iter().enumerate() {
+        let path = s.fit(cfg);
+        let p = path.params() + 1.0;
+        stroke_params += p;
+        println!(
+            "  {:>3}  {:>8.2}  {:>9.3} +- {:.3}  {:>6}  {:>4}  {:>6.0}",
+            k,
+            s.length(),
+            s.width,
+            s.width_sigma,
+            s.closed,
+            path.segments.len(),
+            p
+        );
+    }
+
+    // The competing description: outline contours through the same fitter.
+    let (polys, _) = trace_bilevel(&img, &TraceOptions::default());
+    let mut filled_params = 0.0;
+    let mut filled_segs = 0usize;
+    for poly in &polys {
+        let path = optimal_multimodel(poly, cfg);
+        filled_params += path.params();
+        filled_segs += path.segments.len();
+    }
+    let source_params: f64 = sc.strokes.iter().map(|s| s.source_params).sum();
+
+    println!(
+        "  filled outline: {} contour(s), {} segs, {:.0} params",
+        polys.len(),
+        filled_segs,
+        filled_params
+    );
+    let saving = if filled_params > 0.0 {
+        100.0 * (1.0 - stroke_params / filled_params)
+    } else {
+        0.0
+    };
+    println!(
+        "  stroke total {:.0} params   vs filled {:.0}   saving {:.0}%\n",
+        stroke_params, filled_params, saving
+    );
+    (
+        sc.name.to_string(),
+        stroke_params,
+        filled_params,
+        saving,
+        source_params,
+    )
 }

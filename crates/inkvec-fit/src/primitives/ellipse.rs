@@ -163,7 +163,20 @@ pub(crate) fn conic_to_ellipse(k: [f64; 6]) -> Option<(Point, f64, f64, f64)> {
 }
 
 /// Normalize an ellipse axis angle into the range `(-π/2, π/2]`.
+///
+/// A non-finite angle is returned unchanged. The loops below take `|angle|/π` steps, and an
+/// angle beyond about `2^53·π` (or an infinite one) no longer changes when `π` is added or
+/// subtracted, so they would never end: Levenberg-Marquardt on a near-straight ring has
+/// let the angle run off to `-5.3e14` rad (about `1.7e14` steps, some 39 hours). Such an
+/// angle is first reduced by `%`; up to `1e6` rad (at most ~318k steps) the loops run as
+/// before, so every angle seen in practice is normalised bit for bit as it was.
 pub(crate) fn canonical_angle(mut angle: f64) -> f64 {
+    if !angle.is_finite() {
+        return angle;
+    }
+    if angle.abs() > 1e6 {
+        angle %= PI;
+    }
     while angle > PI / 2.0 {
         angle -= PI;
     }
@@ -512,6 +525,28 @@ mod tests {
     fn test_canonical_angle() {
         assert!((canonical_angle(PI) - 0.0).abs() < 1e-10);
         assert!((canonical_angle(PI / 4.0) - PI / 4.0).abs() < 1e-10);
+    }
+
+    /// A diverged fit's angle must not hang the normalisation: before the guard, `-5.3e14`
+    /// took ~1.7e14 loop steps and an infinite angle never left the loop.
+    #[test]
+    fn canonical_angle_terminates_on_huge_and_non_finite_angles() {
+        for a in [-5.3e14, 5.3e14, 1e300, -1e300, f64::MAX, f64::MIN] {
+            let c = canonical_angle(a);
+            assert!(c > -PI / 2.0 && c <= PI / 2.0, "{a} -> {c}");
+        }
+        assert_eq!(canonical_angle(f64::INFINITY), f64::INFINITY);
+        assert_eq!(canonical_angle(f64::NEG_INFINITY), f64::NEG_INFINITY);
+        assert!(canonical_angle(f64::NAN).is_nan());
+        // Below the reduction threshold the result is the loops' own, bit for bit.
+        let mut a = 1e6 - 0.25;
+        let reference = {
+            while a > PI / 2.0 {
+                a -= PI;
+            }
+            a
+        };
+        assert_eq!(canonical_angle(1e6 - 0.25).to_bits(), reference.to_bits());
     }
 
     /// `fit_ellipse_algebraic` as it was before its passes shared their weights and rows

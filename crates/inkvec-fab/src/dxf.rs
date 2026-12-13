@@ -203,7 +203,7 @@ mod tests {
         let lines: Vec<&str> = d.lines().collect();
         let mut verts: Vec<(Pt, f64)> = Vec::new();
         let (mut layer, mut in_vertex) = ("", false);
-        for pair in lines.chunks_exact(2) {
+        for pair in lines.as_chunks::<2>().0 {
             let (code, value) = (pair[0].trim(), pair[1]);
             let disc = layer.contains("ff0000") && in_vertex;
             match code {

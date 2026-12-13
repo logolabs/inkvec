@@ -11,6 +11,13 @@ updates:
         patterns:
           - "*"
     open-pull-requests-limit: 10
+    ignore:
+      # ort 2.0.0-rc.14 and later download ONNX Runtime 1.31, whose prebuilt objects target
+      # macOS 13.4 and reference `___isPlatformVersionAtLeast`; Inkvec Studio links for
+      # macOS 10.15 / 11.0 and the link fails (#56). Lift this when the Studio build links
+      # compiler-rt or raises its macOS minimum.
+      - dependency-name: "ort"
+        versions: [">= 2.0.0-rc.14"]
 
   # GitHub Actions used in .github/workflows.
   - package-ecosystem: "github-actions"

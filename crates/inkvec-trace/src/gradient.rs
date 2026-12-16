@@ -550,7 +550,11 @@ fn collect_samples(
     let x: Vec<f64> = px.par_iter().map(|&p| (p % w) as f64).collect();
     let y: Vec<f64> = px.par_iter().map(|&p| (p / w) as f64).collect();
     let srgb: Vec<[f32; 3]> = px.par_iter().map(|&p| rgb[p]).collect();
-    let lin: Vec<[f64; 3]> = srgb.par_iter().map(|&c| to_lin(c)).collect();
+    let linear_bytes = crate::color::linear_byte_table();
+    let lin: Vec<[f64; 3]> = srgb
+        .par_iter()
+        .map(|c| c.map(|channel| crate::color::srgb_sample_to_linear(channel, linear_bytes) as f64))
+        .collect();
     Samples {
         px,
         x,

@@ -80,6 +80,29 @@ pub(crate) fn srgb_to_linear(c: f32) -> f32 {
     }
 }
 
+/// Exact decoded values for the byte samples produced by the image loader.
+pub(crate) fn linear_byte_table() -> &'static [u64; 256] {
+    static TABLE: std::sync::OnceLock<[u64; 256]> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| {
+        crate::load::UNIT.map(|input| {
+            (u64::from(input.to_bits()) << 32) | u64::from(srgb_to_linear(input).to_bits())
+        })
+    })
+}
+
+/// Use a tabulated result only when the float is exactly a byte sample.
+#[inline]
+pub(crate) fn srgb_sample_to_linear(input: f32, table: &[u64; 256]) -> f32 {
+    // The index is a guess. Only the exact bit comparison can accept the entry.
+    let index = (input * 255.0 + 0.5) as i32 as u8;
+    let entry = table[index as usize];
+    if (entry >> 32) as u32 == input.to_bits() {
+        f32::from_bits(entry as u32)
+    } else {
+        srgb_to_linear(input)
+    }
+}
+
 /// The sRGB encoding curve, inverse of [`srgb_to_linear`]: linear light to an encoded
 /// channel. `12.92 c` below `0.0031308`, `1.055 c^(1/2.4) − 0.055` above. Not clamped;
 /// callers clamp where the input may leave `[0, 1]`.

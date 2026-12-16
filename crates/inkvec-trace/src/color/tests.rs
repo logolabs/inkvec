@@ -911,3 +911,27 @@ fn glows_and_rare_levels_are_left_alone() {
     assert_eq!(split_alpha_inks(&mut labels, &mut pal, &alpha), 0);
     assert_eq!(split_alpha_inks(&mut labels, &mut pal, &alpha[..9]), 0);
 }
+
+#[test]
+fn srgb_lookup_matches_the_reference_for_byte_and_continuous_samples() {
+    let table = linear_byte_table();
+    for input in crate::load::UNIT
+        .into_iter()
+        .chain((0..=65535).map(|value| value as f32 / 65535.0))
+        .chain([
+            -0.0,
+            -1.0,
+            1.001,
+            2.0,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::NAN,
+        ])
+    {
+        assert_eq!(
+            srgb_sample_to_linear(input, table).to_bits(),
+            srgb_to_linear(input).to_bits(),
+            "{input:?}"
+        );
+    }
+}

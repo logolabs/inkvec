@@ -1,4 +1,4 @@
-//! Deterministic elementary math functions backed by pure-Rust `libm`.
+//! Deterministic elementary math functions.
 //!
 //! Standard-library `f64`/`f32` transcendental methods (`hypot`, `sin`, `cos`, `atan2`,
 //! `exp`, `ln`, `powf`, ...) delegate to the host OS `libm` (`libm.so.6` on Linux, UCRT on
@@ -9,8 +9,7 @@
 //! Routing these operations through Rust `libm` removes their dependence on the
 //! system math library. This module is shared internally by the Inkvec crates.
 
-/// Extension trait providing deterministic, pure-Rust `libm`-backed transcendental math
-/// on `f64` and `f32`.
+/// Extension trait providing deterministic elementary math on `f64` and `f32`.
 pub trait DetMath: Copy {
     /// Euclidean hypotenuse `sqrt(self^2 + other^2)` without undue overflow or underflow.
     fn det_hypot(self, other: Self) -> Self;
@@ -49,6 +48,14 @@ pub trait DetMath: Copy {
 impl DetMath for f64 {
     #[inline]
     fn det_hypot(self, other: Self) -> Self {
+        let sum = self * self + other * other;
+        if sum.is_normal() {
+            return sum.sqrt();
+        }
+        if self == 0.0 && other == 0.0 {
+            return 0.0;
+        }
+        // libm scales extreme magnitudes and handles infinity and NaN.
         libm::hypot(self, other)
     }
 
@@ -207,5 +214,50 @@ impl DetMath for f32 {
     #[inline]
     fn det_cbrt(self) -> Self {
         libm::cbrtf(self)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::DetMath;
+
+    #[test]
+    fn hypot_keeps_special_values_and_extreme_magnitudes() {
+        assert_eq!((-0.0_f64).det_hypot(0.0).to_bits(), 0);
+        assert_eq!((-3.0_f64).det_hypot(4.0), 5.0);
+        assert_eq!(f64::INFINITY.det_hypot(f64::NAN), f64::INFINITY);
+        assert_eq!(f64::NAN.det_hypot(f64::NEG_INFINITY), f64::INFINITY);
+        assert!(f64::NAN.det_hypot(1.0).is_nan());
+        assert_eq!(f64::MAX.det_hypot(f64::MAX), f64::INFINITY);
+
+        let tiny = f64::from_bits(1);
+        for (x, y) in [
+            (tiny, tiny),
+            (f64::MIN_POSITIVE, f64::MIN_POSITIVE),
+            (1e-161, 1e-161),
+            (f64::MAX / 2.0, f64::MAX / 2.0),
+            (f64::MAX, tiny),
+        ] {
+            assert_eq!(x.det_hypot(y), libm::hypot(x, y));
+        }
+    }
+
+    #[test]
+    fn hypot_matches_libm_within_two_ulps_across_exponents() {
+        let mut state = 0x872f_6d83_00a1_27fe_u64;
+        let mut sample = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            f64::from_bits(state)
+        };
+        for _ in 0..100_000 {
+            let (x, y) = (sample(), sample());
+            if x.is_finite() && y.is_finite() {
+                let got = x.det_hypot(y);
+                let reference = libm::hypot(x, y);
+                assert!(got.to_bits().abs_diff(reference.to_bits()) <= 2, "{x} {y}");
+            }
+        }
     }
 }

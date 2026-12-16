@@ -44,6 +44,9 @@
 //!   first few levels above black look far apart when nobody can see them.
 
 use inkvec_core::math::DetMath;
+
+mod srgb_pow;
+
 /// A colour in OKLab. Euclidean distance here is approximately perceptually uniform.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Oklab {
@@ -84,6 +87,8 @@ pub(crate) fn srgb_to_linear(c: f32) -> f32 {
 pub(crate) fn linear_to_srgb(c: f32) -> f32 {
     if c <= 0.003_130_8 {
         c * 12.92
+    } else if c <= 1.0 {
+        1.055 * srgb_pow::encode_power(c) - 0.055
     } else {
         1.055 * c.det_powf(1.0 / 2.4) - 0.055
     }

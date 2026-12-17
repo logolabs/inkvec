@@ -86,7 +86,7 @@ impl std::error::Error for LoadError {}
 /// Parse `svg` and scale it so its canvas is `width_mm` wide (keeping its aspect ratio).
 /// `tolerance_mm` is the largest distance a flattened curve may stray from the original.
 pub fn load(svg: &str, width_mm: f64, tolerance_mm: f64) -> Result<Artwork, LoadError> {
-    let tree = usvg::Tree::from_str(svg, &usvg::Options::default())
+    let tree = usvg::Tree::from_str(svg, &usvg::Options::default(), &usvg::Resolvers::default())
         .map_err(|e| LoadError(format!("not a readable SVG: {e}")))?;
     let size = tree.size();
     let (w, h) = (size.width() as f64, size.height() as f64);

@@ -197,8 +197,12 @@ fn parse_tree(svg: &str) -> Result<usvg::Tree, String> {
     // No font database is loaded on purpose: the tracer never writes <text>, and a render
     // that silently substituted a font would be comparing against something the SVG does
     // not actually say.
+    // resvg 0.51 honours `color-interpolation="linearRGB"` on gradients; browsers and the
+    // engine's own render_svg draw them in sRGB, so the figure shown here does the same.
+    let svg = svg.replace(" color-interpolation=\"linearRGB\"", "");
     let opt = usvg::Options::default();
-    let tree = usvg::Tree::from_str(svg, &opt).map_err(|e| format!("cannot parse the SVG: {e}"))?;
+    let tree = usvg::Tree::from_str(&svg, &opt, &usvg::Resolvers::default())
+        .map_err(|e| format!("cannot parse the SVG: {e}"))?;
     let size = tree.size();
     if size.width() <= 0.0 || size.height() <= 0.0 {
         return Err("the SVG declares an empty canvas".into());

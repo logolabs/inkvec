@@ -156,16 +156,32 @@ pub fn composite_on_white(img: &Rgba) -> Vec<f32> {
 
 /// The restorer's output as an image: quantised to 256 levels, extremes snapped, and the
 /// input's alpha carried through unchanged.
+///
+/// The network saw every pixel composited onto white, so its output is a composite too. An
+/// opaque pixel takes it as it is. A pixel with any transparency keeps its own colour and
+/// takes only the network's correction (output minus the composite it was given): storing
+/// the composite under the original alpha would blend it onto white a second time, which
+/// paints every anti-aliased edge of a transparent logo with a light fringe.
 fn finish(mut rgb: Vec<f32>, img: &Rgba) -> Rgba {
     quantize_levels(&mut rgb);
     snap_extremes(&mut rgb);
     let n = img.width * img.height;
     let mut data = vec![0f32; n * 4];
     for i in 0..n {
+        let a = img.data[i * 4 + 3];
         for c in 0..3 {
-            data[i * 4 + c] = rgb[i * 3 + c];
+            let out = rgb[i * 3 + c];
+            data[i * 4 + c] = if a >= 1.0 {
+                out
+            } else {
+                let own = img.data[i * 4 + c];
+                // The composite on the same 256 levels as `out`, so a network that changes
+                // nothing hands back exactly the pixel it was given.
+                let composite = ((own * a + (1.0 - a)) * 255.0).round() / 255.0;
+                ((own + out - composite).clamp(0.0, 1.0) * 255.0).round() / 255.0
+            };
         }
-        data[i * 4 + 3] = img.data[i * 4 + 3];
+        data[i * 4 + 3] = a;
     }
     Rgba {
         width: img.width,
@@ -719,11 +735,44 @@ mod tests {
         };
         let out = restore_rgba(&Brighten(0.001), &img).expect("runs");
         assert_eq!((out.width, out.height), (2, 1));
-        // Grey composites to 0.4*0.25 + 0.75 = 0.85, +0.001, rounded to the nearest level.
-        let want = (0.851f32 * 255.0).round() / 255.0;
+        // Grey composites to 0.4*0.25 + 0.75 = 0.85; the network adds 0.001, which rounds to
+        // level 217 (0.85098). The translucent pixel keeps its own grey plus that correction,
+        // not the white composite, so it does not lighten when drawn over a background.
+        let corrected = (0.851f32 * 255.0).round() / 255.0;
+        let composite = (0.85f32 * 255.0).round() / 255.0;
+        let want = ((0.4 + corrected - composite) * 255.0).round() / 255.0;
         assert_eq!(out.pixel(0, 0), [want, want, want, 0.25]);
+        assert!((want - 0.4).abs() < 1.0 / 255.0);
         // 0.981 rounds to level 250, within 6 levels of white on every channel, so it snaps.
         assert_eq!(out.pixel(1, 0), [1.0, 1.0, 1.0, 1.0]);
+    }
+
+    #[test]
+    fn an_identity_network_leaves_transparent_edges_alone() {
+        struct Identity;
+        impl Restore for Identity {
+            fn restore(
+                &self,
+                rgb: &[f32],
+                _w: usize,
+                _h: usize,
+            ) -> Result<Vec<f32>, Box<dyn std::error::Error>> {
+                Ok(rgb.to_vec())
+            }
+            fn describe(&self) -> String {
+                "identity".into()
+            }
+        }
+        // Black at half alpha (an anti-aliased edge), black fully transparent, red opaque.
+        let img = Rgba {
+            width: 3,
+            height: 1,
+            data: vec![0.0, 0.0, 0.0, 0.5, 0.0, 0.0, 0.0, 0.0, 0.8, 0.2, 0.2, 1.0],
+        };
+        let out = restore_rgba(&Identity, &img).expect("runs");
+        assert_eq!(out.pixel(0, 0), [0.0, 0.0, 0.0, 0.5]);
+        assert_eq!(out.pixel(1, 0), [0.0, 0.0, 0.0, 0.0]);
+        assert_eq!(out.pixel(2, 0), [0.8, 0.2, 0.2, 1.0]);
     }
 
     #[test]

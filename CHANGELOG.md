@@ -7,6 +7,22 @@ API in particular should be treated as unstable release to release).
 
 ## [Unreleased]
 
+## [0.3.3] - 2026-12-17
+
+### Fixed
+
+- **The denoiser no longer leaves a pale fringe on transparent images** (#62). The restorer network is RGB-only, so every pixel is composited onto white before it runs; the composite was then stored under the input's own alpha, blending every anti-aliased edge onto white a second time. The tracer followed the resulting light ramps as wobbly outlines (reported on a transparent logo in Studio Lite with the denoiser on). Opaque pixels are unchanged; a pixel with any transparency keeps its own colour plus the network's correction, so a network that changes nothing returns the input exactly. Affects the desktop restorer and the browser's ONNX Runtime Web path alike.
+
+### Changed
+
+- **Engine maths no longer depends on the system's `libm`** (#46, by Diego Kluwe de Souza). Transcendentals go through pure-Rust `libm`, Kurbo's curve fitting, root solving and SVG arc conversion are adapted in-tree on the same routines, and `clippy.toml` forbids the host functions in production code. Linux and Windows now write byte-identical SVGs (the contract hashes are the same on both), so a runner image with a new `libm` can no longer change the output. `hypot` takes a correctly rounded square-root path, and the gradient fit reuses fixed buffers and exact sRGB byte decoding: Quality is about 9% faster than 0.3.2 (paired timing, 35 icons at 512 px), Fast unchanged, quality non-inferior on all 8 gate conditions.
+- **Faster curve and stroke fitting** (#61, from #41 by Diego Kluwe de Souza): redundant work removed, output byte-identical, gate about 2% faster.
+
+### Dependencies
+
+- resvg/usvg 0.51 and i_overlay 9.3 (#63). resvg 0.51 honours `color-interpolation="linearRGB"` on gradients, which the benchmark renderer and browsers ignore; the engine's internal render and Studio's quality figure strip it first, so traces are byte-identical (`--hypotheses` 738/738). Its new filter engine renders `feGaussianBlur` slightly differently, which affects Studio's rasterisation of SVG inputs that use blur.
+- Routine updates (#58): pyo3 0.30, burn 0.22.1, schemars, moxcms, sha2, roxmltree, http, svgtypes. `ort` stays at 2.0.0-rc.13 (#59): rc.14 and later break the Studio macOS link.
+
 ## [0.3.2] - 2026-12-13
 
 ### Fixed

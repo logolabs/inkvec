@@ -209,9 +209,11 @@ html.framed .top{box-shadow:0 -6px 0 var(--void),inset 0 1px 0 rgba(201,117,74,.
 </section>
 
 <section class="sec" id="new">
-  <h2>What's new in 0.3.2</h2>
-  <p class="lede">Editability is fast again, and the centreline mode no longer fills the holes of its leftover shapes. 0.3.1 drew traces more the way artists draw, and 0.3.0 brought them closer to what the artist drew in every mode and condition.</p>
+  <h2>What's new in 0.3.3</h2>
+  <p class="lede">The denoiser keeps the edges of transparent logos clean, Quality is about 9% faster, and a trace comes out the same on every platform. 0.3.2 made editability fast again, and 0.3.1 drew traces more the way artists draw.</p>
   <div class="newgrid">
+    <div class="new"><span class="tag">Denoiser</span><h3>Transparent logos stay clean</h3><p>The denoiser sees every pixel laid over white, and that white was kept on the soft edge pixels of a transparent image: a pale fringe the trace then followed as wobbly outlines. Edge pixels now keep their own colour and take only the denoiser's correction.</p></div>
+    <div class="new"><span class="tag">Speed</span><h3>The same trace everywhere, and faster</h3><p>Sines, square roots and the like now come from one Rust implementation instead of each system's maths library, so Linux, Windows and macOS write the same file. A cheaper square-root path and reused buffers in the gradient fit make Quality about 9% faster at the same quality. Contributed by Diego Kluwe de Souza.</p></div>
     <div class="new"><span class="tag">Speed</span><h3>Editability without the wait</h3><p>Pricing each edit measured every curve against every point. The searches now skip whole runs of the curve at once, with the same result to the byte: the slowest screen icon went from 53 s to 1.25 s, and a large 1200 px image from 93 s to 4.4 s.</p></div>
     <div class="new"><span class="tag">Strokes</span><h3>Holes stay holes</h3><p>With strokes detected, the fill for what the centrelines miss painted the inside of a letter O solid. It is now drawn as one shape with its holes cut out.</p></div>
     <div class="new"><span class="tag">Editing</span><h3>Every edit has to pay for itself</h3><p>With editability on, a smooth join, a node at an extreme or an arc rewritten as cubics is kept only when the numbers it saves outweigh the fit it costs. The bonus each kind of edit receives was learned from the artists' own files. Against the plain trace, edge placement improves by up to 0.9%, and the drawing is 8 to 9% closer to the artists' by a battery of 28 drawing statistics.</p></div>

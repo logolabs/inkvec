@@ -2155,7 +2155,7 @@ dependencies = [
 
 [[package]]
 name = "inkvec-cli"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "inkvec-core",
  "inkvec-fit",
@@ -2169,15 +2169,16 @@ dependencies = [
 
 [[package]]
 name = "inkvec-core"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
+ "libm",
  "robust",
  "web-time",
 ]
 
 [[package]]
 name = "inkvec-fab"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "i_overlay",
  "inkvec-core",
@@ -2189,8 +2190,9 @@ dependencies = [
 
 [[package]]
 name = "inkvec-fit"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
+ "arrayvec",
  "inkvec-core",
  "kurbo",
  "rayon",
@@ -2198,7 +2200,7 @@ dependencies = [
 
 [[package]]
 name = "inkvec-restore"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "image",
  "inkvec-sr",
@@ -2209,7 +2211,7 @@ dependencies = [
 
 [[package]]
 name = "inkvec-sr"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "image",
  "inkvec-core",
@@ -2219,7 +2221,7 @@ dependencies = [
 
 [[package]]
 name = "inkvec-studio"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "dirs",
  "image",
@@ -2243,7 +2245,7 @@ dependencies = [
 
 [[package]]
 name = "inkvec-studio-core"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "image",
  "inkvec-cli",
@@ -2263,7 +2265,7 @@ dependencies = [
 
 [[package]]
 name = "inkvec-studio-wasm"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "console_error_panic_hook",
  "inkvec-fab",
@@ -2279,10 +2281,11 @@ dependencies = [
 
 [[package]]
 name = "inkvec-svgmin"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "inkvec-core",
  "inkvec-fit",
+ "kurbo",
  "rayon",
  "roxmltree",
  "svgtypes",
@@ -2290,7 +2293,7 @@ dependencies = [
 
 [[package]]
 name = "inkvec-trace"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "image",
  "inkvec-core",
@@ -2302,7 +2305,7 @@ dependencies = [
 
 [[package]]
 name = "inkvec-verified"
-version = "0.3.2"
+version = "0.3.3"
 
 [[package]]
 name = "ipnet"
@@ -2508,6 +2511,7 @@ checksum = "4b60dfc32f652b926df6192e55525b16d186c69d47876c3ead4da5cc9f8450e2"
 dependencies = [
  "arrayvec",
  "euclid",
+ "libm",
  "polycool",
  "smallvec",
 ]
@@ -2837,6 +2841,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "071dfc062690e90b734c0b2273ce72ad0ffa95f0c74596bc250dcfd960262841"
 dependencies = [
  "autocfg",
+ "libm",
 ]
 
 [[package]]
@@ -3390,6 +3395,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "50596ddc09eb5ad5f75cacd40209568e66df71baf86e1499a0e99c4cff12a5a6"
 dependencies = [
  "arrayvec",
+ "libm",
 ]
 
 [[package]]

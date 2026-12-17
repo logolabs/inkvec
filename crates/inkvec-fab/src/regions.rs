@@ -16,6 +16,7 @@
 
 use crate::geom::{self, Region};
 use crate::load::{Artwork, Centreline, PaintKind};
+use inkvec_core::math::DetMath;
 
 /// Everything visible in one colour.
 #[derive(Clone, Debug)]
@@ -46,7 +47,7 @@ fn lab(rgb: [u8; 3]) -> [f64; 3] {
         if c <= 0.04045 {
             c / 12.92
         } else {
-            ((c + 0.055) / 1.055).powf(2.4)
+            ((c + 0.055) / 1.055).det_powf(2.4)
         }
     };
     let (r, g, b) = (lin(rgb[0]), lin(rgb[1]), lin(rgb[2]));
@@ -55,7 +56,7 @@ fn lab(rgb: [u8; 3]) -> [f64; 3] {
     let z = (0.0193 * r + 0.1192 * g + 0.9505 * b) / 1.08883;
     let f = |t: f64| {
         if t > 0.008856 {
-            t.cbrt()
+            t.det_cbrt()
         } else {
             7.787 * t + 16.0 / 116.0
         }
@@ -70,17 +71,17 @@ pub fn delta_e(a: [u8; 3], b: [u8; 3]) -> f64 {
     let (p, q) = (lab(a), lab(b));
     let (l1, a1, b1) = (p[0], p[1], p[2]);
     let (l2, a2, b2) = (q[0], q[1], q[2]);
-    let c1 = a1.hypot(b1);
-    let c2 = a2.hypot(b2);
+    let c1 = a1.det_hypot(b1);
+    let c2 = a2.det_hypot(b2);
     let cm = (c1 + c2) / 2.0;
     let g = 0.5 * (1.0 - (cm.powi(7) / (cm.powi(7) + 25f64.powi(7))).sqrt());
     let (a1p, a2p) = ((1.0 + g) * a1, (1.0 + g) * a2);
-    let (c1p, c2p) = (a1p.hypot(b1), a2p.hypot(b2));
+    let (c1p, c2p) = (a1p.det_hypot(b1), a2p.det_hypot(b2));
     let hue = |bb: f64, aa: f64| {
         if bb == 0.0 && aa == 0.0 {
             0.0
         } else {
-            bb.atan2(aa).to_degrees().rem_euclid(360.0)
+            bb.det_atan2(aa).to_degrees().rem_euclid(360.0)
         }
     };
     let (h1p, h2p) = (hue(b1, a1p), hue(b2, a2p));
@@ -95,7 +96,7 @@ pub fn delta_e(a: [u8; 3], b: [u8; 3]) -> f64 {
     } else {
         h2p - h1p + 360.0
     };
-    let dhp_big = 2.0 * (c1p * c2p).sqrt() * (dhp.to_radians() / 2.0).sin();
+    let dhp_big = 2.0 * (c1p * c2p).sqrt() * (dhp.to_radians() / 2.0).det_sin();
     let lpm = (l1 + l2) / 2.0;
     let cpm = (c1p + c2p) / 2.0;
     let hpm = if c1p * c2p == 0.0 {
@@ -107,16 +108,16 @@ pub fn delta_e(a: [u8; 3], b: [u8; 3]) -> f64 {
     } else {
         (h1p + h2p - 360.0) / 2.0
     };
-    let t = 1.0 - 0.17 * (hpm - 30.0).to_radians().cos()
-        + 0.24 * (2.0 * hpm).to_radians().cos()
-        + 0.32 * (3.0 * hpm + 6.0).to_radians().cos()
-        - 0.20 * (4.0 * hpm - 63.0).to_radians().cos();
-    let dtheta = 30.0 * (-((hpm - 275.0) / 25.0).powi(2)).exp();
+    let t = 1.0 - 0.17 * (hpm - 30.0).to_radians().det_cos()
+        + 0.24 * (2.0 * hpm).to_radians().det_cos()
+        + 0.32 * (3.0 * hpm + 6.0).to_radians().det_cos()
+        - 0.20 * (4.0 * hpm - 63.0).to_radians().det_cos();
+    let dtheta = 30.0 * (-((hpm - 275.0) / 25.0).powi(2)).det_exp();
     let rc = 2.0 * (cpm.powi(7) / (cpm.powi(7) + 25f64.powi(7))).sqrt();
     let sl = 1.0 + 0.015 * (lpm - 50.0).powi(2) / (20.0 + (lpm - 50.0).powi(2)).sqrt();
     let sc = 1.0 + 0.045 * cpm;
     let sh = 1.0 + 0.015 * cpm * t;
-    let rt = -(2.0 * dtheta).to_radians().sin() * rc;
+    let rt = -(2.0 * dtheta).to_radians().det_sin() * rc;
     ((dlp / sl).powi(2)
         + (dcp / sc).powi(2)
         + (dhp_big / sh).powi(2)

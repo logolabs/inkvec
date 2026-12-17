@@ -5,6 +5,7 @@
 //! uses calibrated image evidence"), so a release build does not compile it.
 
 use crate::curves::{arc_ellipse_center, eval_cubic, Segment};
+use inkvec_core::math::DetMath;
 use inkvec_core::{Point, Vec2};
 
 /// Unsigned angle between two 2D vectors in radians [0, pi].
@@ -20,7 +21,7 @@ pub fn vector_angle(a: Vec2, b: Vec2) -> f64 {
     if !dot.is_finite() {
         return 0.0;
     }
-    dot.acos()
+    dot.det_acos()
 }
 
 /// Sample a single segment at parameter `t` in [0, 1].

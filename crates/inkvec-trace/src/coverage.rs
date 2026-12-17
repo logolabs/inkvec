@@ -53,6 +53,7 @@
 //! Unless a function says otherwise, pixel `(x, y)` is sampled at its centre, which sits at
 //! integer coordinates `(x, y)`.
 
+use inkvec_core::math::DetMath;
 use inkvec_core::Point;
 
 mod oversample;
@@ -148,7 +149,7 @@ impl CoverageField {
         let (xi, yi) = (x.round() as isize, y.round() as isize);
         let gx = 0.5 * (self.get_clamped(xi + 1, yi) - self.get_clamped(xi - 1, yi)) as f64;
         let gy = 0.5 * (self.get_clamped(xi, yi + 1) - self.get_clamped(xi, yi - 1)) as f64;
-        gx.hypot(gy)
+        gx.det_hypot(gy)
     }
 
     /// Positional uncertainty, in pixels, of a boundary point at `p`.
@@ -167,7 +168,7 @@ impl CoverageField {
             self.sigma_alpha / g
         };
         // Noise and the method's own resolution limit add in quadrature.
-        noise.hypot(self.sigma_model).clamp(1e-3, MAX_SIGMA)
+        noise.det_hypot(self.sigma_model).clamp(1e-3, MAX_SIGMA)
     }
 }
 

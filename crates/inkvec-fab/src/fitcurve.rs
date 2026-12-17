@@ -18,6 +18,7 @@
 //! output (long straight edges, sparse vertices) its cubic stage subdivides without end.
 
 use crate::geom::Pt;
+use inkvec_core::math::DetMath;
 
 /// One output segment, from the previous segment's end.
 #[derive(Clone, Copy, Debug)]
@@ -49,7 +50,7 @@ fn dot(a: Pt, b: Pt) -> f64 {
 }
 /// Euclidean length.
 fn len(a: Pt) -> f64 {
-    a[0].hypot(a[1])
+    a[0].det_hypot(a[1])
 }
 /// `a` scaled to length 1; the zero vector stays zero.
 fn unit(a: Pt) -> Pt {
@@ -108,7 +109,7 @@ pub fn fit_closed(c: &[Pt], tol: f64) -> (Pt, Vec<Seg>) {
     let turn = |i: usize| -> f64 {
         let (a, b, d) = (c[(i + n - 1) % n], c[i], c[(i + 1) % n]);
         let (u, v) = (unit(sub(b, a)), unit(sub(d, b)));
-        dot(u, v).clamp(-1.0, 1.0).acos().to_degrees()
+        dot(u, v).clamp(-1.0, 1.0).det_acos().to_degrees()
     };
     let mut corners: Vec<usize> = (0..n).filter(|&i| turn(i) > CORNER_DEGREES).collect();
     if corners.is_empty() {

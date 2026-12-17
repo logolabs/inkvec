@@ -16,6 +16,7 @@
 //! separately so each keeps its own direction instead of their bisector.
 
 use crate::FitConfig;
+use inkvec_core::math::DetMath;
 use inkvec_core::{Point, Polyline, Vec2};
 
 /// Tangent break, in degrees, at which a join is charged the full cost of a corner
@@ -305,7 +306,7 @@ pub fn estimate_tangents(poly: &Polyline, cfg: &FitConfig) -> Tangents {
 /// Unsigned angle between two directions, in radians, in `[0, π]`: `acos(a·b / (|a||b|))`.
 /// A zero vector has no direction and gives 0.
 pub(crate) fn turn_angle(a: Vec2, b: Vec2) -> f64 {
-    turn_cosine(a, b, a.norm(), b.norm()).map_or(0.0, f64::acos)
+    turn_cosine(a, b, a.norm(), b.norm()).map_or(0.0, DetMath::det_acos)
 }
 
 /// Cosine of the turn using the original lengths, when both directions are defined.

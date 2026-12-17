@@ -108,6 +108,7 @@
 //! and thread count.
 
 use super::*;
+use inkvec_core::math::DetMath;
 
 /// Most evaluations of the score one refinement may make (trial steps included). The
 /// compass search it replaced allowed 600 (circle) and 800 after a 24-point sweep
@@ -163,7 +164,7 @@ pub(crate) fn profile_geometries(s: &Samples, cols: &[[f64; 3]], w: usize) -> Ve
             g[0].clamp(xmin - bw, xmax + bw),
             g[1].clamp(ymin - bh, ymax + bh),
             g[2],
-            g[3].clamp(0.0, MAX_ASPECT.ln()),
+            g[3].clamp(0.0, MAX_ASPECT.det_ln()),
         ]
     };
     let cstride = (n / CENTRE_SEARCH_SAMPLES).max(1);
@@ -172,8 +173,8 @@ pub(crate) fn profile_geometries(s: &Samples, cols: &[[f64; 3]], w: usize) -> Ve
     let mut rz = Resid1d::new(s, &idx, &cols_sub);
     // The largest distance of any sample from the geometry's centre, in its own metric.
     let radius = |g: &Geom| -> f64 {
-        let (sn, cs) = g[2].sin_cos();
-        let k = g[3].exp();
+        let (sn, cs) = g[2].det_sin_cos();
+        let k = g[3].det_exp();
         (0..n)
             .map(|i| {
                 let (dx, dy) = (s.x[i] - g[0], s.y[i] - g[1]);
@@ -189,7 +190,7 @@ pub(crate) fn profile_geometries(s: &Samples, cols: &[[f64; 3]], w: usize) -> Ve
         c0: [0.0; 3],
         c1: [0.0; 3],
         interp: Interp::Srgb,
-        aspect: g[3].exp(),
+        aspect: g[3].det_exp(),
         angle: g[2],
         mids: Vec::new(),
     };
@@ -212,7 +213,7 @@ pub(crate) fn profile_geometries(s: &Samples, cols: &[[f64; 3]], w: usize) -> Ve
     let mut best = rz.score_at(&st);
     for deg in (0..180).step_by(15) {
         // Aspects 2 and 3; the sweep reaches a 1:2 ellipse as a 2:1 one turned 90°.
-        for &la in &[2.0f64.ln(), 3.0f64.ln()] {
+        for &la in &[2.0f64.det_ln(), 3.0f64.det_ln()] {
             let cand = clamp([st[0], st[1], (deg as f64).to_radians(), la]);
             let r = rz.score_at(&cand);
             if r < best - 1e-12 {
@@ -222,7 +223,7 @@ pub(crate) fn profile_geometries(s: &Samples, cols: &[[f64; 3]], w: usize) -> Ve
         }
     }
     let (ellipse, _) = rz.refine_spline(st, 4, clamp);
-    if ellipse[3].exp() >= 1.02 && radius(&ellipse) >= 0.5 {
+    if ellipse[3].det_exp() >= 1.02 && radius(&ellipse) >= 0.5 {
         out.push(as_model(ellipse));
     }
     out
@@ -314,8 +315,8 @@ impl Resid1d<'_> {
     /// `t` in `self.t`. With angle 0 and aspect 1 the elliptical distance is the Euclidean
     /// one, bit for bit (`u = dx`, `v = dy`).
     fn score_at(&mut self, g: &Geom) -> f64 {
-        let (sn, cs) = g[2].sin_cos();
-        self.elliptic_t((g[0], g[1]), sn, cs, g[3].exp());
+        let (sn, cs) = g[2].det_sin_cos();
+        self.elliptic_t((g[0], g[1]), sn, cs, g[3].det_exp());
         self.finish_spline()
     }
 
@@ -410,8 +411,8 @@ impl Resid1d<'_> {
     fn kaufman_system(&self, g: &Geom, p: usize) -> Option<([[f64; 4]; 4], [f64; 4])> {
         const K: usize = SPLINE_KNOTS;
         let fit = self.spline_fit()?;
-        let (sn, cs) = g[2].sin_cos();
-        let trig = (sn, cs, g[3].exp());
+        let (sn, cs) = g[2].det_sin_cos();
+        let trig = (sn, cs, g[3].det_exp());
         let dt_lo = self.dt(fit.lo.1, g, trig, p);
         let dt_hi = self.dt(fit.hi.1, g, trig, p);
         let mut dd = [[0.0f64; 4]; 4];

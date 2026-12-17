@@ -16,6 +16,7 @@ use crate::preflight;
 use crate::regions::{delta_e, hex, ColourRegion};
 use crate::stencil;
 use crate::write;
+use inkvec_core::math::DetMath;
 
 /// Distance of the registration marks and weed border from the artwork's bounds.
 const MARK_GAP_MM: f64 = 4.0;
@@ -270,7 +271,7 @@ fn problems_body(base: &[(String, String, Region)], o: &Options) -> String {
         for s in r.iter().filter(|s| geom::shape_area(s) < speck) {
             if let Some(b) = geom::bounds(&vec![s.clone()]) {
                 let (cx, cy) = ((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0);
-                let rad = ((b[2] - b[0]).hypot(b[3] - b[1]) / 2.0 + 1.0).max(1.5);
+                let rad = ((b[2] - b[0]).det_hypot(b[3] - b[1]) / 2.0 + 1.0).max(1.5);
                 body.push_str(&format!(
                     "<circle cx=\"{cx:.3}\" cy=\"{cy:.3}\" r=\"{rad:.3}\" fill=\"none\" stroke=\"{PROBLEM_HEX}\" stroke-width=\"0.35\"/>"
                 ));

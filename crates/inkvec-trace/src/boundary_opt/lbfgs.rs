@@ -93,6 +93,7 @@
 use super::linesearch::{MoreThuente, Next};
 use super::{Problem, Report, Vars, K_ANCHOR, K_KINK, MAX_STEP, MAX_TOTAL};
 use inkvec_core::clock::Instant;
+use inkvec_core::math::DetMath;
 use inkvec_core::Point;
 
 /// Steps remembered by the L-BFGS direction. Three did as well as seven, fifteen or thirty
@@ -184,7 +185,10 @@ pub(super) fn descend(
     let e_all = prob.energy(&vars.start, Some(&mut gfull));
     let scales = Scales {
         f: (e_all - prob.band_norm.1).max(1e-12),
-        pg: gfull.iter().map(|g| g.x.hypot(g.y)).fold(0.0f64, f64::max),
+        pg: gfull
+            .iter()
+            .map(|g| g.x.det_hypot(g.y))
+            .fold(0.0f64, f64::max),
     };
     let (mut before, mut after, mut iters) = (0.0, 0.0, 0usize);
     for comp in comps {
@@ -433,7 +437,10 @@ fn descent_direction(
         tangent_cone(start, x, dir);
         gd = dot(g, dir);
     }
-    let dmax = dir.iter().map(|d| d.x.hypot(d.y)).fold(0.0f64, f64::max);
+    let dmax = dir
+        .iter()
+        .map(|d| d.x.det_hypot(d.y))
+        .fold(0.0f64, f64::max);
     (dmax >= 1e-12 && gd < 0.0).then_some((gd, dmax))
 }
 
@@ -462,7 +469,7 @@ fn curvature_pair(
 #[inline]
 fn on_disc_edge(s: Point, p: Point) -> Option<(f64, f64)> {
     let (dx, dy) = (p.x - s.x, p.y - s.y);
-    let r = dx.hypot(dy);
+    let r = dx.det_hypot(dy);
     // MAX_TOTAL > 0, so a point on the edge is never at its start and r > 0 here.
     (r >= MAX_TOTAL * (1.0 - 1e-9)).then(|| (dx / r, dy / r))
 }
@@ -507,7 +514,7 @@ fn projected_gradient_norm(start: &[Point], x: &[Point], g: &[Point]) -> f64 {
                 gy -= gu * uy;
             }
         }
-        worst = worst.max(gx.hypot(gy));
+        worst = worst.max(gx.det_hypot(gy));
     }
     worst
 }
@@ -527,7 +534,7 @@ fn path_slope(start: &[Point], x: &[Point], dir: &[Point], a: f64, g: &[Point]) 
     for v in 0..x.len() {
         let (zx, zy) = (x[v].x + dir[v].x * a, x[v].y + dir[v].y * a);
         let (dx, dy) = (zx - start[v].x, zy - start[v].y);
-        let r = dx.hypot(dy);
+        let r = dx.det_hypot(dy);
         let (mut px, mut py) = (dir[v].x, dir[v].y);
         if r > MAX_TOTAL {
             let (ux, uy) = (dx / r, dy / r);
@@ -547,7 +554,7 @@ fn project(start: &[Point], pin: &[u8], x: &[Point], dir: &[Point], a: f64, out:
     for v in 0..x.len() {
         let mut q = Point::new(x[v].x + dir[v].x * a, x[v].y + dir[v].y * a);
         let (dx, dy) = (q.x - start[v].x, q.y - start[v].y);
-        let d = dx.hypot(dy);
+        let d = dx.det_hypot(dy);
         if d > MAX_TOTAL {
             let s = MAX_TOTAL / d;
             q = Point::new(start[v].x + dx * s, start[v].y + dy * s);

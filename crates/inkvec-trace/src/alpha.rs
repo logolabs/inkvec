@@ -133,6 +133,7 @@
 //! solutions by `(a, C)`; refit each cluster jointly and grow it to every face the layer
 //! explains (`Ctx::fit_cluster`); keep the best-supported layer, peel it, and repeat.
 
+use inkvec_core::math::DetMath;
 use std::collections::HashMap;
 
 use crate::color::{linear_to_srgb, rgb_to_oklab, srgb_to_linear, Oklab};
@@ -350,7 +351,7 @@ fn slope(work_val: f64, space: Space) -> f64 {
             let d = if s <= 0.04045 {
                 1.0 / 12.92
             } else {
-                (2.4 / 1.055) * ((s + 0.055) / 1.055).powf(1.4)
+                (2.4 / 1.055) * ((s + 0.055) / 1.055).det_powf(1.4)
             };
             d.max(MIN_SLOPE)
         }

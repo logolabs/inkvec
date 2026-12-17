@@ -4,6 +4,7 @@
 //! for both a free corner radius and a radius pinned to zero (a plain rectangle) and lets
 //! the objective choose. Axis-aligned only; px throughout.
 
+use inkvec_core::math::DetMath;
 use inkvec_core::Point;
 
 use super::solver::levenberg_marquardt;
@@ -39,7 +40,7 @@ pub fn round_rect_distance(p: Point, cx: f64, cy: f64, hw: f64, hh: f64, rx: f64
     let qy = (p.y - cy).abs() - (hh - rx);
     // The inner rectangle's signed distance: Euclidean outside it, the (negative) distance
     // to the nearer side inside it.
-    let outside = qx.max(0.0).hypot(qy.max(0.0));
+    let outside = qx.max(0.0).det_hypot(qy.max(0.0));
     let inside = qx.max(qy).min(0.0);
     outside + inside - rx
 }

@@ -23,6 +23,7 @@
 
 use crate::diag;
 use crate::faces::{FaceRings, Ring};
+use inkvec_core::math::DetMath;
 use inkvec_core::Point;
 use inkvec_fit::{curves::Segment, multimodel, simple, FitConfig, FittedPath};
 
@@ -887,7 +888,7 @@ pub(crate) fn interior_probes(ring: &[Point]) -> Vec<Point> {
     let mut edges: Vec<(f64, usize)> = (0..ring.len())
         .map(|i| {
             let (a, b) = (ring[i], ring[(i + 1) % ring.len()]);
-            ((b.x - a.x).hypot(b.y - a.y), i)
+            ((b.x - a.x).det_hypot(b.y - a.y), i)
         })
         .filter(|(l, _)| *l > 1e-9)
         .collect();

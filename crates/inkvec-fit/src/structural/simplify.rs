@@ -46,6 +46,7 @@
 
 use crate::curves::{arc_ellipse_center, cubic_self_intersects, Segment};
 use crate::{FitConfig, FittedPath, PARAMS_LINE};
+use inkvec_core::math::DetMath;
 use inkvec_core::{Point, Polyline, Vec2};
 
 use super::eval_segment;
@@ -160,8 +161,8 @@ pub fn segment_tangent_end(seg: &Segment, start: Point) -> Option<Vec2> {
         } => {
             let f = arc_ellipse_center(start, rx, ry, phi, large_arc, sweep, end);
             let theta = f.theta1 + f.delta;
-            let (sp, cp) = f.phi.sin_cos();
-            let (st, ct) = theta.sin_cos();
+            let (sp, cp) = f.phi.det_sin_cos();
+            let (st, ct) = theta.det_sin_cos();
             let dx_ell = -f.rx * st;
             let dy_ell = f.ry * ct;
             let sign = if f.delta >= 0.0 { 1.0 } else { -1.0 };
@@ -202,8 +203,8 @@ pub fn segment_tangent_start(seg: &Segment, start: Point) -> Option<Vec2> {
         } => {
             let f = arc_ellipse_center(start, rx, ry, phi, large_arc, sweep, end);
             let theta = f.theta1;
-            let (sp, cp) = f.phi.sin_cos();
-            let (st, ct) = theta.sin_cos();
+            let (sp, cp) = f.phi.det_sin_cos();
+            let (st, ct) = theta.det_sin_cos();
             let dx_ell = -f.rx * st;
             let dy_ell = f.ry * ct;
             let sign = if f.delta >= 0.0 { 1.0 } else { -1.0 };
@@ -803,10 +804,10 @@ fn fit_circular_arc(z: &[Point], a: Point, b: Point) -> Option<Segment> {
     let radius = a.dist(center);
 
     // Unwrap angles along polyline samples
-    let mut prev_ang = (z[0].y - center.y).atan2(z[0].x - center.x);
+    let mut prev_ang = (z[0].y - center.y).det_atan2(z[0].x - center.x);
     let mut cum_sweep = 0.0;
     for &p in &z[1..] {
-        let ang = (p.y - center.y).atan2(p.x - center.x);
+        let ang = (p.y - center.y).det_atan2(p.x - center.x);
         let mut diff = ang - prev_ang;
         while diff > std::f64::consts::PI {
             diff -= std::f64::consts::TAU;

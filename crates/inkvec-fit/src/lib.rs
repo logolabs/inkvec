@@ -99,6 +99,7 @@
 //! `DirectionCone` and [`is_admissible`] survive as a reference implementation used by
 //! the tests and by `examples/lambda_sweep.rs`; nothing in the shipping path calls them.
 
+use inkvec_core::math::DetMath;
 mod decimate;
 
 pub(crate) mod candidates;
@@ -107,6 +108,7 @@ pub mod cost;
 pub mod curves;
 pub mod extrema;
 pub mod harmonize;
+mod kurbo_math;
 pub mod merge;
 pub mod multimodel;
 pub mod nearest;
@@ -177,7 +179,7 @@ impl FitConfig {
         let ratio = (extent / precision.max(f64::MIN_POSITIVE)).max(std::f64::consts::E);
         Self {
             tau,
-            lambda: ratio.ln(),
+            lambda: ratio.det_ln(),
         }
     }
 }
@@ -372,7 +374,7 @@ impl DirectionCone {
         if reach <= tol {
             return; // uninformative: the point is inside its own uncertainty ball
         }
-        let half = (tol / reach).clamp(-1.0, 1.0).asin();
+        let half = (tol / reach).clamp(-1.0, 1.0).det_asin();
         let phi = w.angle();
         if !self.initialized {
             self.lo = phi - half;
@@ -714,10 +716,10 @@ pub fn adjust_vertices_at(
         // A cap of 3 sigma (0.86 px there) refused every one of those intersections. The
         // allowance grows only with the turn, so two nearly collinear lines — the case
         // the comment above warns about — keep the tight cap.
-        let turn = d0.cross(d1).abs().atan2(d0.dot(d1));
+        let turn = d0.cross(d1).abs().det_atan2(d0.dot(d1));
         let allowed = if turn >= CORNER_TURN_MIN {
             let half_interior = 0.5 * (std::f64::consts::PI - turn);
-            max_shift + (CORNER_CHAMFER / half_interior.sin().max(0.2)).min(3.0)
+            max_shift + (CORNER_CHAMFER / half_interior.det_sin().max(0.2)).min(3.0)
         } else {
             max_shift
         };
@@ -811,7 +813,7 @@ fn fit_line(pts: &[(Point, f64)]) -> Option<(Point, Vec2)> {
     } else {
         (0.0, 1.0)
     };
-    let nrm = dx.hypot(dy);
+    let nrm = dx.det_hypot(dy);
     if nrm <= 1e-12 {
         return None;
     }
@@ -1038,7 +1040,10 @@ fn corner_breaks(raw: &[Point], closed: bool) -> Vec<usize> {
         if na < 1e-9 || nb < 1e-9 {
             return 0.0;
         }
-        (a.dot(b) / (na * nb)).clamp(-1.0, 1.0).acos().to_degrees()
+        (a.dot(b) / (na * nb))
+            .clamp(-1.0, 1.0)
+            .det_acos()
+            .to_degrees()
     };
 
     let mut breaks: Vec<usize> = Vec::new();

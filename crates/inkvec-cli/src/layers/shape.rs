@@ -1,6 +1,7 @@
 //! Geometry to regions: fitted paths, primitives and stroke bands, flattened finely enough
 //! that the region of [`super::region`] is the shape to within [`FLAT_TOL`].
 
+use inkvec_core::math::DetMath;
 use inkvec_core::Point;
 use inkvec_fit::curves::Segment;
 use inkvec_fit::primitives::PrimitiveKind;
@@ -95,7 +96,7 @@ pub(crate) fn flatten_primitive(kind: &PrimitiveKind) -> Vec<Point> {
             for (cx, cy, a0) in corners {
                 for i in 0..=n {
                     let a = a0 + std::f64::consts::FRAC_PI_2 * i as f64 / n as f64;
-                    out.push(Point::new(cx + rx * a.cos(), cy + rx * a.sin()));
+                    out.push(Point::new(cx + rx * a.det_cos(), cy + rx * a.det_sin()));
                 }
             }
             out
@@ -106,11 +107,11 @@ pub(crate) fn flatten_primitive(kind: &PrimitiveKind) -> Vec<Point> {
 fn ellipse_points(c: Point, rx: f64, ry: f64, angle: f64) -> Vec<Point> {
     let tau = std::f64::consts::TAU;
     let n = pieces(rx.max(ry) * tau, tau).max(16);
-    let (s, co) = angle.sin_cos();
+    let (s, co) = angle.det_sin_cos();
     (0..n)
         .map(|i| {
             let t = tau * i as f64 / n as f64;
-            let (ex, ey) = (rx * t.cos(), ry * t.sin());
+            let (ex, ey) = (rx * t.det_cos(), ry * t.det_sin());
             Point::new(c.x + ex * co - ey * s, c.y + ex * s + ey * co)
         })
         .collect()
@@ -161,7 +162,7 @@ pub(crate) fn stroke_band(lines: &[FittedPath], width: f64, cap: EndCap, join: J
             let (mut a, mut b) = (pts[i], pts[i + 1]);
             if !line.closed && cap == EndCap::Square {
                 let d = sub(b, a);
-                let l = d.x.hypot(d.y);
+                let l = d.x.det_hypot(d.y);
                 if l > 0.0 {
                     let u = Point::new(d.x / l, d.y / l);
                     if i == 0 {
@@ -220,7 +221,7 @@ fn disc_spans(c: Point, r: f64, out: &mut Vec<(i32, f64, f64)>) {
 /// Spans of the rectangle `{a + t(b − a) + s·n : t ∈ [0, 1], |s| ≤ r}`.
 fn rect_spans(a: Point, b: Point, r: f64, out: &mut Vec<(i32, f64, f64)>) {
     let d = sub(b, a);
-    let l = d.x.hypot(d.y);
+    let l = d.x.det_hypot(d.y);
     if l <= 1e-12 {
         return;
     }
@@ -268,7 +269,7 @@ fn sub(a: Point, b: Point) -> Point {
 }
 
 fn angle_between(a: Point, b: Point) -> f64 {
-    (a.x * b.y - a.y * b.x).atan2(a.x * b.x + a.y * b.y)
+    (a.x * b.y - a.y * b.x).det_atan2(a.x * b.x + a.y * b.y)
 }
 
 #[cfg(test)]

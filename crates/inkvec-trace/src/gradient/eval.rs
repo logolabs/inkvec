@@ -8,6 +8,7 @@
 //! cannot drift apart.
 
 use super::{eval_stops, linear_t, to_lin, to_srgb, FillModel, Interp};
+use inkvec_core::math::DetMath;
 
 /// `radial_t` with the rotation's `angle.sin_cos()` given (unused when `aspect` is 1).
 ///
@@ -132,7 +133,7 @@ impl FillModel {
         }
         if let FillModel::Radial { aspect, angle, .. } = *self {
             if aspect != 1.0 {
-                sin_cos = angle.sin_cos();
+                sin_cos = angle.det_sin_cos();
             }
         }
         FillEval {

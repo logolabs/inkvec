@@ -13,6 +13,7 @@
 
 use crate::dxf::CamSheet;
 use crate::geom::Pt;
+use inkvec_core::math::DetMath;
 
 /// What the machine is told.
 #[derive(Clone, Copy, Debug)]
@@ -58,15 +59,15 @@ fn xy(p: Pt, x0: f64) -> String {
 /// chord's midpoint.
 fn edge(a: Pt, b: Pt, bulge: f64, x0: f64) -> String {
     let (cx, cy) = (b[0] - a[0], b[1] - a[1]);
-    let len = cx.hypot(cy);
+    let len = cx.det_hypot(cy);
     // An arc whose sagitta is below what the rounding can say is a line; sent as an arc,
     // its huge radius only invites the controller's radius check to disagree.
     if (bulge * len / 2.0).abs() < SAGITTA_AS_LINE_MM {
         return format!("G1 {}", xy(b, x0));
     }
-    let theta = 4.0 * bulge.atan();
-    let r = len / (2.0 * (theta / 2.0).sin());
-    let h = r * (theta / 2.0).cos();
+    let theta = 4.0 * bulge.det_atan();
+    let r = len / (2.0 * (theta / 2.0).det_sin());
+    let h = r * (theta / 2.0).det_cos();
     let centre = [
         (a[0] + b[0]) / 2.0 - cy / len * h,
         (a[1] + b[1]) / 2.0 + cx / len * h,

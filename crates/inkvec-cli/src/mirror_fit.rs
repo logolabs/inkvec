@@ -73,6 +73,7 @@
 //! <https://doi.org/10.1016/0005-1098(78)90005-5>, whose two-part code is the objective
 //! the joins are judged by.
 
+use inkvec_core::math::DetMath;
 use inkvec_core::{Point, Polyline};
 use inkvec_fit::curves::Segment;
 use inkvec_fit::{multimodel, FitConfig, FittedPath};
@@ -455,7 +456,7 @@ fn merged(from: Point, a: &Segment, b: &Segment) -> Option<Segment> {
             if rx.is_nan() || rx <= 0.0 || chord > 2.0 * rx {
                 return None;
             }
-            let small = 2.0 * (chord / (2.0 * rx)).min(1.0).asin();
+            let small = 2.0 * (chord / (2.0 * rx)).min(1.0).det_asin();
             let theta = if large_arc {
                 2.0 * std::f64::consts::PI - small
             } else {
@@ -583,7 +584,7 @@ fn snap_cubic(part: &FittedPath, m: Mirror, at_end: bool) -> Option<FittedPath> 
         Mirror::H(_) => (ctrl.y - cross.y, ctrl.x - cross.x),
         Mirror::Rot180(..) => return None,
     };
-    if dn.abs() <= 1e-12 || da.atan2(dn.abs()).abs().to_degrees() > SNAP_DEGREES {
+    if dn.abs() <= 1e-12 || da.det_atan2(dn.abs()).abs().to_degrees() > SNAP_DEGREES {
         return None;
     }
     let on = match m {

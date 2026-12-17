@@ -285,7 +285,7 @@ const CONVERT_CHUNK_PIXELS: usize = 1 << 16;
 /// the intake's float conversion (10 ms of 20 at 2048 px, serial): a table lookup gives the
 /// same float -- it holds exactly the quotient the old code computed, byte by byte -- for a
 /// load. Built at compile time.
-static UNIT: [f32; 256] = {
+pub(crate) static UNIT: [f32; 256] = {
     let mut t = [0.0f32; 256];
     let mut k = 0;
     while k < 256 {

@@ -35,6 +35,7 @@
 
 use crate::curves::{self, Segment};
 use crate::{optimal_polygon, FitConfig};
+use inkvec_core::math::DetMath;
 use inkvec_core::{Point, Polyline};
 use std::f64::consts::{PI, TAU};
 
@@ -330,7 +331,7 @@ fn refine_circle(pts: &[Point], sigma: &[f64], init: CircleFit) -> Option<Circle
         let mut chi2 = 0.0;
         for (pt, wk) in pts.iter().zip(&w) {
             let (dx, dy) = (pt.x - cx, pt.y - cy);
-            let d = dx.hypot(dy);
+            let d = dx.det_hypot(dy);
             if d < 1e-12 {
                 continue;
             }
@@ -403,7 +404,7 @@ fn arc_segments(c: Point, r: f64, a0: f64, delta: f64, end: Point) -> Vec<Segmen
                 end
             } else {
                 let a = a0 + delta * i as f64 / pieces as f64;
-                Point::new(c.x + r * a.cos(), c.y + r * a.sin())
+                Point::new(c.x + r * a.det_cos(), c.y + r * a.det_sin())
             };
             Segment::circular_arc(r, (delta.abs() / pieces as f64) > PI, sweep, e)
         })
@@ -480,7 +481,7 @@ fn arcs_on_circle(pts: &[Point], closed: bool, cf: CircleFit) -> Option<(Vec<Seg
 fn ellipse_cubics(e: &EllipseFit, start: Point, sign: f64, end: Point) -> Vec<Segment> {
     let (_, t0, _) = e.contact(start);
     let step = sign * PI / 2.0;
-    let alpha = 4.0 / 3.0 * (step.abs() / 4.0).tan();
+    let alpha = 4.0 / 3.0 * (step.abs() / 4.0).det_tan();
     (0..4)
         .map(|i| {
             let (t1, t2) = (t0 + step * i as f64, t0 + step * (i + 1) as f64);
@@ -541,7 +542,7 @@ impl Piece {
                     0.0
                 };
                 let ang = a + u * PI / 2.0;
-                let q = Point::new(c.x + r * ang.cos(), c.y + r * ang.sin());
+                let q = Point::new(c.x + r * ang.det_cos(), c.y + r * ang.det_sin());
                 (u, p.dist(q))
             }
         }
@@ -557,8 +558,9 @@ impl Piece {
             }
             Piece::Arc(c, r, a) => {
                 let ang = a + u1 * PI / 2.0;
-                let e = end_override
-                    .unwrap_or_else(|| Point::new(c.x + r * ang.cos(), c.y + r * ang.sin()));
+                let e = end_override.unwrap_or_else(|| {
+                    Point::new(c.x + r * ang.det_cos(), c.y + r * ang.det_sin())
+                });
                 Segment::circular_arc(r, false, u1 > u0, e)
             }
         }

@@ -55,7 +55,7 @@
 //! * D. R. Hunter, K. Lange (2004), A tutorial on MM algorithms, The American Statistician
 //!   58(1). doi:10.1198/0003130042836
 
-use super::{solve_small, Mat, Rhs, MAX_NODES};
+use super::{solve_small_fixed, Mat, Rhs, MAX_NODES};
 use std::borrow::Cow;
 
 /// Stop offsets are written with three decimals, so a knot is a multiple of
@@ -136,7 +136,7 @@ impl BinnedProfile {
     /// `Σwu² = (τa²S0 − 2τaS1 + S2)/L²`, `Σw(1−u)y = (τbY0 − Y1)/L` and `Σwuy = (Y1 − τaY0)/L`;
     /// the same 1e-9 ridge as the per-sample solve keeps an empty piece solvable, and the
     /// residual is `Σw|y|² − Σ x·b`. `None` when the solve is singular.
-    fn solve(&self, nodes: &[usize]) -> Option<(f64, Vec<[f64; 3]>)> {
+    fn solve_centered(&self, nodes: &[usize]) -> Option<(f64, Rhs)> {
         let m = nodes.len();
         let mut a: Mat = [[0.0; MAX_NODES]; MAX_NODES];
         let mut b: Rhs = [[0.0; 3]; MAX_NODES];
@@ -159,22 +159,27 @@ impl BinnedProfile {
         for (i, row) in a.iter_mut().enumerate().take(m) {
             row[i] += 1e-9;
         }
-        let x = solve_small(a, b, m)?;
+        let x = solve_small_fixed(a, b, m)?;
         let explained: f64 = (0..m)
             .map(|i| (0..3).map(|k| x[i][k] * b[i][k]).sum::<f64>())
             .sum();
         let sse = self.prefix[OFFSET_STEPS + 1][9] - explained;
-        let colours = x
-            .iter()
-            .map(|v| {
-                [
-                    v[0] + self.mean[0],
-                    v[1] + self.mean[1],
-                    v[2] + self.mean[2],
-                ]
-            })
-            .collect();
-        sse.is_finite().then_some((sse, colours))
+        sse.is_finite().then_some((sse, x))
+    }
+
+    fn restore_mean(&self, x: &mut [[f64; 3]]) {
+        for colour in x {
+            for (channel, mean) in colour.iter_mut().zip(self.mean) {
+                *channel += mean;
+            }
+        }
+    }
+
+    #[cfg(test)]
+    fn solve(&self, nodes: &[usize]) -> Option<(f64, Vec<[f64; 3]>)> {
+        let (sse, mut x) = self.solve_centered(nodes)?;
+        self.restore_mean(&mut x[..nodes.len()]);
+        Some((sse, x[..nodes.len()].to_vec()))
     }
 
     /// The grid position in `lo ..= hi`, not already in `fixed`, whose knot added to `fixed`
@@ -182,24 +187,28 @@ impl BinnedProfile {
     /// tie. `None` when every candidate is singular or none remains.
     fn scan(&self, fixed: &[usize], lo: usize, hi: usize) -> Option<KnotFit> {
         let mut best: Option<(f64, KnotFit)> = None;
+        let len = fixed.len() + 3;
+        let mut nodes = [0; MAX_NODES];
         for j in lo..=hi {
             if fixed.contains(&j) {
                 continue;
             }
-            let mut nodes = Vec::with_capacity(fixed.len() + 3);
-            nodes.push(0);
-            nodes.extend_from_slice(fixed);
-            nodes.push(j);
-            nodes.push(OFFSET_STEPS + 1);
-            nodes.sort_unstable();
-            let Some((sse, x)) = self.solve(&nodes) else {
+            nodes[0] = 0;
+            nodes[1..=fixed.len()].copy_from_slice(fixed);
+            nodes[len - 2] = j;
+            nodes[len - 1] = OFFSET_STEPS + 1;
+            nodes[..len].sort_unstable();
+            let Some((sse, x)) = self.solve_centered(&nodes[..len]) else {
                 continue;
             };
             if best.as_ref().is_none_or(|b| sse < b.0) {
-                best = Some((sse, KnotFit { j, nodes, x }));
+                best = Some((sse, KnotFit { j, nodes, x, len }));
             }
         }
-        best.map(|(_, fit)| fit)
+        best.map(|(_, mut fit)| {
+            self.restore_mean(&mut fit.x[..len]);
+            fit
+        })
     }
 }
 
@@ -208,9 +217,10 @@ struct KnotFit {
     /// The new knot's grid position.
     j: usize,
     /// Every node of the profile, ascending, as grid positions (ends included).
-    nodes: Vec<usize>,
+    nodes: [usize; MAX_NODES],
     /// The colour at each node.
-    x: Vec<[f64; 3]>,
+    x: Rhs,
+    len: usize,
 }
 
 /// The bin of a gradient coordinate `t ∈ [0, 1]` (anything else is clamped to an end bin).
@@ -284,7 +294,13 @@ pub(super) fn best_knot(
         };
         best = Some(fit.j);
         if round + 1 < MM_ROUNDS {
-            w = Cow::Owned(huber_weights(t, c, &fit.nodes, &fit.x, delta));
+            w = Cow::Owned(huber_weights(
+                t,
+                c,
+                &fit.nodes[..fit.len],
+                &fit.x[..fit.len],
+                delta,
+            ));
         }
     }
     best

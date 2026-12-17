@@ -1,6 +1,7 @@
 //! Writing `d` attributes and primitive elements in the fewest bytes the SVG
 //! grammar allows, tracked the way a parser reads them.
 
+use inkvec_core::math::DetMath;
 use inkvec_core::Point;
 use inkvec_fit::curves::Segment;
 use inkvec_fit::primitives::PrimitiveKind;
@@ -41,7 +42,7 @@ pub(crate) const LOSSLESS_DECIMALS: usize = 9;
 /// `10^−d ≤ ε/4`, i.e. `d = ceil(log10(4 / ε))`, clamped to `0..=6`. At that precision
 /// rounding moves a number by at most half a step, `ε/8`.
 pub(crate) fn decimals_for(eps: f64) -> usize {
-    ((1.0 / (0.25 * eps)).log10().ceil().max(0.0) as usize).min(6)
+    ((1.0 / (0.25 * eps)).det_log10().ceil().max(0.0) as usize).min(6)
 }
 /// What the writer has just put down, which decides whether the next number needs a
 /// separator in front of it at all.

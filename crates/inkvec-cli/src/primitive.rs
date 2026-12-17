@@ -16,6 +16,7 @@
 //! Called from the colour emitter ([`crate::emit`]) and the monochrome emitter
 //! ([`crate::mono`]). A leaf: it depends on nothing else in this crate.
 
+use inkvec_core::math::DetMath;
 use inkvec_core::Point;
 use inkvec_fit::primitives::PrimitiveKind;
 
@@ -60,7 +61,7 @@ pub(crate) fn primitive_d(kind: &PrimitiveKind, decimals: usize) -> Option<Strin
             format!("M{from}A{radii} 0 1 0 {to}A{radii} 0 1 0 {from}Z")
         }
         PrimitiveKind::Ellipse { c, rx, ry, angle } => {
-            let (sn, cs) = angle.sin_cos();
+            let (sn, cs) = angle.det_sin_cos();
             let (ax, ay) = (rx * cs, rx * sn);
             // Two steps: the written ends can each be half a step off along the axis.
             let s = ((rx - 2.0 * step) / rx.max(1e-9)).clamp(0.5, 1.0);

@@ -35,6 +35,7 @@
 //! ([`bulge`]). Every candidate is checked at a few probe parameters ([`PROBES`]) to have
 //! moved outward, and against the two faces' own interiors, before it is accepted.
 
+use inkvec_core::math::DetMath;
 use std::collections::HashMap;
 
 use inkvec_core::Point;
@@ -126,7 +127,7 @@ fn dot(a: Point, b: Point) -> f64 {
 }
 /// `a / |a|`, or `None` when `|a| <= 1e-9`.
 fn unit(a: Point) -> Option<Point> {
-    let l = a.x.hypot(a.y);
+    let l = a.x.det_hypot(a.y);
     (l > 1e-9).then(|| scale(a, 1.0 / l))
 }
 
@@ -175,7 +176,7 @@ fn flat_steps(a: Point, s: &Segment) -> usize {
         Segment::Cubic(c1, c2, p) => {
             let d1 = sub(add(a, c2), scale(c1, 2.0));
             let d2 = sub(add(c1, p), scale(c2, 2.0));
-            6.0 * d1.x.hypot(d1.y).max(d2.x.hypot(d2.y))
+            6.0 * d1.x.det_hypot(d1.y).max(d2.x.det_hypot(d2.y))
         }
         Segment::Arc {
             rx,
@@ -232,8 +233,8 @@ fn signed_area(r: &[Point]) -> f64 {
 /// `E(θ) = c + R(φ)·(rx cos θ, ry sin θ)`, `E'(θ) = R(φ)·(-rx sin θ, ry cos θ)`, with
 /// `R(φ)` the rotation by the ellipse's tilt. Not normalised.
 fn arc_deriv(f: &inkvec_fit::curves::ArcFrame, t: f64) -> Point {
-    let (sp, cp) = f.phi.sin_cos();
-    let (x, y) = (-f.rx * t.sin(), f.ry * t.cos());
+    let (sp, cp) = f.phi.det_sin_cos();
+    let (x, y) = (-f.rx * t.det_sin(), f.ry * t.det_cos());
     Point::new(cp * x - sp * y, sp * x + cp * y)
 }
 
@@ -419,7 +420,7 @@ fn move_arc(
     }
     let (mid, t) = midpoint(a, seg)?;
     let away = dot(sub(mid, f.c), normal(t)) > 0.0;
-    let grow = 0.5 * (ds.x.hypot(ds.y) + de.x.hypot(de.y));
+    let grow = 0.5 * (ds.x.det_hypot(ds.y) + de.x.det_hypot(de.y));
     let rad = if away { f.rx + grow } else { f.rx - grow };
     if rad <= 2.0 * grow {
         return None;
@@ -444,7 +445,7 @@ fn move_arc(
             return false;
         };
         let m = sub(q, p);
-        dot(m, normal(tn)) >= 0.0 && m.x.hypot(m.y) <= 2.0 * delta + 1e-9
+        dot(m, normal(tn)) >= 0.0 && m.x.det_hypot(m.y) <= 2.0 * delta + 1e-9
     });
     ok.then_some(moved)
 }
@@ -658,7 +659,7 @@ fn displace_run(
             .filter(|&a| a > 0.0)
             .map(|a| scale(mitre, a))
             .find(|d| {
-                let l = d.x.hypot(d.y);
+                let l = d.x.det_hypot(d.y);
                 unit(*d).is_some_and(|dir| inside_u(add(verts[i], scale(dir, l + CLEARANCE))))
             })
             .unwrap_or(zero);

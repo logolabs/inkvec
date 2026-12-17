@@ -13,6 +13,7 @@
 //! pixels); `windows_partition_every_partial_pixel` in the tests checks it.
 
 use inkvec_core::likelihood::{Axis, RunObs, Window};
+use inkvec_core::math::DetMath;
 use inkvec_core::Point;
 
 use crate::planar::PlanarMap;
@@ -64,7 +65,7 @@ pub(super) fn claims(map: &PlanarMap, reach: f64) -> Vec<Claim> {
         for i in 0..segs {
             let (a, b) = (pts[i], pts[(i + 1) % n]);
             let (dx, dy) = (b.x - a.x, b.y - a.y);
-            let len = dx.hypot(dy);
+            let len = dx.det_hypot(dy);
             let t = if len > 1e-12 {
                 (dx / len, dy / len)
             } else {
@@ -83,7 +84,7 @@ pub(super) fn claims(map: &PlanarMap, reach: f64) -> Vec<Claim> {
                         0.0
                     };
                     let (qx, qy) = (a.x + u * dx, a.y + u * dy);
-                    let d = (px - qx).hypot(py - qy);
+                    let d = (px - qx).det_hypot(py - qy);
                     if d > reach {
                         continue;
                     }
@@ -320,7 +321,7 @@ pub(super) fn class_profile(points: &[Point], closed: bool) -> Vec<(f64, bool)> 
     let mut cur: Option<bool> = None;
     for &u in s.iter().take(n) {
         let (a, b) = (point_at(u - SMOOTH), point_at(u + SMOOTH));
-        let ang = (b.y - a.y).abs().atan2((b.x - a.x).abs()); // 0: horizontal, π/2: vertical
+        let ang = (b.y - a.y).abs().det_atan2((b.x - a.x).abs()); // 0: horizontal, π/2: vertical
         let want = match cur {
             None => ang <= std::f64::consts::FRAC_PI_4,
             Some(true) => ang <= std::f64::consts::FRAC_PI_4 + HYSTERESIS,

@@ -14,6 +14,7 @@
 //! writes each face the result names from its consensus `d` or as a `<use>` of a shared
 //! symbol instead of from its own rings. Geometry is in the traced image's pixels.
 
+use inkvec_core::math::DetMath;
 use std::collections::{HashMap, HashSet};
 
 use inkvec_core::Point;
@@ -275,7 +276,7 @@ fn run_samples(start: Point, segs: &[Segment]) -> Vec<Point> {
         let mut prev = cur;
         for k in 1..=8 {
             let p = eval_segment(s, cur, k as f64 / 8.0);
-            len += (p.x - prev.x).hypot(p.y - prev.y);
+            len += (p.x - prev.x).det_hypot(p.y - prev.y);
             prev = p;
         }
         let n = ((len / 0.5).ceil() as usize).clamp(1, 1024);
@@ -306,7 +307,7 @@ fn shape_deviation(a: &[Vec<Point>], b: &[Vec<Point>], limit: f64) -> f64 {
                 .filter(|r| r.len() >= 2)
                 .map(|r| {
                     let q = closest_point_on_closed_polyline(p, r);
-                    (p.x - q.x).hypot(p.y - q.y)
+                    (p.x - q.x).det_hypot(p.y - q.y)
                 })
                 .fold(f64::INFINITY, f64::min);
             worst = worst.max(near);

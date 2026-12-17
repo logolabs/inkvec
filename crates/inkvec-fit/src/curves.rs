@@ -6,12 +6,10 @@
 //! cubics track the same circle to about 0.02% error. The segmentation was already
 //! optimal; it was optimal over the wrong alphabet.
 //!
-//! We do not implement the fitting. `kurbo::fit_to_bezpath_opt` computes optimal
-//! subdivision points and is, by its author's assessment, the best implementation in
-//! either the literature or shipping products: it works to an approximate Fréchet
-//! distance (orientation-preserving, unlike Hausdorff), and it solves the G1 control-arm
-//! problem in closed form via a quartic rather than iterating — which sidesteps the three
-//! local minima that make Schneider's Graphics Gems algorithm get stuck.
+//! The fitter adapts Kurbo's optimal subdivision. It compares curves by an approximate
+//! Fréchet distance and solves for the G1 control arms with a quartic. Inkvec uses fixed
+//! elementary math for the adjustment so that Cargo's Kurbo features cannot switch it
+//! to a different system library.
 //!
 //! What we supply is the *source curve*: the measured boundary, parametrized by arc
 //! length, with corners already removed by splitting. Corners are handled here rather
@@ -33,11 +31,11 @@
 //!
 //! All coordinates are in pixels; angles are in radians.
 
+use inkvec_core::math::DetMath;
 use inkvec_core::{Point, Vec2};
-use kurbo::{
-    fit_to_bezpath_opt, BezPath, CurveFitSample, ParamCurveFit, PathEl, Point as KPoint,
-    Vec2 as KVec2,
-};
+use kurbo::{BezPath, CurveFitSample, ParamCurveFit, PathEl, Point as KPoint, Vec2 as KVec2};
+
+use crate::kurbo_math::{fit_to_bezpath, fit_to_bezpath_opt};
 
 /// A measured polyline presented to kurbo as a smooth source curve.
 ///
@@ -118,7 +116,7 @@ impl<'a> PolylineCurve<'a> {
         let e = 1e-4;
         let (a, b) = (self.pos((t - e).max(0.0)), self.pos((t + e).min(1.0)));
         let d = KVec2::new(b.x - a.x, b.y - a.y);
-        let n = d.hypot();
+        let n = d.hypot2().sqrt();
         if n < 1e-12 {
             return (p, KVec2::new(1.0, 0.0));
         }
@@ -411,8 +409,8 @@ pub struct ArcFrame {
 impl ArcFrame {
     /// The point at parameter `t`.
     pub fn at(&self, t: f64) -> Point {
-        let (sp, cp) = self.phi.sin_cos();
-        let (x, y) = (self.rx * t.cos(), self.ry * t.sin());
+        let (sp, cp) = self.phi.det_sin_cos();
+        let (x, y) = (self.rx * t.det_cos(), self.ry * t.det_sin());
         Point::new(self.c.x + cp * x - sp * y, self.c.y + sp * x + cp * y)
     }
 
@@ -466,7 +464,7 @@ pub fn arc_ellipse_center(
             delta: 0.0,
         };
     }
-    let (sp, cp) = phi.sin_cos();
+    let (sp, cp) = phi.det_sin_cos();
     // The half-chord in the ellipse's own frame.
     let x1 = cp * hx + sp * hy;
     let y1 = -sp * hx + cp * hy;
@@ -493,8 +491,8 @@ pub fn arc_ellipse_center(
         x: (-x1 - cxp) / rx,
         y: (-y1 - cyp) / ry,
     };
-    let theta1 = v1.y.atan2(v1.x);
-    let mut delta = v2.y.atan2(v2.x) - theta1;
+    let theta1 = v1.y.det_atan2(v1.x);
+    let mut delta = v2.y.det_atan2(v2.x) - theta1;
     if !sweep && delta > 0.0 {
         delta -= std::f64::consts::TAU;
     } else if sweep && delta < 0.0 {
@@ -664,7 +662,7 @@ pub fn fit_cubics_with(pts: &[Point], accuracy: f64, optimal: bool) -> Option<Ve
     let path: BezPath = if optimal {
         fit_to_bezpath_opt(&curve, acc)
     } else {
-        kurbo::fit_to_bezpath(&curve, acc)
+        fit_to_bezpath(&curve, acc)
     };
 
     let mut out = Vec::new();

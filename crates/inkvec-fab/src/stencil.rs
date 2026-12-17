@@ -16,6 +16,7 @@
 //! that spacing.
 
 use crate::geom::{self, Contour, Pt, Region, Shape};
+use inkvec_core::math::DetMath;
 
 /// Islands larger than this, in square millimetres, hang from two bridges: one bridge is a
 /// hinge, and a large island on a hinge lifts and flaps under spray.
@@ -36,7 +37,9 @@ fn samples(s: &Shape, step: f64) -> Vec<Pt> {
     for c in s {
         for i in 0..c.len() {
             let (a, b) = (c[i], c[(i + 1) % c.len()]);
-            let n = ((b[0] - a[0]).hypot(b[1] - a[1]) / step).ceil().max(1.0) as usize;
+            let n = ((b[0] - a[0]).det_hypot(b[1] - a[1]) / step)
+                .ceil()
+                .max(1.0) as usize;
             for k in 0..n {
                 let t = k as f64 / n as f64;
                 out.push([a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])]);
@@ -52,7 +55,7 @@ fn nearest(a: &[Pt], b: &[Pt]) -> (f64, Pt, Pt) {
     let mut best = (f64::INFINITY, [0.0; 2], [0.0; 2]);
     for p in a {
         for q in b {
-            let d = (p[0] - q[0]).hypot(p[1] - q[1]);
+            let d = (p[0] - q[0]).det_hypot(p[1] - q[1]);
             if d < best.0 {
                 best = (d, *p, *q);
             }
@@ -65,7 +68,7 @@ fn nearest(a: &[Pt], b: &[Pt]) -> (f64, Pt, Pt) {
 /// it bridges rather than touching it.
 fn strip(from: Pt, to: Pt, width: f64) -> Region {
     let (dx, dy) = (to[0] - from[0], to[1] - from[1]);
-    let l = dx.hypot(dy).max(1e-9);
+    let l = dx.det_hypot(dy).max(1e-9);
     let ext = width / 2.0;
     let a = [from[0] - dx / l * ext, from[1] - dy / l * ext];
     let z = [to[0] + dx / l * ext, to[1] + dy / l * ext];

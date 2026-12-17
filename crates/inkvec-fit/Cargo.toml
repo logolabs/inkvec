@@ -12,6 +12,7 @@ keywords.workspace = true
 categories.workspace = true
 
 [dependencies]
+arrayvec = "0.7"
 inkvec-core = { workspace = true }
 kurbo = { workspace = true }
 rayon = { workspace = true }

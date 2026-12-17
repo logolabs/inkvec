@@ -4179,6 +4179,7 @@ dependencies = [
 name = "inkvec-core"
 version = "0.3.2"
 dependencies = [
+ "libm",
  "robust",
  "web-time",
 ]
@@ -4209,6 +4210,7 @@ dependencies = [
 name = "inkvec-fit"
 version = "0.3.2"
 dependencies = [
+ "arrayvec",
  "inkvec-core",
  "kurbo",
  "rayon",
@@ -4270,6 +4272,7 @@ version = "0.3.2"
 dependencies = [
  "inkvec-core",
  "inkvec-fit",
+ "kurbo",
  "rayon",
  "roxmltree",
  "svgtypes",
@@ -4514,6 +4517,7 @@ checksum = "4b60dfc32f652b926df6192e55525b16d186c69d47876c3ead4da5cc9f8450e2"
 dependencies = [
  "arrayvec",
  "euclid",
+ "libm",
  "polycool",
  "smallvec",
 ]
@@ -5899,6 +5903,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "50596ddc09eb5ad5f75cacd40209568e66df71baf86e1499a0e99c4cff12a5a6"
 dependencies = [
  "arrayvec",
+ "libm",
 ]
 
 [[package]]

@@ -72,6 +72,7 @@ use super::*;
 use crate::candidates::{
     best_cubic_bounded, free_cubic_enabled, Abandon, ArcSpan, EllipseSpan, FreeFit, G1Fit,
 };
+use inkvec_core::math::DetMath;
 
 mod fill;
 
@@ -425,7 +426,7 @@ impl<'a> SpanScorer<'a> {
             outgoing: tan.outgoing.iter().copied().map(Direction::new).collect(),
             break_radians,
             // Leave the threshold's rounding neighbourhood to the original angle formula.
-            full_corner_cosine: break_radians.cos() - 1e-12,
+            full_corner_cosine: break_radians.det_cos() - 1e-12,
             pre,
             cfg,
             joins_at_ends,
@@ -472,7 +473,7 @@ impl<'a> SpanScorer<'a> {
             {
                 return lambda;
             }
-            let fraction = cosine.map_or(0.0, f64::acos) / self.break_radians;
+            let fraction = cosine.map_or(0.0, DetMath::det_acos) / self.break_radians;
             lambda * (fraction * fraction).min(1.0)
         };
         let mut breaks = 0.0;

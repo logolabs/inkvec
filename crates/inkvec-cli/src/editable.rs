@@ -41,6 +41,7 @@
 //! that the new curve stay on the evidence, not that it visit every point, because the
 //! passes only rotate, rescale, slide or reflect pieces the fit already placed.
 
+use inkvec_core::math::DetMath;
 use inkvec_core::Point;
 use inkvec_fit::curves::Segment;
 use inkvec_fit::primitives::PrimitiveFit;
@@ -280,7 +281,7 @@ fn end_direction(seg: &Segment, start: Point, incoming: bool) -> Option<(f64, f6
         (Segment::Arc { .. }, _) => return None,
     };
     let (dx, dy) = (to.x - from.x, to.y - from.y);
-    let l = dx.hypot(dy);
+    let l = dx.det_hypot(dy);
     (l > 1e-9).then(|| (dx / l, dy / l))
 }
 
@@ -330,7 +331,7 @@ fn pass_g1(
             continue;
         };
         let cos = din.0 * dout.0 + din.1 * dout.1;
-        let ang = cos.clamp(-1.0, 1.0).acos().to_degrees();
+        let ang = cos.clamp(-1.0, 1.0).det_acos().to_degrees();
         if ang <= 1e-9 || ang > KINK_DEG {
             continue;
         }
@@ -340,7 +341,7 @@ fn pass_g1(
             dout
         } else {
             let (x, y) = (din.0 + dout.0, din.1 + dout.1);
-            let l = x.hypot(y);
+            let l = x.det_hypot(y);
             if l < 1e-9 {
                 continue;
             }
@@ -348,11 +349,11 @@ fn pass_g1(
         };
         let before = fp.segments.clone();
         if let Segment::Cubic(_, c2m, endm) = &mut fp.segments[i] {
-            let l = (endm.x - c2m.x).hypot(endm.y - c2m.y);
+            let l = (endm.x - c2m.x).det_hypot(endm.y - c2m.y);
             *c2m = Point::new(endm.x - bx * l, endm.y - by * l);
         }
         if let Segment::Cubic(c1m, _, _) = &mut fp.segments[j] {
-            let l = (c1m.x - starts[j].x).hypot(c1m.y - starts[j].y);
+            let l = (c1m.x - starts[j].x).det_hypot(c1m.y - starts[j].y);
             *c1m = Point::new(starts[j].x + bx * l, starts[j].y + by * l);
         }
         if !keep_if_guarded(fp, &before, pts, sigma, &mut count) {
@@ -437,7 +438,11 @@ fn pass_handles(
         let dout = next.and_then(|q| end_direction(&fp.segments[q], starts[q], false));
         let smooth = match (din, dout) {
             (Some(a), Some(b)) => {
-                (a.0 * b.0 + a.1 * b.1).clamp(-1.0, 1.0).acos().to_degrees() <= G1_SNAP_DEG
+                (a.0 * b.0 + a.1 * b.1)
+                    .clamp(-1.0, 1.0)
+                    .det_acos()
+                    .to_degrees()
+                    <= G1_SNAP_DEG
             }
             _ => false,
         };
@@ -474,11 +479,11 @@ fn snap_group(
         return;
     };
     let (hx, hy) = (h0.x - node.x, h0.y - node.y);
-    if hx.hypot(hy) < 1e-9 {
+    if hx.det_hypot(hy) < 1e-9 {
         return;
     }
     let travel = if group[0].1 { (-hx, -hy) } else { (hx, hy) };
-    let deg = travel.1.atan2(travel.0).to_degrees();
+    let deg = travel.1.det_atan2(travel.0).to_degrees();
     let Some((target, axis)) = snap_target(deg) else {
         return;
     };
@@ -487,7 +492,7 @@ fn snap_group(
     }
     let before = fp.segments.clone();
     let r = target.to_radians();
-    let (tx, ty) = (r.cos(), r.sin());
+    let (tx, ty) = (r.det_cos(), r.det_sin());
     for &(q, at_end) in group {
         let Some(h) = handle(fp, (q, at_end)) else {
             continue;
@@ -550,12 +555,12 @@ fn pass_collinear(fp: &mut FittedPath, pts: &[Point], sigma: &[f64], st: &mut Ed
             (a.x - starts[i].x, a.y - starts[i].y),
             (b.x - a.x, b.y - a.y),
         );
-        let (l1, l2) = (d1.0.hypot(d1.1), d2.0.hypot(d2.1));
+        let (l1, l2) = (d1.0.det_hypot(d1.1), d2.0.det_hypot(d2.1));
         let collinear = l1 > 1e-9
             && l2 > 1e-9
             && ((d1.0 * d2.0 + d1.1 * d2.1) / (l1 * l2))
                 .clamp(-1.0, 1.0)
-                .acos()
+                .det_acos()
                 .to_degrees()
                 <= COLLINEAR_DEG;
         if !collinear {
@@ -620,8 +625,8 @@ fn pass_equalize(
         let Some((c1, c2, _)) = cubic(&fp.segments[i]) else {
             continue;
         };
-        let l1 = (c1.x - starts[i].x).hypot(c1.y - starts[i].y);
-        let l2 = (end.x - c2.x).hypot(end.y - c2.y);
+        let l1 = (c1.x - starts[i].x).det_hypot(c1.y - starts[i].y);
+        let l2 = (end.x - c2.x).det_hypot(end.y - c2.y);
         if l1 < 1e-9 || l2 < 1e-9 {
             continue;
         }

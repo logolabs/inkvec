@@ -18,6 +18,7 @@
 //! the vertex to the point that far ahead), measured along the contour.
 
 use crate::geom::{self, Pt, Region};
+use inkvec_core::math::DetMath;
 
 /// Least turn, degrees, across [`TURN_WINDOW_MM`] either side, for a corner.
 const MIN_TURN_DEG: f64 = 30.0;
@@ -33,7 +34,7 @@ fn sub(a: Pt, b: Pt) -> Pt {
 }
 /// `a` scaled to length 1, or `None` when it is shorter than 1e-12.
 fn unit(a: Pt) -> Option<Pt> {
-    let n = a[0].hypot(a[1]);
+    let n = a[0].det_hypot(a[1]);
     (n > 1e-12).then(|| [a[0] / n, a[1] / n])
 }
 
@@ -52,7 +53,7 @@ fn walk(c: &[Pt], i: usize, reach: f64, forward: bool) -> Pt {
             (k + n - 1) % n
         };
         let d = sub(c[next], at);
-        let len = d[0].hypot(d[1]);
+        let len = d[0].det_hypot(d[1]);
         if len >= left {
             return [at[0] + d[0] * left / len, at[1] + d[1] * left / len];
         }
@@ -95,7 +96,7 @@ pub fn inside_corners(r: &Region, window: f64) -> Vec<(Pt, Pt)> {
                     };
                     let cross = u[0] * v[1] - u[1] * v[0];
                     let dot = u[0] * v[0] + u[1] * v[1];
-                    (cross.atan2(dot), u, v)
+                    (cross.det_atan2(dot), u, v)
                 })
                 .collect();
             let min = MIN_TURN_DEG.to_radians();
@@ -110,7 +111,7 @@ pub fn inside_corners(r: &Region, window: f64) -> Vec<(Pt, Pt)> {
                 // first, so walking forward a tie loses and walking back it wins.
                 let len = |j: usize| {
                     let d = sub(c[j], c[(j + n - 1) % n]);
-                    d[0].hypot(d[1])
+                    d[0].det_hypot(d[1])
                 };
                 let sharper = |j: usize, tie: bool| {
                     let t = turns[j].0.abs();
@@ -168,7 +169,7 @@ pub fn dogbones(r: &Region, radius: f64) -> (Region, usize) {
                     let t = k as f64 / n as f64 * std::f64::consts::TAU;
                     // A hair larger than the bit, so the corner itself is cut through.
                     let rr = radius * 1.001;
-                    [c[0] + rr * t.cos(), c[1] + rr * t.sin()]
+                    [c[0] + rr * t.det_cos(), c[1] + rr * t.det_sin()]
                 })
                 .collect()]]
         })

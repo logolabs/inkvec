@@ -75,6 +75,7 @@
 //! default.
 
 use crate::args::Args;
+use inkvec_core::math::DetMath;
 use inkvec_trace::Rgba;
 
 /// The price of a number, as a fraction of Rissanen's `½·ln N` (see the module docs).
@@ -161,7 +162,7 @@ pub(crate) fn choose(
         cands.push((name, t, rss, k));
     }
     let best_rss = cands.iter().map(|c| c.2).fold(f64::INFINITY, f64::min);
-    let lnn = n.ln();
+    let lnn = n.det_ln();
     // σ̂² from the best fit; a perfect fit (no residual at all) leaves only the rate term.
     let dl = |rss: f64, k: usize| {
         let data = if best_rss > 0.0 {

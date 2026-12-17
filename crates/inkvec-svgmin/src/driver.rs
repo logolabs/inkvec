@@ -6,6 +6,7 @@
 //! document pass adds its own edits; and all edits, as byte ranges of the original text, are
 //! applied back to front. Nothing outside an edited range changes.
 
+use inkvec_core::math::DetMath;
 use std::ops::Range;
 
 use crate::document;
@@ -87,11 +88,11 @@ pub(crate) fn node_scale(node: roxmltree::Node) -> f64 {
                 T::Translate { .. } => continue,
                 T::Scale { sx, sy } => (sx, 0.0, 0.0, sy),
                 T::Rotate { angle } => {
-                    let (s, co) = angle.to_radians().sin_cos();
+                    let (s, co) = angle.to_radians().det_sin_cos();
                     (co, s, -s, co)
                 }
-                T::SkewX { angle } => (1.0, 0.0, angle.to_radians().tan(), 1.0),
-                T::SkewY { angle } => (1.0, angle.to_radians().tan(), 0.0, 1.0),
+                T::SkewX { angle } => (1.0, 0.0, angle.to_radians().det_tan(), 1.0),
+                T::SkewY { angle } => (1.0, angle.to_radians().det_tan(), 0.0, 1.0),
             };
             m = [
                 m[0] * a + m[2] * b,

@@ -20,6 +20,7 @@
 //! file under the workspace's line cap.
 
 use super::*;
+use inkvec_core::math::DetMath;
 
 /// Least squares of `colour = a + g·t` per channel.
 ///
@@ -359,11 +360,11 @@ pub(super) fn fit_linear(s: &Samples, cols: &[[f64; 3]], space: Interp) -> Optio
         m01 += bx * by;
         m11 += by * by;
     }
-    let theta0 = 0.5 * (2.0 * m01).atan2(m00 - m11);
+    let theta0 = 0.5 * (2.0 * m01).det_atan2(m00 - m11);
 
     // Exact residual of the 1-D fit along direction theta, from the moments.
     let resid = |theta: f64| -> f64 {
-        let (c, sn) = (theta.cos(), theta.sin());
+        let (c, sn) = (theta.det_cos(), theta.det_sin());
         let sss = c * c * sxx + 2.0 * c * sn * sxy + sn * sn * syy;
         if sss <= 1e-12 {
             return f64::MAX;
@@ -405,7 +406,7 @@ pub(super) fn fit_linear(s: &Samples, cols: &[[f64; 3]], space: Interp) -> Optio
         }
     }
     let theta = 0.5 * (lo + hi);
-    let (dc, ds) = (theta.cos(), theta.sin());
+    let (dc, ds) = (theta.det_cos(), theta.det_sin());
 
     let t: Vec<f64> = (0..n)
         .map(|i| (s.x[i] - xc) * dc + (s.y[i] - yc) * ds)
@@ -693,12 +694,12 @@ pub(super) fn fit_radial_elliptic(
             st[0].clamp(xmin - bw, xmax + bw),
             st[1].clamp(ymin - bh, ymax + bh),
             st[2],
-            st[3].clamp(0.0, MAX_ASPECT.ln()),
+            st[3].clamp(0.0, MAX_ASPECT.det_ln()),
         ]
     };
     let resid = |rz: &mut Resid1d, st: [f64; 4]| -> f64 {
-        let (sn, cs) = st[2].sin_cos();
-        rz.elliptic((st[0], st[1]), sn, cs, st[3].exp())
+        let (sn, cs) = st[2].det_sin_cos();
+        rz.elliptic((st[0], st[1]), sn, cs, st[3].det_exp())
     };
 
     // Seed the orientation: a coarse sweep at a moderate aspect is cheap and keeps the
@@ -709,7 +710,7 @@ pub(super) fn fit_radial_elliptic(
         // already reaches a 1:2 ellipse as a 2:1 one turned ninety degrees. (A fourth
         // seed used to sit here written `0.5f64.ln() * -1.0`, which is ln 2 — the same
         // candidate as the second, scored twice for nothing.)
-        for &la in &[2.0f64.ln(), 3.0f64.ln()] {
+        for &la in &[2.0f64.det_ln(), 3.0f64.det_ln()] {
             let cand = clamp([st[0], st[1], (deg as f64).to_radians(), la]);
             let r = resid(&mut rz, cand);
             if r < best - 1e-12 {
@@ -742,11 +743,11 @@ pub(super) fn fit_radial_elliptic(
             step *= 0.5;
         }
     }
-    let aspect = st[3].exp();
+    let aspect = st[3].det_exp();
     if aspect < 1.02 {
         return None; // the circle already has it
     }
-    let (sn, cs) = st[2].sin_cos();
+    let (sn, cs) = st[2].det_sin_cos();
     let rho: Vec<f64> = (0..n)
         .map(|i| {
             let (dx, dy) = (s.x[i] - st[0], s.y[i] - st[1]);
@@ -801,7 +802,7 @@ pub(super) fn restop_radial(
             .map(|i| ((s.x[i] - c.0).powi(2) + (s.y[i] - c.1).powi(2)).sqrt())
             .collect()
     } else {
-        let (sn, cs) = angle.sin_cos();
+        let (sn, cs) = angle.det_sin_cos();
         (0..n)
             .map(|i| {
                 let (dx, dy) = (s.x[i] - c.0, s.y[i] - c.1);

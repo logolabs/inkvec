@@ -681,6 +681,7 @@ fn sharpest(pts: &[Point]) -> usize {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use inkvec_core::math::DetMath;
 
     fn p(x: f64, y: f64) -> Point {
         Point::new(x, y)
@@ -829,8 +830,8 @@ pub(crate) mod tests {
         let ring = (0..2600)
             .map(|k| {
                 let t = k as f64 / 2600.0 * std::f64::consts::TAU;
-                let r = 380.0 + 6.0 * (7.0 * t).sin();
-                p(400.0 + r * t.cos(), 400.0 + r * t.sin())
+                let r = 380.0 + 6.0 * (7.0 * t).det_sin();
+                p(400.0 + r * t.det_cos(), 400.0 + r * t.det_sin())
             })
             .collect();
         let mut rng = Rng(0x2545_F491_4F6C_DD1D);
@@ -840,11 +841,11 @@ pub(crate) mod tests {
             walk.push(p(x, y));
             ang += (rng.unit() - 0.5) * 0.4;
             if rng.unit() < 0.2 {
-                x = (x + ang.cos()).round();
-                y = (y + ang.sin()).round();
+                x = (x + ang.det_cos()).round();
+                y = (y + ang.det_sin()).round();
             } else {
-                x += ang.cos();
-                y += ang.sin();
+                x += ang.det_cos();
+                y += ang.det_sin();
             }
         }
         vec![frame(600, 500), ring, walk]
@@ -863,8 +864,8 @@ pub(crate) mod tests {
                     q.push(p(x, y));
                     ang += (rng.unit() - 0.5) * rough;
                     let step = 0.6 + 0.8 * rng.unit();
-                    x += step * ang.cos();
-                    y += step * ang.sin();
+                    x += step * ang.det_cos();
+                    y += step * ang.det_sin();
                     if rng.unit() < 0.05 {
                         q.push(p(x, y));
                     }
@@ -1013,7 +1014,7 @@ pub(crate) mod tests {
         let pts: Vec<Point> = (0..n)
             .map(|k| {
                 let t = k as f64 / n as f64 * std::f64::consts::TAU;
-                p(40.0 + 30.0 * t.cos(), 40.0 + 30.0 * t.sin())
+                p(40.0 + 30.0 * t.det_cos(), 40.0 + 30.0 * t.det_sin())
             })
             .collect();
         let v = closed(&pts, 0.5);

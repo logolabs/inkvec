@@ -28,6 +28,7 @@
 //! `INKVEC_JDBG=1` and `INKVEC_TAPERDBG=1` print each decision to stderr.
 
 use super::{node_point, Edge, PlanarMap};
+use inkvec_core::math::DetMath;
 use inkvec_core::{Point, Vec2};
 use std::collections::HashMap;
 
@@ -170,8 +171,8 @@ fn end_tangent(e: &Edge, at_start: bool, origin: Point) -> Option<TangentLine> {
         syy += wk * dy * dy;
         sxy += wk * dx * dy;
     }
-    let theta = 0.5 * (2.0 * sxy).atan2(sxx - syy);
-    let u = (theta.cos(), theta.sin());
+    let theta = 0.5 * (2.0 * sxy).det_atan2(sxx - syy);
+    let u = (theta.det_cos(), theta.det_sin());
     let v = (-u.1, u.0);
 
     // Local coordinates: distance along `u` from the junction, and offset along `v`.
@@ -186,7 +187,7 @@ fn end_tangent(e: &Edge, at_start: bool, origin: Point) -> Option<TangentLine> {
 
     // The fitted line: through `origin + a v` with direction `u + b v`.
     let d = (u.0 + b * v.0, u.1 + b * v.1);
-    let dl = d.0.hypot(d.1);
+    let dl = d.0.det_hypot(d.1);
     let nrm = (-d.1 / dl, d.0 / dl);
     let p0 = Point::new(origin.x + a * v.0, origin.y + a * v.1);
     // The variance of `a` is along `v`; project onto the line's actual normal.
@@ -517,7 +518,7 @@ fn taper_junction(map: &PlanarMap, list: &[(usize, bool)], origin: Point) -> Opt
         return None;
     }
 
-    let angle = |a: Vec2, b: Vec2| (a.x * b.y - a.y * b.x).atan2(a.x * b.x + a.y * b.y).abs();
+    let angle = |a: Vec2, b: Vec2| a.cross(b).det_atan2(a.dot(b)).abs();
     let mut best = (0.0f64, 0usize, 1usize);
     for i in 0..dirs.len() {
         for j in i + 1..dirs.len() {

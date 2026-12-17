@@ -21,6 +21,7 @@
 //! `-0.5 .. w - 0.5`, the same frame as the emitter's `viewBox="-0.5 -0.5 w h"`), and a
 //! per-point sigma in pixels. Out: a standalone SVG document.
 
+use inkvec_core::math::DetMath;
 use inkvec_core::Point;
 use inkvec_trace::planar::Edge;
 
@@ -58,7 +59,7 @@ fn normal(p: &[Point], i: usize, closed: bool) -> (f64, f64) {
         (p[i.saturating_sub(1)], p[(i + 1).min(n - 1)])
     };
     let (dx, dy) = (b.x - a.x, b.y - a.y);
-    let len = dx.hypot(dy);
+    let len = dx.det_hypot(dy);
     if len < 1e-12 {
         (0.0, 0.0)
     } else {

@@ -506,7 +506,7 @@ fn looks_like_svg(bytes: &[u8]) -> bool {
 fn svg_to_png(bytes: &[u8]) -> Result<Vec<u8>, String> {
     use resvg::{tiny_skia, usvg};
     let text = std::str::from_utf8(bytes).map_err(|_| "this SVG is not UTF-8 text".to_string())?;
-    let tree = usvg::Tree::from_str(text, &usvg::Options::default())
+    let tree = usvg::Tree::from_str(text, &usvg::Options::default(), &usvg::Resolvers::default())
         .map_err(|e| format!("this SVG could not be read: {e}"))?;
     let size = tree.size();
     let (sw, sh) = (size.width() as f64, size.height() as f64);

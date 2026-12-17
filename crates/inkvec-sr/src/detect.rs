@@ -65,10 +65,15 @@ impl std::error::Error for RenderError {}
 /// resvg deliberately, and not by accident of what was available: it is the same
 /// renderer the benchmark harness scores with, so a residual measured here and a
 /// score measured there cannot disagree about what the SVG looks like.
+///
+/// resvg 0.51 began honouring `color-interpolation="linearRGB"` on gradients (resvg
+/// #1229), which the benchmark renderer (resvg_py 0.5) still ignores. The attribute is
+/// removed before parsing so both keep drawing gradients in sRGB and keep agreeing.
 pub fn render_svg(svg: &str, w: usize, h: usize) -> Result<Rgba, RenderError> {
+    let svg = svg.replace(" color-interpolation=\"linearRGB\"", "");
     let opt = resvg::usvg::Options::default();
-    let tree =
-        resvg::usvg::Tree::from_str(svg, &opt).map_err(|e| RenderError::Parse(e.to_string()))?;
+    let tree = resvg::usvg::Tree::from_str(&svg, &opt, &resvg::usvg::Resolvers::default())
+        .map_err(|e| RenderError::Parse(e.to_string()))?;
     let mut pixmap = resvg::tiny_skia::Pixmap::new(w as u32, h as u32).ok_or(RenderError::Alloc)?;
 
     let size = tree.size();

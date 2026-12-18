@@ -65,6 +65,7 @@ use super::dist::{cubic_eval, dist_to};
 use super::grid::point_segment;
 use super::join::{butt_gauge, miter_gauge, tangents, Cap, Join, Style};
 use super::score::flatten;
+use super::skyline::Skyline;
 use super::Centreline;
 
 mod merge;
@@ -747,14 +748,84 @@ pub(crate) fn solve(
     style: Style,
     max_iters: usize,
 ) -> (Vec<Centreline>, f64) {
-    let mut model = Model::new(lines, h, style);
-    let n = model.theta.len();
-    if n > MAX_VARS {
-        return (lines.to_vec(), h);
+    match SolveStart::new(lines, h, b, style) {
+        Some(start) => solve_from(start, b, max_iters),
+        None => (lines.to_vec(), h),
     }
-    let theta0 = model.theta.clone();
-    let reach = 8.0 * h + 4.0;
-    let sig = anchor_sigmas(&theta0);
+}
+
+/// What [`solve`] measures before its first step: the model, its anchor, its rows and its
+/// energy, and, when [`predicted_gain`] has already formed them for the same strokes, the
+/// first iteration's normal equations and its step at the starting damping.
+///
+/// The screen of a split ([`solve_adaptive`]) and the solve of a split that passes it
+/// began with the same measurement of the same model -- the rows, the normal equations,
+/// the damped step at `μ = 1e-3` -- each made twice. Handing the screen's over to the solve
+/// makes it once, from the same inputs by the same code, so the same bits. Not from the
+/// literature: a repeated computation shared.
+struct SolveStart {
+    model: Model,
+    theta0: Vec<f64>,
+    sig: Vec<f64>,
+    /// Rows further than this from every centreline are charged it, px.
+    reach: f64,
+    /// The data term of `rws`.
+    e0: f64,
+    rws: Vec<Option<Row>>,
+    /// The skyline profile of the normal equations.
+    first: Vec<usize>,
+    /// The first iteration's `JᵀJ`, `Jᵀr`, and their step at `μ = 1e-3` (`None`:
+    /// singular), when already computed.
+    step: Option<(Skyline, Vec<f64>, Option<Vec<f64>>)>,
+}
+
+impl SolveStart {
+    /// The start for strokes `lines` at half-width `h`; `None` beyond [`MAX_VARS`].
+    fn new(lines: &[Centreline], h: f64, b: &Boundary, style: Style) -> Option<Self> {
+        let model = Model::new(lines, h, style);
+        if model.theta.len() > MAX_VARS {
+            return None;
+        }
+        let theta0 = model.theta.clone();
+        let reach = 8.0 * h + 4.0;
+        let sig = anchor_sigmas(&theta0);
+        let (e0, rws) = rows(&model, b, reach);
+        let first = profile(&model);
+        Some(SolveStart {
+            model,
+            theta0,
+            sig,
+            reach,
+            e0,
+            rws,
+            first,
+            step: None,
+        })
+    }
+
+    /// The step at damping `mu` from the normal equations `(ata, atr)`: `None` when the
+    /// damped system is singular.
+    fn damped_step(ata: &Skyline, atr: &[f64], mu: f64) -> Option<Vec<f64>> {
+        let mut a = ata.clone();
+        for i in 0..atr.len() {
+            a.add_diag(i, mu * ata.diag(i).max(1e-9));
+        }
+        a.cholesky_solve(atr)
+    }
+}
+
+/// [`solve`] from its measured start.
+fn solve_from(start: SolveStart, b: &Boundary, max_iters: usize) -> (Vec<Centreline>, f64) {
+    let SolveStart {
+        mut model,
+        theta0,
+        sig,
+        reach,
+        e0,
+        mut rws,
+        first,
+        mut step,
+    } = start;
     let anchor = |theta: &[f64]| -> f64 {
         theta
             .iter()
@@ -763,20 +834,25 @@ pub(crate) fn solve(
             .map(|((x, y), s)| ((x - y) / s).powi(2))
             .sum()
     };
-    let (e0, mut rws) = rows(&model, b, reach);
     let mut energy = e0 + anchor(&model.theta);
     let start_regular = regular(&model);
-    let first = profile(&model);
     let mut mu = 1e-3;
     for _ in 0..max_iters {
-        let (ata, atr) = normal_equations(&mut model, b, &rws, &theta0, &sig, &first);
+        // Only the first iteration can have its equations, and its first try (at the
+        // starting `μ`) its step, from the start.
+        let (ata, atr, mut known) = match step.take() {
+            Some((ata, atr, delta)) => (ata, atr, Some(delta)),
+            None => {
+                let (ata, atr) = normal_equations(&mut model, b, &rws, &theta0, &sig, &first);
+                (ata, atr, None)
+            }
+        };
         let mut improved = false;
         for _ in 0..MAX_RETRIES {
-            let mut a = ata.clone();
-            for i in 0..n {
-                a.add_diag(i, mu * ata.diag(i).max(1e-9));
-            }
-            let Some(delta) = a.cholesky_solve(&atr) else {
+            let delta = known
+                .take()
+                .unwrap_or_else(|| SolveStart::damped_step(&ata, &atr, mu));
+            let Some(delta) = delta else {
                 mu *= 4.0;
                 continue;
             };
@@ -818,6 +894,9 @@ pub(crate) fn solve(
 /// `(JᵀJ + μD)·δ = g`, `g = Jᵀr`. Infinite when it cannot be computed (too many variables,
 /// or a singular system), so that a caller screening on it lets the case through.
 ///
+/// Also returns what it measured, as the start of the solve of the same strokes
+/// ([`SolveStart`]); `None` beyond [`MAX_VARS`], where [`solve`] does nothing.
+///
 /// For a split ([`solve_adaptive`]) the strokes before the split are a converged fit, so
 /// the gradient left at the split's start is what the new variables can buy: this is the
 /// score (Lagrange multiplier) statistic for adding them, which prices new parameters
@@ -831,28 +910,34 @@ pub(crate) fn solve(
 /// Levenberg-Marquardt algorithm: implementation and theory, Numerical Analysis, Lecture
 /// Notes in Mathematics 630, 105-116, doi:10.1007/BFb0067700, for the predicted reduction
 /// of a damped step.
-fn predicted_gain(lines: &[Centreline], h: f64, b: &Boundary, style: Style) -> f64 {
-    let mut model = Model::new(lines, h, style);
-    let n = model.theta.len();
-    if n > MAX_VARS {
-        return f64::INFINITY;
-    }
-    let theta0 = model.theta.clone();
-    let sig = anchor_sigmas(&theta0);
-    let (_, rws) = rows(&model, b, 8.0 * h + 4.0);
-    let first = profile(&model);
-    let (ata, atr) = normal_equations(&mut model, b, &rws, &theta0, &sig, &first);
-    let mu = 1e-3;
-    let mut a = ata.clone();
-    for i in 0..n {
-        a.add_diag(i, mu * ata.diag(i).max(1e-9));
-    }
-    let Some(delta) = a.cholesky_solve(&atr) else {
-        return f64::INFINITY;
+fn predicted_gain(
+    lines: &[Centreline],
+    h: f64,
+    b: &Boundary,
+    style: Style,
+) -> (f64, Option<SolveStart>) {
+    let Some(mut start) = SolveStart::new(lines, h, b, style) else {
+        return (f64::INFINITY, None);
     };
-    (0..n)
-        .map(|i| delta[i] * (atr[i] + mu * ata.diag(i).max(1e-9) * delta[i]))
-        .sum()
+    let n = start.model.theta.len();
+    let (ata, atr) = normal_equations(
+        &mut start.model,
+        b,
+        &start.rws,
+        &start.theta0,
+        &start.sig,
+        &start.first,
+    );
+    let mu = 1e-3;
+    let delta = SolveStart::damped_step(&ata, &atr, mu);
+    let gain = match &delta {
+        None => f64::INFINITY,
+        Some(delta) => (0..n)
+            .map(|i| delta[i] * (atr[i] + mu * ata.diag(i).max(1e-9) * delta[i]))
+            .sum(),
+    };
+    start.step = Some((ata, atr, delta));
+    (gain, Some(start))
 }
 
 /// Most splits [`solve_adaptive`] tries per face.
@@ -936,11 +1021,15 @@ pub(crate) fn solve_adaptive(
         // The score test: a split whose first Gauss-Newton step predicts a gain of under
         // a quarter of its price is not solved.
         let price = lambda * (k_trial - cur.iter().map(Centreline::params).sum::<f64>());
-        if 0.5 * predicted_gain(&trial, h, b, style) < SCREEN_KAPPA * price {
+        let (gain, start) = predicted_gain(&trial, h, b, style);
+        if 0.5 * gain < SCREEN_KAPPA * price {
             refused.push((shape, seg));
             continue;
         }
-        let (tl, th) = solve(&trial, h, b, style, TRIAL_ITERS);
+        let (tl, th) = match start {
+            Some(start) => solve_from(start, b, TRIAL_ITERS),
+            None => (trial.clone(), h),
+        };
         let (c, trial_rows) = cost(&tl, th);
         if c < best && drawable(&tl, style) {
             accepted_any = true;
@@ -1235,6 +1324,62 @@ mod tests {
         assert!((h - 3.0).abs() < 1e-3, "h {h}");
         assert!(p.start.dist(Point::new(0.0, 0.0)) < 0.01, "{:?}", p.start);
         assert!(p.end().dist(Point::new(30.0, 0.0)) < 0.01, "{:?}", p.end());
+    }
+
+    /// A solve started from the screen's measurement ([`predicted_gain`]) is the solve
+    /// that measures for itself, bit for bit, and the screen's gain is the formula's.
+    #[test]
+    fn a_screened_start_solves_like_a_fresh_one() {
+        let mut pts: Vec<Point> = (0..=120)
+            .map(|i| Point::new(i as f64 * 0.25, -3.0))
+            .collect();
+        pts.extend((0..=120).map(|i| Point::new(30.0 - i as f64 * 0.25, 3.0)));
+        let ring = Polyline::with_uniform_sigma(pts, 0.05, true);
+        let inside = |p: Point| p.x > 0.0 && p.x < 30.0 && p.y.abs() < 3.0;
+        let b = Boundary::new(&[ring], &inside, 2.0).expect("a ring");
+        let bits = |(ls, h): (Vec<Centreline>, f64)| format!("{ls:?} {:x}", h.to_bits());
+        for (k, style) in [
+            Join::Round.into(),
+            Style {
+                join: Join::Miter,
+                cap: Cap::Butt,
+            },
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let line = Centreline {
+                path: FittedPath {
+                    start: Point::new(0.5, 0.3 + 0.1 * k as f64),
+                    segments: vec![Segment::Cubic(
+                        Point::new(9.0, 1.1),
+                        Point::new(20.0, -0.7),
+                        Point::new(29.0, 0.4),
+                    )],
+                    closed: false,
+                },
+                prim: None,
+            };
+            let lines = [line];
+            let (gain, start) = predicted_gain(&lines, 2.6, &b, style);
+            let mut m = Model::new(&lines, 2.6, style);
+            let theta0 = m.theta.clone();
+            let sig = anchor_sigmas(&theta0);
+            let (_, rws) = rows(&m, &b, 8.0 * 2.6 + 4.0);
+            let first = profile(&m);
+            let (ata, atr) = normal_equations(&mut m, &b, &rws, &theta0, &sig, &first);
+            let d = SolveStart::damped_step(&ata, &atr, 1e-3).expect("solvable");
+            let want: f64 = (0..d.len())
+                .map(|i| d[i] * (atr[i] + 1e-3 * ata.diag(i).max(1e-9) * d[i]))
+                .sum();
+            assert_eq!(gain.to_bits(), want.to_bits(), "style {k}");
+            let start = start.expect("few variables");
+            assert_eq!(
+                bits(solve_from(start, &b, TRIAL_ITERS)),
+                bits(solve(&lines, 2.6, &b, style, TRIAL_ITERS)),
+                "style {k}"
+            );
+        }
     }
 
     #[test]

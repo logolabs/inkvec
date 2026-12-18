@@ -956,8 +956,8 @@ fn fit_samples(s: &Samples, w: usize, strict: bool, sigma: f64, lambda: f64) -> 
             }
             let multi = fit_mid_stops(&cand, s, cols, space, Some(preds.values()));
             out.push(scored(cand, &preds));
-            for m in multi {
-                let pm = Predictions::new(&m, s);
+            for (m, values) in multi {
+                let pm = Predictions::from_values(values, s);
                 let c = pm.contrast();
                 if c >= min_contrast
                     && pm.support(flat_c, c) >= MIN_RAMP_SUPPORT

@@ -241,7 +241,81 @@ impl Region {
     /// The region grown by `m` px: every span widened by `m` on each side, and every line
     /// joined by the lines within `m` of it. A square structuring element, which contains
     /// the disc of radius `m`.
+    ///
+    /// Each line of the result is the union of the `2r + 1` widened lines around it
+    /// (`r = m / DY`, rounded), formed by doubling: widened lines are united in pairs, the
+    /// pairs in pairs, up to the largest power of two `p ≤ 2r + 1`, and each window is the
+    /// union of the two runs of `p` lines that cover it (van Herk 1992, Gil & Werman 1993:
+    /// a running maximum in a logarithmic number of passes, for a union instead of a
+    /// maximum). The old form sorted all `2r + 1` lines' spans afresh for every line, which
+    /// at the twelve-pixel taper of [`super::required_region`] is 97 lines per line.
+    ///
+    /// Bit for bit the old result: a list of sorted spans merged where they overlap or
+    /// touch is the union's maximal intervals, a set function, each starting at its least
+    /// start and ending at its greatest end; uniting in any grouping selects the same
+    /// widened endpoints, and nothing is computed but the widening `a − m`, `b + m`.
+    ///
+    /// M. van Herk (1992), A fast algorithm for local minimum and maximum filters on
+    /// rectangular and octagonal kernels, Pattern Recognition Letters 13(7), 517-521,
+    /// doi:10.1016/0167-8655(92)90069-C; J. Gil, M. Werman (1993), Computing 2-D min, median,
+    /// and max filters, IEEE TPAMI 15(5), 504-507, doi:10.1109/34.211471.
     pub(crate) fn dilate(&self, m: f64) -> Self {
+        if self.is_empty() || m <= 0.0 {
+            return self.clone();
+        }
+        let r = (m / DY).round() as i32;
+        let lo = self.lines().start - r;
+        let width = 2 * r as usize + 1;
+        let n = self.rows.len();
+        // `runs[i]` unites the widened lines `i ..= i + p − 1` of the input (indices outside
+        // it are empty), for `i` from `−(p − 1)`, stored at `i + p − 1`.
+        let mut p = 1usize;
+        let widened = |i: isize| -> Vec<(f64, f64)> {
+            if i < 0 || i as usize >= n {
+                return Vec::new();
+            }
+            normalized_sorted(
+                self.rows[i as usize]
+                    .iter()
+                    .map(|&(a, b)| (a - m, b + m))
+                    .collect(),
+            )
+        };
+        let top = 1usize << (usize::BITS - 1 - width.leading_zeros());
+        // Starts `−(top − 1) ..= n − 1` cover every window; fewer at the lower levels would
+        // do, but one index range for all keeps the arithmetic plain.
+        let span = n + top - 1;
+        let mut runs: Vec<Vec<(f64, f64)>> = (0..span)
+            .map(|s| widened(s as isize - (top as isize - 1)))
+            .collect();
+        while p < top {
+            let next: Vec<Vec<(f64, f64)>> = (0..span)
+                .map(|s| match runs.get(s + p) {
+                    Some(later) => union_sorted(&runs[s], later),
+                    None => runs[s].clone(),
+                })
+                .collect();
+            runs = next;
+            p *= 2;
+        }
+        // Output line `o` (line `lo + o`) unites input lines `o − 2r ..= o`: the runs of
+        // `top` lines starting at `o − 2r` and at `o + 1 − top`, which overlap.
+        let at = |i: isize| -> &[(f64, f64)] {
+            runs.get((i + top as isize - 1) as usize)
+                .map_or(&[][..], Vec::as_slice)
+        };
+        let rows = (0..n + 2 * r as usize)
+            .map(|o| {
+                let o = o as isize;
+                union_sorted(at(o - 2 * r as isize), at(o + 1 - top as isize))
+            })
+            .collect();
+        Self { k0: lo, rows }.trimmed()
+    }
+
+    /// [`Self::dilate`] as it was: every line's window of spans collected and sorted.
+    #[cfg(test)]
+    fn dilate_by_sorting(&self, m: f64) -> Self {
         if self.is_empty() || m <= 0.0 {
             return self.clone();
         }
@@ -349,6 +423,25 @@ fn normalized_sorted(v: Vec<(f64, f64)>) -> Vec<(f64, f64)> {
     out
 }
 
+/// The union of two lists of spans each sorted by start and merged
+/// ([`normalized_sorted`]): merged by start into one sorted list, then merged.
+fn union_sorted(a: &[(f64, f64)], b: &[(f64, f64)]) -> Vec<(f64, f64)> {
+    let mut out = Vec::with_capacity(a.len() + b.len());
+    let (mut i, mut j) = (0, 0);
+    while i < a.len() || j < b.len() {
+        let take_a = j == b.len() || (i < a.len() && a[i].0.total_cmp(&b[j].0).is_le());
+        let (x, y) = if take_a {
+            i += 1;
+            a[i - 1]
+        } else {
+            j += 1;
+            b[j - 1]
+        };
+        push_span(&mut out, x, y);
+    }
+    out
+}
+
 /// Spans in any order, sorted and merged.
 fn normalized(mut v: Vec<(f64, f64)>) -> Vec<(f64, f64)> {
     v.sort_by(|p, q| p.0.total_cmp(&q.0));
@@ -447,6 +540,51 @@ mod tests {
         assert!((d.area() - 144.0).abs() < 1.5, "{}", d.area());
         assert!(e.minus(&a).is_empty());
         assert!(a.minus(&d).is_empty());
+    }
+
+    /// The doubling dilation is the sorting one, bit for bit, on rings, holes, slivers and
+    /// touching pieces, at margins from a fraction of a line to many lines.
+    #[test]
+    fn doubling_dilation_is_the_sorting_one_bit_for_bit() {
+        let mut st = 5u64;
+        let mut rnd = || {
+            st = st
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (st >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let bits = |r: &Region| -> (i32, Vec<Vec<(u64, u64)>>) {
+            let rows = r.rows.iter();
+            let rows = rows.map(|v| v.iter().map(|&(a, b)| (a.to_bits(), b.to_bits())).collect());
+            (r.k0, rows.collect())
+        };
+        for case in 0..60 {
+            let polys: Vec<Vec<Point>> = (0..1 + case % 5)
+                .map(|_| {
+                    let (x, y) = (40.0 * rnd() - 5.0, 40.0 * rnd() - 5.0);
+                    let (w, h) = (0.3 + 12.0 * rnd(), 0.2 + 9.0 * rnd());
+                    if case % 3 == 0 {
+                        let c = Point::new(x, y);
+                        (0..9)
+                            .map(|k| {
+                                let a = std::f64::consts::TAU * k as f64 / 9.0;
+                                Point::new(c.x + w * a.cos(), c.y + h * (2.0 * a).sin())
+                            })
+                            .collect()
+                    } else {
+                        square(x, y, x + w, y + h)
+                    }
+                })
+                .collect();
+            let region = Region::from_polygons(&polys, Rule::EvenOdd);
+            for m in [0.1, 0.25, 0.5, 1.3, 3.0, 12.0 * rnd(), 12.0] {
+                assert_eq!(
+                    bits(&region.dilate(m)),
+                    bits(&region.dilate_by_sorting(m)),
+                    "case {case}, margin {m}"
+                );
+            }
+        }
     }
 
     #[test]

@@ -7,6 +7,12 @@ API in particular should be treated as unstable release to release).
 
 ## [Unreleased]
 
+## [0.3.4] - 2026-12-18
+
+### Fixed
+
+- **Repeated letters are drawn identically** (#67). Shape harmonization recognised the two r's of a wordmark as copies but refused to share one drawing, because each copy's own fit differed by 0.5-0.7 px; one r came out sharp, the other rounded. Copies are now aligned by translation (ICP, Besl & McKay 1992) and a shared curve is refined against every copy's boundary points (tangent-distance minimisation, Wang, Pottmann & Liu 2006). It is kept only if, for every copy, it costs no more parameters, fits no worse, and stays within 0.1 px of that copy's own worst distance; a copy that shares an edge with another shape may move at most 0.1 px. Quality dE00 is non-inferior on all 8 gate conditions (128ss -0.28 %), Fast is byte-identical, Quality time +1.6 % on the timing sample.
+
 ### Development
 
 - **The regression gate times the tracer against a reference build in the same run.** `bench/ci_gate.py --time-ref REF_EXE` times the reference and the candidate alternately on a family-stratified sample (40 icons per condition, best of 3, one thread) and gates the geometric-mean ratio with a paired bootstrap interval against the existing margins (25 % Quality, 40 % Fast). Without `--time-ref`, time against the baseline's recorded times is reported but no longer gated: it measured machine-load drift (+130 % in Fast across sessions where paired timing read +1.4 %). In CI, pull requests build their base commit as the reference and time the opaque 512 px conditions (24 icons, best of 2; `--time-conditions`).

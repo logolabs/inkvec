@@ -386,6 +386,7 @@ fn finish_color(
         fit_and_repair(img, args, cfg, &map, &face_fill, &symmetry, fast, &mut sw);
     let Fits {
         polys,
+        lambda_scales,
         mut fitted,
         mut prims,
         ..
@@ -429,6 +430,13 @@ fn finish_color(
         ribbons: &Default::default(),
         w,
         h,
+        // The boundaries' measurements, when they were kept, for fitting repeated shapes
+        // jointly (`crate::harmonize`).
+        evidence: (!polys.is_empty()).then_some(crate::harmonize::Evidence {
+            polys: &polys,
+            lambda_scales: &lambda_scales,
+            cfg: *cfg,
+        }),
     };
     // Stroke detection (on by default, `--no-detect-strokes` off): stroke-drawn faces written as strokes.
     let ribbons = crate::ribbons::stage(args, cfg, fast, &doc, &map, &traced_labels);

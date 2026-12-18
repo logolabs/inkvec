@@ -54,6 +54,7 @@ fn test_face_fill_and_opacity() {
         ribbons: &Default::default(),
         w: 10,
         h: 10,
+        evidence: None,
     };
     let mut defs = String::new();
     assert_eq!(
@@ -99,6 +100,7 @@ fn test_write_ribbons_and_color_doc() {
         ribbons: &ribbons,
         w: 10,
         h: 10,
+        evidence: None,
     };
     let doc2 = doc.with_ribbons(&ribbons);
     assert_eq!(doc2.w, 10);
@@ -148,6 +150,7 @@ fn test_emit_color_single_face() {
         ribbons: &Default::default(),
         w: 20,
         h: 20,
+        evidence: None,
     };
     let opts = EmitOptions {
         precision: 0.1,
@@ -210,6 +213,7 @@ fn test_annulus_strokes_coverage() {
         ribbons: &Default::default(),
         w: 20,
         h: 20,
+        evidence: None,
     };
     let drawn = vec![vec![0], vec![0]];
     let stack = Stacking {
@@ -278,6 +282,7 @@ fn test_emit_color_with_layers() {
         ribbons: &Default::default(),
         w: 20,
         h: 20,
+        evidence: None,
     };
     let opts = EmitOptions {
         precision: 0.1,
@@ -321,6 +326,7 @@ fn test_face_ids() {
         ribbons: &Default::default(),
         w: 20,
         h: 20,
+        evidence: None,
     };
     let ids = face_ids(&doc);
     assert_eq!(ids.len(), 2);

@@ -209,6 +209,7 @@ mod tests {
             ribbons: &Default::default(),
             w: 40,
             h: 40,
+            evidence: None,
         };
         let opts = EmitOptions {
             precision: 0.1,

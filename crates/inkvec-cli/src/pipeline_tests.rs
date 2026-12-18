@@ -275,6 +275,7 @@ fn test_write_colour() {
         ribbons: &Default::default(),
         w: 20,
         h: 20,
+        evidence: None,
     };
     let opts = EmitOptions {
         precision: 0.1,

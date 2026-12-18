@@ -209,9 +209,10 @@ html.framed .top{box-shadow:0 -6px 0 var(--void),inset 0 1px 0 rgba(201,117,74,.
 </section>
 
 <section class="sec" id="new">
-  <h2>What's new in 0.3.4</h2>
-  <p class="lede">Letters that repeat in a wordmark are now drawn the same way. 0.3.3 kept the edges of transparent logos clean under the denoiser, made Quality about 9% faster and the trace the same on every platform.</p>
+  <h2>What's new in 0.3.5</h2>
+  <p class="lede">Quality traces about 13% faster, to the same file byte for byte. 0.3.4 drew letters that repeat in a wordmark the same way; 0.3.3 kept the edges of transparent logos clean under the denoiser, made Quality about 9% faster and the trace the same on every platform.</p>
   <div class="newgrid">
+    <div class="new"><span class="tag">Speed</span><h3>Quality, 13% faster</h3><p>The gradient stop search remembers answers it has already found, colour conversions are done once per image instead of once per sample, and the circle, ellipse and rounded-rectangle fits skip work on steps they reject; region growing and the ribbon solver no longer repeat work. Every one of the 1,968 benchmark traces is the same file to the byte.</p></div>
     <div class="new"><span class="tag">Lettering</span><h3>Repeated letters match</h3><p>The two r's of a wordmark were fitted one by one, so one could come out sharp and the other rounded. Shapes recognised as copies now get one curve fitted to all their pixels together, drawn identically at each place, and kept only when it fits every copy at least as well as its own trace.</p></div>
     <div class="new"><span class="tag">Denoiser</span><h3>Transparent logos stay clean</h3><p>The denoiser sees every pixel laid over white, and that white was kept on the soft edge pixels of a transparent image: a pale fringe the trace then followed as wobbly outlines. Edge pixels now keep their own colour and take only the denoiser's correction.</p></div>
     <div class="new"><span class="tag">Speed</span><h3>The same trace everywhere, and faster</h3><p>Sines, square roots and the like now come from one Rust implementation instead of each system's maths library, so Linux, Windows and macOS write the same file. A cheaper square-root path and reused buffers in the gradient fit make Quality about 9% faster at the same quality. Contributed by Diego Kluwe de Souza.</p></div>

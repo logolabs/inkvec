@@ -36,6 +36,14 @@ impl Predictions {
         Predictions { p, stride }
     }
 
+    /// The predictions `p` already evaluated at every `stride`-th sample of `s` from the
+    /// first, in order: [`Self::new`] without the evaluation.
+    pub(super) fn from_values(p: Vec<[f32; 3]>, s: &Samples) -> Self {
+        let stride = (s.len() / fit_cap()).max(1);
+        debug_assert_eq!(p.len(), s.len().div_ceil(stride));
+        Predictions { p, stride }
+    }
+
     /// The prediction at each subsample, in order.
     pub(super) fn values(&self) -> &[[f32; 3]] {
         &self.p

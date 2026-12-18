@@ -602,6 +602,19 @@ fn lanes<T>(a: &[T], m: usize) -> &[T; LANES] {
     a[m..m + LANES].try_into().expect("a whole group of lanes")
 }
 
+/// `⌊(m + ½)·interior / count⌋`, the interior point [`CubicSamples::new`] takes as sample
+/// `m` of `count`, in integers: `⌊(2m + 1)·interior / (2·count)⌋`.
+///
+/// The same number as the floating-point form it replaced. There `(m + ½)·interior` is
+/// exact (a half-integer times a small integer), and the quotient is the exact ratio
+/// rounded once; a ratio that is not an integer lies at least `1 / (2·count) ≥ 1/64` below
+/// the next one, far more than that rounding can move it, and an integer ratio is exact,
+/// so both floors agree. The test below checks every case the fitter can ask for.
+#[inline]
+fn sample_offset(m: usize, interior: usize, count: usize) -> usize {
+    ((2 * m + 1) * interior) / (2 * count)
+}
+
 impl CubicSamples {
     /// Pick up to [`MAX_RESIDUAL_SAMPLES`] interior points of `(i, j)`, evenly spaced by
     /// index: sample `m` of `count` is point `i + 1 + floor((m + ½)·interior / count)`.
@@ -621,7 +634,7 @@ impl CubicSamples {
             weight: interior as f64 / count as f64,
         };
         for m in 0..count {
-            let k = i + 1 + (((m as f64 + 0.5) * interior as f64) / count as f64).floor() as usize;
+            let k = i + 1 + sample_offset(m, interior, count);
             let k = k.min(j - 1);
             // Floored like every other chi2 term: a vanishing sigma would otherwise divide
             // by zero (or a subnormal) and blow the residual up.

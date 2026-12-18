@@ -347,13 +347,20 @@ fn fit_piecewise(
 ///
 /// `predicted` is the model's colour at the scoring subsample when the caller already
 /// has it (see [`StopProblem::new`]).
+///
+/// Each variant comes with its own colour at every sample of that subsample, in order:
+/// the sliver test ([`StopProblem::cuts_a_misfit_sliver`]) reads them, and the caller
+/// scores the variant on them ([`super::score::Predictions::from_values`]), so the variant
+/// is evaluated once where it used to be evaluated up to three times (once per sliver test
+/// and once to score it). The same evaluation at the same points, so the same bits. Not
+/// from the literature: a common-subexpression hoist.
 pub(crate) fn fit_mid_stops(
     model: &FillModel,
     s: &Samples,
     cols: &[[f64; 3]],
     space: Interp,
     predicted: Option<&[[f32; 3]]>,
-) -> Vec<FillModel> {
+) -> Vec<(FillModel, Vec<[f32; 3]>)> {
     let Some(p) = StopProblem::new(model, s, cols, space, predicted) else {
         return Vec::new();
     };
@@ -382,15 +389,16 @@ pub(crate) fn fit_mid_stops(
             .map(|(&off, &col)| (off, from_space(col, space)))
             .collect();
         let cand = model.with_stops(from_space(x[0], space), mids, from_space(x[m - 1], space));
+        let pred = p.predict(&cand);
         // The knot just added -- or, after a repartition, both knots, since both moved.
         let moved: &[f64] = if knots.len() == 2 { &knots } else { &[k] };
         if moved
             .iter()
-            .any(|&q| p.cuts_a_misfit_sliver(&cand, &knots, q))
+            .any(|&q| p.cuts_a_misfit_sliver(&pred, &knots, q))
         {
             break;
         }
-        out.push(cand);
+        out.push((cand, pred));
     }
     out
 }
@@ -434,6 +442,13 @@ fn repartition(p: &StopProblem, knots: &mut [f64]) {
             knots.sort_by(f64::total_cmp);
         }
     }
+}
+
+/// The positions in a sorted list of `len` gradient coordinates of its 2 % and 98 %
+/// quantiles, `round((len − 1)·f)`: the range [`StopProblem::new`] confines knots to.
+fn quantile_indices(len: usize) -> (usize, usize) {
+    let at = |f: f64| ((len - 1) as f64 * f).round() as usize;
+    (at(0.02), at(0.98))
 }
 
 /// The fixed data of one [`fit_mid_stops`] search: the strided subsample, each sample's
@@ -486,6 +501,21 @@ impl<'a> StopProblem<'a> {
         }
         let parent = model.eval();
         let t: Vec<f64> = idx.iter().map(|&i| parent.t_at(s.x[i], s.y[i])).collect();
+        // The 2 % and 98 % quantiles of `t`, and the refusal that reads only them, first:
+        // a problem refused here needs none of the residuals below. Each quantile is the
+        // element a full sort would put at its index, found by selection: under
+        // `total_cmp` that element is one bit pattern, whichever way it is found.
+        let (i_lo, i_hi) = quantile_indices(t.len());
+        let mut order = t.clone();
+        let q_hi = *order.select_nth_unstable_by(i_hi, f64::total_cmp).1;
+        let q_lo = *order[..=i_hi]
+            .select_nth_unstable_by(i_lo, f64::total_cmp)
+            .1;
+        let span = q_hi - q_lo;
+        if span < 0.1 {
+            return None;
+        }
+        let (k_lo, k_hi) = (q_lo + 0.05 * span, q_hi - 0.05 * span);
         let c: Vec<[f64; 3]> = idx.iter().map(|&i| cols[i]).collect();
         let predicted = predicted.filter(|p| p.len() == idx.len());
         let parent_r: Vec<f64> = idx
@@ -518,15 +548,6 @@ impl<'a> StopProblem<'a> {
             .iter()
             .map(|&r| if r > delta { delta / r } else { 1.0 })
             .collect();
-        let mut sorted = t.clone();
-        sorted.sort_by(f64::total_cmp);
-        let q = |f: f64| sorted[((sorted.len() - 1) as f64 * f).round() as usize];
-        let (q_lo, q_hi) = (q(0.02), q(0.98));
-        let span = q_hi - q_lo;
-        if span < 0.1 {
-            return None;
-        }
-        let (k_lo, k_hi) = (q_lo + 0.05 * span, q_hi - 0.05 * span);
         Some(Self {
             s,
             idx,
@@ -587,8 +608,20 @@ impl<'a> StopProblem<'a> {
         k
     }
 
+    /// `cand`'s colour at every sample of the subsample, in order: what
+    /// [`super::score::Predictions::new`] evaluates for it (the same stride, from the
+    /// first sample).
+    fn predict(&self, cand: &FillModel) -> Vec<[f32; 3]> {
+        let e = cand.eval();
+        self.idx
+            .iter()
+            .map(|&i| e.color_at(self.s.x[i], self.s.y[i]))
+            .collect()
+    }
+
     /// Whether the knot `k` (already in the sorted `knots`) cuts its segment into a
-    /// sliver that `cand` fits much worse than the rest.
+    /// sliver that the candidate whose colours at the subsample are `pred`
+    /// ([`Self::predict`]) fits much worse than the rest.
     ///
     /// The segment is `[previous knot, next knot]` (open-ended at the profile's ends).
     /// Its samples are split at `k`, each side's residuals taken as the sRGB distance
@@ -596,7 +629,7 @@ impl<'a> StopProblem<'a> {
     /// holds under a tenth of all subsamples. The knot is rejected when the sliver's
     /// median residual exceeds [`MAX_SLIVER_MISFIT`] times the other side's (floored at
     /// 1/255). An empty side has median 0.
-    fn cuts_a_misfit_sliver(&self, cand: &FillModel, knots: &[f64], k: f64) -> bool {
+    fn cuts_a_misfit_sliver(&self, pred: &[[f32; 3]], knots: &[f64], k: f64) -> bool {
         let s = self.s;
         let seg = knots
             .iter()
@@ -613,12 +646,11 @@ impl<'a> StopProblem<'a> {
             f64::INFINITY
         };
         let mut resid: [Vec<f64>; 2] = [Vec::new(), Vec::new()];
-        let cand_eval = cand.eval();
         for (j, &i) in self.idx.iter().enumerate() {
             if self.t[j] < lo_t || self.t[j] > hi_t {
                 continue;
             }
-            let p = cand_eval.color_at(s.x[i], s.y[i]);
+            let p = pred[j];
             let r = (0..3)
                 .map(|q| (p[q] - s.srgb[i][q]).powi(2))
                 .sum::<f32>()
@@ -961,5 +993,179 @@ mod tests {
         let mut close = vec![0.84, 0.85];
         repartition(&p, &mut close);
         assert!(close[1] - close[0] >= 0.05 * p.span, "knots {close:?}");
+    }
+
+    /// The quantiles found by selection are the sorted list's elements at the same
+    /// positions, bit for bit, ties, signed zeros and all.
+    #[test]
+    fn quantile_selection_is_the_sorted_element() {
+        let mut st = 13u64;
+        for case in 0..300 {
+            let len = 1 + case * 7 % 400;
+            let t: Vec<f64> = (0..len)
+                .map(|_| match case % 4 {
+                    0 => lcg(&mut st),
+                    1 => (lcg(&mut st) * 8.0).floor() / 8.0,
+                    2 => [0.0, -0.0, 0.5, 1.0][(lcg(&mut st) * 4.0) as usize],
+                    _ => 2.0 * lcg(&mut st) - 0.5,
+                })
+                .collect();
+            let mut sorted = t.clone();
+            sorted.sort_by(f64::total_cmp);
+            let q = |f: f64| sorted[((sorted.len() - 1) as f64 * f).round() as usize];
+            let (i_lo, i_hi) = quantile_indices(t.len());
+            let mut order = t.clone();
+            let hi = *order.select_nth_unstable_by(i_hi, f64::total_cmp).1;
+            let lo = *order[..=i_hi]
+                .select_nth_unstable_by(i_lo, f64::total_cmp)
+                .1;
+            assert_eq!(hi.to_bits(), q(0.98).to_bits(), "case {case}");
+            assert_eq!(lo.to_bits(), q(0.02).to_bits(), "case {case}");
+        }
+    }
+
+    /// Each variant comes back with what scoring it from scratch evaluates, bit for bit,
+    /// and the variants are the ones a search that evaluates the candidate inside every
+    /// sliver test finds.
+    #[test]
+    fn variant_predictions_are_the_scoring_predictions() {
+        let mut st = 21u64;
+        let mut found = 0;
+        for case in 0..24 {
+            let (w, h) = (120 + 10 * case, 3);
+            let kink = 0.3 + 0.02 * case as f64;
+            let mut s = Samples {
+                px: vec![],
+                x: vec![],
+                y: vec![],
+                srgb: vec![],
+                lin: vec![],
+            };
+            for y in 0..h {
+                for x in 0..w {
+                    let t = x as f64 / (w - 1) as f64;
+                    let v = if t < kink {
+                        0.2
+                    } else {
+                        0.2 + 0.9 * (t - kink)
+                    };
+                    let v = v + 0.02 * lcg(&mut st);
+                    let c = [v as f32, (0.6 * v) as f32, (0.3 + 0.2 * t) as f32];
+                    s.px.push(y * w + x);
+                    s.x.push(x as f64);
+                    s.y.push(y as f64);
+                    s.srgb.push(c);
+                    s.lin.push(to_lin(c));
+                }
+            }
+            let space = if case % 2 == 0 {
+                Interp::Srgb
+            } else {
+                Interp::LinearRgb
+            };
+            let model = FillModel::Linear {
+                p0: (0.0, 0.0),
+                p1: ((w - 1) as f64, 0.0),
+                c0: [0.2, 0.12, 0.3],
+                c1: [0.83, 0.5, 0.5],
+                interp: space,
+                mids: vec![],
+            };
+            let cols = s.colors(space);
+            for (m, values) in fit_mid_stops(&model, &s, &cols, space, None) {
+                let fresh = super::super::score::Predictions::new(&m, &s);
+                let bits = |v: &[[f32; 3]]| -> Vec<[u32; 3]> {
+                    v.iter().map(|c| c.map(f32::to_bits)).collect()
+                };
+                assert_eq!(bits(&values), bits(fresh.values()), "case {case}");
+                found += 1;
+            }
+            assert_eq!(
+                fit_mid_stops(&model, &s, &cols, space, None)
+                    .into_iter()
+                    .map(|(m, _)| m)
+                    .collect::<Vec<_>>(),
+                reference_fit_mid_stops(&model, &s, &cols, space),
+                "case {case}"
+            );
+        }
+        assert!(found >= 24, "only {found} variants");
+    }
+
+    /// `fit_mid_stops` as it was before it returned the variants' predictions: the
+    /// candidate evaluated inside each sliver test, on that segment's samples only.
+    fn reference_fit_mid_stops(
+        model: &FillModel,
+        s: &Samples,
+        cols: &[[f64; 3]],
+        space: Interp,
+    ) -> Vec<FillModel> {
+        let sliver = |p: &StopProblem, cand: &FillModel, knots: &[f64], k: f64| -> bool {
+            let seg = knots.iter().position(|&q| q == k).expect("k in knots");
+            let lo_t = if seg == 0 {
+                f64::NEG_INFINITY
+            } else {
+                knots[seg - 1]
+            };
+            let hi_t = knots.get(seg + 1).copied().unwrap_or(f64::INFINITY);
+            let mut resid: [Vec<f64>; 2] = [Vec::new(), Vec::new()];
+            let e = cand.eval();
+            for (j, &i) in p.idx.iter().enumerate() {
+                if p.t[j] < lo_t || p.t[j] > hi_t {
+                    continue;
+                }
+                let c = e.color_at(s.x[i], s.y[i]);
+                let r = (0..3)
+                    .map(|q| (c[q] - s.srgb[i][q]).powi(2))
+                    .sum::<f32>()
+                    .sqrt() as f64;
+                resid[usize::from(p.t[j] >= k)].push(r);
+            }
+            let median = |v: &mut Vec<f64>| -> f64 {
+                if v.is_empty() {
+                    return 0.0;
+                }
+                let m = v.len() / 2;
+                v.select_nth_unstable_by(m, f64::total_cmp);
+                v[m]
+            };
+            let short = usize::from(resid[1].len() < resid[0].len());
+            let small = resid[short].len() < p.t.len() / 10;
+            let (m_short, m_long) = (median(&mut resid[short]), median(&mut resid[1 - short]));
+            small && m_short > MAX_SLIVER_MISFIT * m_long.max(1.0 / 255.0)
+        };
+        let Some(p) = StopProblem::new(model, s, cols, space, None) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        let mut knots: Vec<f64> = Vec::new();
+        for _ in 0..MAX_MID_STOPS {
+            let Some(k) = p.best_knot(&knots) else { break };
+            if knots.iter().any(|&q| (q - k).abs() < 0.05 * p.span) {
+                break;
+            }
+            knots.push(k);
+            knots.sort_by(f64::total_cmp);
+            if knots.len() == 2 {
+                repartition(&p, &mut knots);
+            }
+            let Some((_, x)) = fit_piecewise(&p.c, &p.t, &knots, &p.weight, p.delta, IRLS_ROUNDS)
+            else {
+                break;
+            };
+            let m = x.len();
+            let mids: Vec<(f64, [f32; 3])> = knots
+                .iter()
+                .zip(&x[1..m - 1])
+                .map(|(&off, &col)| (off, from_space(col, space)))
+                .collect();
+            let cand = model.with_stops(from_space(x[0], space), mids, from_space(x[m - 1], space));
+            let moved: &[f64] = if knots.len() == 2 { &knots } else { &[k] };
+            if moved.iter().any(|&q| sliver(&p, &cand, &knots, q)) {
+                break;
+            }
+            out.push(cand);
+        }
+        out
     }
 }

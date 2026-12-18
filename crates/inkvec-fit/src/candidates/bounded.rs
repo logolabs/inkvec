@@ -202,9 +202,13 @@ pub(crate) fn best_cubic_bounded(
     let Some(fr) = g1_frame(pts[i], pts[j], angles[0], angles[1], raw) else {
         return G1Fit::Untried;
     };
-    let Some(plan) = CubicSamples::new(pts, sigma, s, i, j) else {
+    // `CubicSamples::new` declines exactly a span with no interior point; the samples
+    // themselves are gathered only once a root is admissible, since a span none of whose
+    // roots is reads none of them.
+    if j.saturating_sub(i + 1) == 0 {
         return exact();
-    };
+    }
+    let mut plan: Option<CubicSamples> = None;
     let mut best: Option<(f64, f64, f64)> = None;
     let mut admissible = false;
     let mut dropped = false;
@@ -215,6 +219,9 @@ pub(crate) fn best_cubic_bounded(
         }
         admissible = true;
         let cb = Cubic::from_arms(pts[i], pts[j], t0, t1, fr.chord, d0, d1);
+        let plan = plan.get_or_insert_with(|| {
+            CubicSamples::new(pts, sigma, s, i, j).expect("the span has an interior point")
+        });
         let (chi2, end) = plan.chi2_until(&cb, best.map_or(f64::INFINITY, |b| b.0), ab);
         match end {
             RootEnd::Done => {

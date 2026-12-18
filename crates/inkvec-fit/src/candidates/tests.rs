@@ -94,3 +94,20 @@ fn test_dist2_lanes_is_dist2_from_bit_for_bit() {
         }
     }
 }
+
+/// The integer sample index is the floating-point one it replaced, for every span the
+/// fitter can sample (decimated rings stay far below 20,000 points).
+#[test]
+fn integer_sample_offset_is_the_float_floor() {
+    for interior in 1..20_000usize {
+        let count = interior.min(MAX_RESIDUAL_SAMPLES);
+        for m in 0..count {
+            let float = (((m as f64 + 0.5) * interior as f64) / count as f64).floor() as usize;
+            assert_eq!(
+                sample_offset(m, interior, count),
+                float,
+                "{m} of {interior}"
+            );
+        }
+    }
+}

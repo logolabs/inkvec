@@ -30,8 +30,13 @@
 //!    0.09 dE00 on one copy), and neither the farthest measured point nor the farthest
 //!    point of the drawing from the measured boundary (which catches an excursion between
 //!    measured points) may move further out than the harmonizing tolerance beyond its own
-//!    drawing's. Of the candidates every member admits, the one cheapest summed over the
-//!    members is drawn.
+//!    drawing's. A member whose outline shares an edge with another written face -- a
+//!    stripe on a band, rather than a glyph on its ground -- is held as the consensus
+//!    holds it too: within that tolerance of its own drawing everywhere, since the other
+//!    face keeps drawing the edge where it was (on the screen set, without this, a run of
+//!    nine stripes each fitted its evidence twice as well and the picture got 26% worse).
+//!    Of the candidates every member admits, the one cheapest summed over the members is
+//!    drawn.
 //!
 //! Each copy is then the same coordinates moved by an offset on the written grid, so the
 //! written path data are identical up to that offset. Shapes with holes are left to the
@@ -46,7 +51,7 @@ use inkvec_fit::{
 };
 
 use super::refine::refine;
-use super::{run_samples, Faces};
+use super::{run_samples, shape_deviation, Faces};
 use crate::pathdata::{fmt_segments, ring_to_segments};
 
 /// What the joint fit reads beside the faces: the measured boundary of every edge, the
@@ -73,6 +78,8 @@ struct Member {
     face: usize,
     evidence: Polyline,
     own: FittedPath,
+    /// Whether another written face draws one of this outline's edges too ([`shared`]).
+    shared: bool,
 }
 
 /// The joint drawing of the faces `faces` (all of one cluster, none with holes), as each
@@ -208,6 +215,7 @@ fn member(f: &Faces<'_>, ev: &Evidence<'_>, i: usize) -> Option<Member> {
             segments,
             closed: true,
         },
+        shared: shared(f, i),
     })
 }
 
@@ -373,7 +381,30 @@ fn admissible(
     if multimodel::path_max_deviation(&m.evidence, candidate) > own.max + tol {
         return None;
     }
-    (back_deviation(&m.evidence, candidate) <= own.back(&m.evidence) + tol).then_some(k)
+    if back_deviation(&m.evidence, candidate) > own.back(&m.evidence) + tol {
+        return None;
+    }
+    // An edge another face also draws keeps that face's drawing of it: here the copy may
+    // move no further from its own drawing than harmonizing ever moves a shape, or the two
+    // would open a gap or overlap along it.
+    if m.shared {
+        let a = [run_samples(own.drawing.start, &own.drawing.segments)];
+        let b = [run_samples(candidate.start, &candidate.segments)];
+        if shape_deviation(&a, &b, tol) > tol {
+            return None;
+        }
+    }
+    Some(k)
+}
+
+/// Whether an edge of face `i`'s outline is also on a ring another written face draws.
+fn shared(f: &Faces<'_>, i: usize) -> bool {
+    let mine: std::collections::HashSet<usize> =
+        f.order[i][f.drawn[i][0]].iter().map(|&(k, _)| k).collect();
+    (0..f.order.len())
+        .filter(|&j| j != i && !f.dropped.get(j).copied().unwrap_or(true))
+        .flat_map(|j| f.drawn[j].iter().map(move |&r| (j, r)))
+        .any(|(j, r)| f.order[j][r].iter().any(|(k, _)| mine.contains(k)))
 }
 
 /// Under `INKVEC_HARMDBG`, each member's own drawing and the chosen one on its evidence,
@@ -461,6 +492,7 @@ mod tests {
             face: 0,
             evidence: square(10.0, 10.0, 20.0, 20),
             own: path.clone(),
+            shared: false,
         };
         let cfg = FitConfig {
             tau: 2.0,

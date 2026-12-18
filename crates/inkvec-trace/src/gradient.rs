@@ -496,6 +496,35 @@ fn interior_count(pixels: &[usize], w: usize, h: usize, member: impl Fn(usize) -
         .count()
 }
 
+/// One sRGB sample decoded to linear light, per channel, as [`Samples::lin`] holds it.
+///
+/// A grey sample (the opacity fits of `native::fade` run on the alpha replicated into
+/// three channels, and those are not byte samples, so each channel pays a `powf`) is
+/// decoded once and copied: the same function of the same bits.
+/// Decoded in `f32`, as the transfer function computes it; widened exactly by the caller.
+#[inline]
+fn linear_sample(c: [f32; 3]) -> [f32; 3] {
+    let linear_bytes = crate::color::linear_byte_table();
+    let decode = |channel: f32| crate::color::srgb_sample_to_linear(channel, linear_bytes);
+    let bits = c[0].to_bits();
+    if c[1].to_bits() == bits && c[2].to_bits() == bits {
+        [decode(c[0]); 3]
+    } else {
+        c.map(decode)
+    }
+}
+
+/// Every pixel of `rgb` decoded as [`collect_samples`] decodes its samples, for a caller
+/// that fits many regions of one image: the band merge refits unions of the same pixels
+/// round after round (twenty visits per pixel on a large gradient emoji), and a pixel
+/// that is not a byte sample (a composited translucent edge) costs three `powf` a visit.
+/// Held in `f32`, the precision it is computed in, so it costs what `rgb` does.
+/// Not from the literature: a decode hoisted out of a loop.
+pub(crate) fn linear_image(rgb: &[[f32; 3]]) -> Vec<[f32; 3]> {
+    use rayon::prelude::*;
+    rgb.par_iter().map(|&c| linear_sample(c)).collect()
+}
+
 /// Gather the pixels of `pixels` that are strictly interior: not on the picture edge, and
 /// every 4-neighbour satisfies `member`.
 ///
@@ -506,8 +535,13 @@ fn interior_count(pixels: &[usize], w: usize, h: usize, member: impl Fn(usize) -
 /// a neighbouring ink say nothing about this region's fill. `rgb` is the sRGB image
 /// (0..1), `w`×`h` its size; the returned [`Samples`] are sorted by pixel index whatever
 /// order `pixels` came in, so the fit does not depend on how the caller built the list.
+///
+/// `lin_image`, when given, must be [`linear_image`] of `rgb`: each sample's linear
+/// colour is then read from it instead of decoded again, the same value either way.
+#[allow(clippy::too_many_arguments)]
 fn collect_samples(
     rgb: &[[f32; 3]],
+    lin_image: Option<&[[f32; 3]]>,
     w: usize,
     h: usize,
     pixels: &[usize],
@@ -550,11 +584,16 @@ fn collect_samples(
     let x: Vec<f64> = px.par_iter().map(|&p| (p % w) as f64).collect();
     let y: Vec<f64> = px.par_iter().map(|&p| (p / w) as f64).collect();
     let srgb: Vec<[f32; 3]> = px.par_iter().map(|&p| rgb[p]).collect();
-    let linear_bytes = crate::color::linear_byte_table();
-    let lin: Vec<[f64; 3]> = srgb
-        .par_iter()
-        .map(|c| c.map(|channel| crate::color::srgb_sample_to_linear(channel, linear_bytes) as f64))
-        .collect();
+    let lin: Vec<[f64; 3]> = match lin_image {
+        Some(lin_image) => px
+            .par_iter()
+            .map(|&p| lin_image[p].map(f64::from))
+            .collect(),
+        None => srgb
+            .par_iter()
+            .map(|&c| linear_sample(c).map(f64::from))
+            .collect(),
+    };
     Samples {
         px,
         x,
@@ -915,7 +954,7 @@ fn fit_samples(s: &Samples, w: usize, strict: bool, sigma: f64, lambda: f64) -> 
                 }
                 return out;
             }
-            let multi = fit_mid_stops(&cand, s, cols, space);
+            let multi = fit_mid_stops(&cand, s, cols, space, Some(preds.values()));
             out.push(scored(cand, &preds));
             for m in multi {
                 let pm = Predictions::new(&m, s);
@@ -1017,6 +1056,23 @@ pub(crate) fn fit_pixels(
     sigma: f64,
     lambda: f64,
 ) -> Vec<FillFit> {
+    fit_pixels_with_lin(rgb, None, w, h, pixels, member, evidence, sigma, lambda)
+}
+
+/// [`fit_pixels`] with the image's linear decode already made ([`linear_image`] of `rgb`),
+/// for a caller fitting many regions of one image. The same fits, bit for bit.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn fit_pixels_with_lin(
+    rgb: &[[f32; 3]],
+    lin_image: Option<&[[f32; 3]]>,
+    w: usize,
+    h: usize,
+    pixels: &[usize],
+    member: impl Fn(usize) -> bool + Sync,
+    evidence: impl Fn(usize) -> bool + Sync,
+    sigma: f64,
+    lambda: f64,
+) -> Vec<FillFit> {
     if pixels.is_empty() {
         return vec![flat_only([0.0; 3], lambda)];
     }
@@ -1024,10 +1080,10 @@ pub(crate) fn fit_pixels(
     // for a region made entirely of blends (a one-pixel sliver), every pixel, which can
     // only ever come back flat.
     let t_c = inkvec_core::clock::Instant::now();
-    let s = collect_samples(rgb, w, h, pixels, &member, &evidence, true);
+    let s = collect_samples(rgb, lin_image, w, h, pixels, &member, &evidence, true);
     tick(&FIT_NS_COLLECT, t_c);
     if inkvec_core::env::flag("INKVEC_EVDBG") {
-        let all = collect_samples(rgb, w, h, pixels, &member, |_| true, true);
+        let all = collect_samples(rgb, lin_image, w, h, pixels, &member, |_| true, true);
         let fits = if s.len() > 0 {
             fit_samples(&s, w, true, sigma, lambda)
         } else {
@@ -1075,11 +1131,11 @@ pub(crate) fn fit_pixels(
     if s.len() > 0 {
         return fit_samples(&s, w, true, sigma, lambda);
     }
-    let s = collect_samples(rgb, w, h, pixels, &member, &evidence, false);
+    let s = collect_samples(rgb, lin_image, w, h, pixels, &member, &evidence, false);
     if s.len() > 0 {
         return fit_samples(&s, w, false, sigma, lambda);
     }
-    let s = collect_samples(rgb, w, h, pixels, &member, |_| true, false);
+    let s = collect_samples(rgb, lin_image, w, h, pixels, &member, |_| true, false);
     fit_samples(&s, w, false, sigma, lambda)
 }
 

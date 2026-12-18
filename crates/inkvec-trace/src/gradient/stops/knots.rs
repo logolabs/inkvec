@@ -75,7 +75,7 @@ const MM_ROUNDS: usize = 3;
 type Moments = [f64; 10];
 
 /// The weighted moments of a stop problem's samples per offset bin, as prefix sums.
-struct BinnedProfile {
+pub(super) struct BinnedProfile {
     /// `prefix[j]` sums the bins below `j`, for `j = 0 ..= OFFSET_STEPS + 1`.
     prefix: Vec<Moments>,
     /// The weighted mean colour the moments are centred on. Centring changes no fit (the
@@ -86,7 +86,7 @@ struct BinnedProfile {
 
 impl BinnedProfile {
     /// Bin samples `(t_i, c_i)` with weights `w_i`; `t` must lie in `[0, 1]`.
-    fn new(t: &[f64], c: &[[f64; 3]], w: &[f64]) -> Self {
+    pub(super) fn new(t: &[f64], c: &[[f64; 3]], w: &[f64]) -> Self {
         let mut sw = 0.0;
         let mut swy = [0.0; 3];
         for (ci, &wi) in c.iter().zip(w) {
@@ -278,10 +278,16 @@ fn huber_weights(
 /// of the module docs, [`MM_ROUNDS`] exact scans starting from the weights `w0`, each later
 /// scan weighted by the Huber weights (threshold `delta`) of the previous one's fit.
 /// `None` when the first scan finds no solvable knot.
+///
+/// `first`, when given, must be `BinnedProfile::new(t, c, w0)`: the first round's
+/// profile depends on the samples and starting weights alone, so a caller searching the
+/// same samples for several knots bins them once and passes the profile in (the same
+/// moments, summed in the same order, so the same bits).
 pub(super) fn best_knot(
     t: &[f64],
     c: &[[f64; 3]],
     w0: &[f64],
+    first: Option<&BinnedProfile>,
     delta: f64,
     fixed: &[usize],
     (lo, hi): (usize, usize),
@@ -289,7 +295,11 @@ pub(super) fn best_knot(
     let mut w = Cow::Borrowed(w0);
     let mut best = None;
     for round in 0..MM_ROUNDS {
-        let Some(fit) = BinnedProfile::new(t, c, &w).scan(fixed, lo, hi) else {
+        let scanned = match first {
+            Some(profile) if round == 0 => profile.scan(fixed, lo, hi),
+            _ => BinnedProfile::new(t, c, &w).scan(fixed, lo, hi),
+        };
+        let Some(fit) = scanned else {
             break;
         };
         best = Some(fit.j);
@@ -418,9 +428,9 @@ mod tests {
         let mut st = 4u64;
         let (t, c, _) = problem(3000, 0.37, 0.0, &mut st);
         let w = vec![1.0; t.len()];
-        let j = best_knot(&t, &c, &w, 3.0 / 255.0, &[], (50, 950)).expect("a knot");
+        let j = best_knot(&t, &c, &w, None, 3.0 / 255.0, &[], (50, 950)).expect("a knot");
         assert_eq!(j, 370);
-        let j2 = best_knot(&t, &c, &w, 3.0 / 255.0, &[370], (50, 950));
+        let j2 = best_knot(&t, &c, &w, None, 3.0 / 255.0, &[370], (50, 950));
         assert!(j2.is_some());
     }
 
@@ -443,7 +453,7 @@ mod tests {
         }
         let w = vec![1.0; t.len()];
         let delta = 0.02;
-        let j = best_knot(&t, &c, &w, delta, &[], (50, 950)).expect("a knot");
+        let j = best_knot(&t, &c, &w, None, delta, &[], (50, 950)).expect("a knot");
         let j_ls = BinnedProfile::new(&t, &c, &w)
             .scan(&[], 50, 950)
             .expect("a knot")

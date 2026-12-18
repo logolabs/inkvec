@@ -347,10 +347,26 @@ fn refine_circle(pts: &[Point], sigma: &[f64], init: CircleFit) -> Option<Circle
         }
         Some((chi2, jtj, jtr))
     };
+    // The chi² `eval` sums, alone: the same residuals added in the same order.
+    let cost = |p: &[f64]| -> Option<f64> {
+        let (cx, cy, r) = (p[0], p[1], p[2]);
+        let mut chi2 = 0.0;
+        for (pt, wk) in pts.iter().zip(&w) {
+            let (dx, dy) = (pt.x - cx, pt.y - cy);
+            let d = dx.det_hypot(dy);
+            if d < 1e-12 {
+                continue;
+            }
+            let res = d - r;
+            chi2 += wk * res * res;
+        }
+        Some(chi2)
+    };
     let project = |p: &mut [f64]| {
         p[2] = p[2].abs().max(1e-6);
     };
-    let (p, chi2) = levenberg_marquardt(vec![init.c.x, init.c.y, init.r], 100, eval, project)?;
+    let (p, chi2) =
+        levenberg_marquardt(vec![init.c.x, init.c.y, init.r], 100, cost, eval, project)?;
     let out = CircleFit {
         c: Point::new(p[0], p[1]),
         r: p[2],

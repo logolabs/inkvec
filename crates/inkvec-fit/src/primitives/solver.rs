@@ -213,9 +213,17 @@ pub(crate) fn gen_eigen_5(cov: &Mat<5>, nrm: &Mat<5>) -> Option<([f64; 5], f64)>
 /// step multiplies `μ` by 4 and a singular system by 10; once `μ` exceeds 1e12 the
 /// search gives up and returns the best point so far. At most `max_iter` iterations.
 /// `None` only if `eval` fails at the (projected) start.
+///
+/// `cost(params)` must be exactly `eval(params)`'s chi² (the same sum in the same order),
+/// and `None` exactly when `eval` is. A trial step is judged on `cost` alone, and the
+/// normal equations are built only for a step that is taken and does not end the search:
+/// a rejected step, and the last accepted one, never needed them, and on the rounded
+/// rectangle's central-difference Jacobian they are ten of every eleven distance
+/// evaluations. The iterates and the result are the same bits as evaluating everything.
 pub(crate) fn levenberg_marquardt(
     p0: Vec<f64>,
     max_iter: usize,
+    cost: impl Fn(&[f64]) -> Option<f64>,
     eval: impl Fn(&[f64]) -> Option<(f64, Vec<Vec<f64>>, Vec<f64>)>,
     project: impl Fn(&mut [f64]),
 ) -> Option<(Vec<f64>, f64)> {
@@ -239,19 +247,34 @@ pub(crate) fn levenberg_marquardt(
         };
         let mut q: Vec<f64> = (0..n).map(|k| p[k] + delta[k]).collect();
         project(&mut q);
-        match eval(&q) {
-            Some((c2, j2, r2)) if c2 <= chi2 && c2.is_finite() => {
-                let improvement = chi2 - c2;
+        let accepted = match cost(&q) {
+            Some(c2) if c2 <= chi2 && c2.is_finite() => Some(c2),
+            _ => None,
+        };
+        match accepted {
+            Some(c2) if chi2 - c2 <= 1e-10 * c2.max(1e-12) => {
+                // Taken, and the last step: its normal equations are never read.
+                p = q;
+                chi2 = c2;
+                break;
+            }
+            Some(c2) => {
+                let Some((_, j2, r2)) = eval(&q) else {
+                    // Unreachable while `cost` and `eval` agree; a failed evaluation
+                    // is a rejected step, as it always was.
+                    mu *= 4.0;
+                    if mu > 1e12 {
+                        break;
+                    }
+                    continue;
+                };
                 p = q;
                 chi2 = c2;
                 jtj = j2;
                 jtr = r2;
                 mu = (mu / 3.0).max(1e-15);
-                if improvement <= 1e-10 * chi2.max(1e-12) {
-                    break;
-                }
             }
-            _ => {
+            None => {
                 mu *= 4.0;
                 if mu > 1e12 {
                     break;

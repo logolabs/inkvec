@@ -194,6 +194,7 @@ impl MergeBudget {
 #[allow(clippy::too_many_arguments)]
 fn common_pixel_gain(
     rgb: &[[f32; 3]],
+    lin: Option<&[[f32; 3]]>,
     w: usize,
     h: usize,
     pixels: &[usize],
@@ -209,6 +210,7 @@ fn common_pixel_gain(
 ) -> Option<f64> {
     let samples = collect_samples(
         rgb,
+        lin,
         w,
         h,
         pixels,
@@ -411,6 +413,7 @@ fn merge_bands_budgeted(
     let pure: Vec<bool> = partner.iter().map(|q| q[0] == PURE).collect();
     let fitter = UnionFitter {
         rgb,
+        lin: std::sync::OnceLock::new(),
         w,
         h,
         sigma_noise,
@@ -591,6 +594,11 @@ fn component_adjacency(
 struct UnionFitter<'a> {
     /// The composited sRGB image, 0..1.
     rgb: &'a [[f32; 3]],
+    /// The same image decoded to linear light once ([`linear_image`]), made when the
+    /// agglomeration first has unions to fit: from then on every fit reads its samples'
+    /// linear colours from here instead of decoding them again. (The per-component fits
+    /// before it visit each pixel at most once and decode their own.)
+    lin: std::sync::OnceLock<Vec<[f32; 3]>>,
     /// Image width, px.
     w: usize,
     /// Image height, px.
@@ -630,8 +638,9 @@ impl UnionFitter<'_> {
         let seen = &seen[..];
         FIT_PIXELS.fetch_add(seen.len(), std::sync::atomic::Ordering::Relaxed);
         let evidence = |p: usize| self.pure[p] || (inner && self.inner_of(group, p, a, b));
-        let mut fit = select(fit_pixels(
+        let mut fit = select(fit_pixels_with_lin(
             self.rgb,
+            self.lin.get().map(Vec::as_slice),
             self.w,
             self.h,
             seen,
@@ -922,6 +931,9 @@ impl Agglomeration<'_> {
             }
             let t_wave = inkvec_core::clock::Instant::now();
             if !missing.is_empty() {
+                self.fitter
+                    .lin
+                    .get_or_init(|| linear_image(self.fitter.rgb));
                 t.waves += 1;
                 missing.sort_unstable();
                 let work = missing
@@ -1195,6 +1207,7 @@ impl Agglomeration<'_> {
                 pixels.extend_from_slice(&members[b as usize]);
                 common_pixel_gain(
                     fitter.rgb,
+                    fitter.lin.get().map(Vec::as_slice),
                     fitter.w,
                     fitter.h,
                     &pixels,
@@ -1316,7 +1329,12 @@ impl Agglomeration<'_> {
         pal: &Palette,
         n_pal: usize,
     ) -> (Vec<FillFit>, Vec<usize>) {
-        let (rgb, w, h) = (self.fitter.rgb, self.fitter.w, self.fitter.h);
+        let (rgb, lin, w, h) = (
+            self.fitter.rgb,
+            self.fitter.lin.get().map(Vec::as_slice),
+            self.fitter.w,
+            self.fitter.h,
+        );
         let (sigma_noise, lambda) = (self.fitter.sigma_noise, self.fitter.lambda);
         let (members, fits, group, comp_label) =
             (&self.members, &self.fits, &self.group, &self.comp_label);
@@ -1375,8 +1393,9 @@ impl Agglomeration<'_> {
         }
         for (l, pixels) in flat_pixels.iter().enumerate() {
             if pooled[l] {
-                let mut cands = fit_pixels(
+                let mut cands = fit_pixels_with_lin(
                     rgb,
+                    lin,
                     w,
                     h,
                     pixels,

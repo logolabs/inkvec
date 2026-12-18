@@ -36,6 +36,11 @@ impl Predictions {
         Predictions { p, stride }
     }
 
+    /// The prediction at each subsample, in order.
+    pub(super) fn values(&self) -> &[[f32; 3]] {
+        &self.p
+    }
+
     /// chi² of a model against the samples: per channel in sRGB, the part of the residual
     /// beyond the half-LSB quantisation dead zone, in units of `sigma`.
     ///

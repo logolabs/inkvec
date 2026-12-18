@@ -3,13 +3,14 @@
 //! The joint fit ([`super::joint`]) chooses a drawing's structure -- how many segments, of
 //! which kinds -- from one fit; this moves its points (every vertex and cubic control
 //! point) to minimise the squared distance, in sigmas, from every copy's measured boundary
-//! to the drawing. That is the squared-distance minimisation of Wang, Pottmann & Liu
-//! ("Fitting B-spline curves to point clouds by curvature-based squared distance
-//! minimization", ACM TOG 25(2), 2006) in its tangent-distance form (TDM): each measured
-//! point's residual is its distance along the curve's normal at its foot point, linear in
-//! the control points for a fixed foot parameter, so each step is a weighted linear least
-//! squares, damped as Levenberg-Marquardt and kept only when the true squared distance
-//! falls. At a foot point on a segment's end (a corner) the residual is the point distance
+//! to the drawing. This is tangent-distance minimisation (TDM), one of the schemes Wang,
+//! Pottmann & Liu analyse and compare ("Fitting B-spline curves to point clouds by
+//! curvature-based squared distance minimization", ACM TOG 25(2), 2006; their own
+//! curvature-based SDM is not used here): each measured point's residual is its distance
+//! along the curve's normal at its foot point, linear in the control points for a fixed
+//! foot parameter, so each step is a weighted linear least squares, here damped as
+//! Levenberg-Marquardt and kept only when the true squared distance falls. At a foot point
+//! on a segment's end (a corner) the residual is the point distance
 //! itself (their PDM). Arcs keep their radii and their two ends: an arc's geometry is not
 //! linear in its end points, and nothing here moves one.
 //!
@@ -687,7 +688,7 @@ mod tests {
             Point::new(c2.x - v.x, c2.y - v.y),
             Point::new(c1.x - v.x, c1.y - v.y),
         );
-        let sin = (a.x * b.y - a.y * b.x) / (a.x.hypot(a.y) * b.x.hypot(b.y));
+        let sin = (a.x * b.y - a.y * b.x) / (a.x.det_hypot(a.y) * b.x.det_hypot(b.y));
         assert!(sin.abs() < 1e-9, "{sin}");
     }
 

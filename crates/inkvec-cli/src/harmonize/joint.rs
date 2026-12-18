@@ -364,7 +364,10 @@ fn admissible(
     let chi2 = multimodel::path_chi2(&m.evidence, candidate);
     let params: f64 = candidate.segments.iter().map(|s| s.params()).sum();
     let k = 0.5 * chi2 + cfg.lambda * params;
-    if !(k <= own.cost && chi2 <= own.chi2) {
+    // "No more" up to rounding: a member's own drawing, moved to the first member's place
+    // and back, must not be refused for a last-bit difference.
+    let no_more = |a: f64, b: f64| a <= b + 1e-9 * b.abs().max(1.0);
+    if !(no_more(k, own.cost) && no_more(chi2, own.chi2)) {
         return None;
     }
     if multimodel::path_max_deviation(&m.evidence, candidate) > own.max + tol {
@@ -411,6 +414,7 @@ fn debug(members: &[Member], offsets: &[Point], own: &[Own], best: Option<&(Fitt
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::faces::FaceRings;
 
     fn square(x: f64, y: f64, s: f64, n: usize) -> Polyline {
         let mut points = Vec::new();
@@ -467,5 +471,65 @@ mod tests {
         // Half a pixel over: no dearer in parameters, but every point is off its evidence.
         let moved = shifted(&path, Point::new(0.5, 0.0));
         assert!(admissible(&m, &own, &moved, &cfg, 0.1).is_none());
+    }
+
+    #[test]
+    fn two_copies_drawn_differently_come_out_the_same_up_to_their_offset() {
+        let line_square = |x: f64, y: f64, s: f64, bump: f64| FittedPath {
+            start: Point::new(x, y),
+            segments: vec![
+                Segment::Line(Point::new(x + s, y + bump)),
+                Segment::Line(Point::new(x + s, y + s)),
+                Segment::Line(Point::new(x, y + s)),
+                Segment::Line(Point::new(x, y)),
+            ],
+            closed: true,
+        };
+        let mut a = square(10.0, 10.0, 20.0, 20);
+        a.points.push(a.points[0]);
+        a.sigma.push(0.1);
+        let mut b = square(50.3, 10.2, 20.0, 20);
+        b.points.push(b.points[0]);
+        b.sigma.push(0.1);
+        let polys = vec![a, b];
+        // The first copy's own drawing has a corner 0.3 px off its evidence; the second's
+        // is exact.
+        let fitted = vec![
+            line_square(10.0, 10.0, 20.0, 0.3),
+            line_square(50.3, 10.2, 20.0, 0.0),
+        ];
+        let order: Vec<FaceRings> = vec![vec![vec![(0, false)]], vec![vec![(1, false)]]];
+        let drawn = vec![vec![0], vec![0]];
+        let f = Faces {
+            order: &order,
+            fitted: &fitted,
+            prims: &[None, None],
+            pts: &[],
+            drawn: &drawn,
+            holes: &[vec![], vec![]],
+            dropped: &[false, false],
+            evidence: None,
+        };
+        let ev = Evidence {
+            polys: &polys,
+            lambda_scales: &[1.0, 1.0],
+            cfg: FitConfig {
+                tau: 2.0,
+                lambda: 8.0,
+            },
+        };
+        let out = fit(&f, &ev, &[0, 1], 2, 0.1).expect("the exact drawing serves both");
+        let numbers = |d: &str| -> Vec<f64> {
+            d.split(|c: char| !(c.is_ascii_digit() || c == '.' || c == '-'))
+                .filter(|t| !t.is_empty())
+                .map(|t| t.parse().expect("a number"))
+                .collect()
+        };
+        let (da, db) = (numbers(&out[0].1), numbers(&out[1].1));
+        assert_eq!(da.len(), db.len());
+        for (k, (p, q)) in da.iter().zip(&db).enumerate() {
+            let off = if k % 2 == 0 { 40.3 } else { 0.2 };
+            assert!((q - p - off).abs() < 1e-9, "{} vs {}", out[0].1, out[1].1);
+        }
     }
 }

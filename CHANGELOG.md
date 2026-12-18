@@ -7,7 +7,7 @@ API in particular should be treated as unstable release to release).
 
 ## [Unreleased]
 
-## [0.3.5] - 2026-12-18
+## [0.3.5] - 2026-12-19
 
 ### Performance
 

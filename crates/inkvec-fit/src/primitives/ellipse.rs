@@ -498,12 +498,31 @@ fn refine_ellipse(pts: &[Point], sigma: &[f64], init: EllipseFit) -> Option<Elli
         }
         Some((chi2, jtj, jtr))
     };
+    // The chi² `eval` sums, alone (and `None` where it is): the Jacobian is skipped.
+    let cost = |p: &[f64]| -> Option<f64> {
+        let e = EllipseFit {
+            c: Point::new(p[0], p[1]),
+            rx: p[2],
+            ry: p[3],
+            angle: p[4],
+            chi2: 0.0,
+        };
+        let mut chi2 = 0.0;
+        for (pt, wk) in pts.iter().zip(&w) {
+            let (d, _, _) = e.contact(*pt);
+            if !d.is_finite() {
+                return None;
+            }
+            chi2 += wk * d * d;
+        }
+        Some(chi2)
+    };
     let project = |p: &mut [f64]| {
         p[2] = p[2].abs().max(1e-3);
         p[3] = p[3].abs().max(1e-3);
     };
     let p0 = vec![init.c.x, init.c.y, init.rx, init.ry, init.angle];
-    let (p, chi2) = levenberg_marquardt(p0, 200, eval, project)?;
+    let (p, chi2) = levenberg_marquardt(p0, 200, cost, eval, project)?;
     let (mut rx, mut ry, mut angle) = (p[2], p[3], p[4]);
     if rx < ry {
         std::mem::swap(&mut rx, &mut ry);

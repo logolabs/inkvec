@@ -99,7 +99,58 @@ fn solve_small(a: Mat, b: Rhs, n: usize) -> Option<Vec<[f64; 3]>> {
     solve_small_fixed(a, b, n).map(|x| x[..n].to_vec())
 }
 
-fn solve_small_fixed(mut a: Mat, mut b: Rhs, n: usize) -> Option<Rhs> {
+/// Gaussian elimination with partial pivoting on the leading `n×n` block of `a`, three
+/// right-hand sides. `None` when a pivot falls below 1e-12.
+///
+/// The knot scan solves a system of three or four nodes for each of up to a thousand
+/// offsets per search, so those two sizes get a copy whose loop bounds are constants
+/// ([`solve_small_n`]): the same operations in the same order, unrolled.
+fn solve_small_fixed(a: Mat, b: Rhs, n: usize) -> Option<Rhs> {
+    match n {
+        3 => solve_small_n::<3>(a, b),
+        4 => solve_small_n::<4>(a, b),
+        _ => solve_small_dyn(a, b, n),
+    }
+}
+
+/// [`solve_small_dyn`] with `n` a constant.
+fn solve_small_n<const N: usize>(mut a: Mat, mut b: Rhs) -> Option<Rhs> {
+    for i in 0..N {
+        let piv = (i..N).max_by(|&p, &q| a[p][i].abs().total_cmp(&a[q][i].abs()))?;
+        if a[piv][i].abs() < 1e-12 {
+            return None;
+        }
+        a.swap(i, piv);
+        b.swap(i, piv);
+        let (pivot_row, pivot_b) = (a[i], b[i]);
+        for r in i + 1..N {
+            let f = a[r][i] / pivot_row[i];
+            if f == 0.0 {
+                continue;
+            }
+            for c in i..N {
+                a[r][c] -= f * pivot_row[c];
+            }
+            for k in 0..3 {
+                b[r][k] -= f * pivot_b[k];
+            }
+        }
+    }
+    let mut x = [[0.0; 3]; MAX_NODES];
+    for i in (0..N).rev() {
+        for k in 0..3 {
+            let mut s = b[i][k];
+            for c in i + 1..N {
+                s -= a[i][c] * x[c][k];
+            }
+            x[i][k] = s / a[i][i];
+        }
+    }
+    Some(x)
+}
+
+/// [`solve_small_fixed`] for any `n ≤ MAX_NODES`.
+fn solve_small_dyn(mut a: Mat, mut b: Rhs, n: usize) -> Option<Rhs> {
     for i in 0..n {
         let piv = (i..n).max_by(|&p, &q| a[p][i].abs().total_cmp(&a[q][i].abs()))?;
         if a[piv][i].abs() < 1e-12 {
@@ -293,13 +344,17 @@ fn fit_piecewise(
 /// Returns the variants in order of stop count (one stop, then two). Empty when fewer
 /// than `4·MIN_GRADIENT_PIXELS` samples survive the stride or the samples span under 0.1
 /// of `t`.
+///
+/// `predicted` is the model's colour at the scoring subsample when the caller already
+/// has it (see [`StopProblem::new`]).
 pub(crate) fn fit_mid_stops(
     model: &FillModel,
     s: &Samples,
     cols: &[[f64; 3]],
     space: Interp,
+    predicted: Option<&[[f32; 3]]>,
 ) -> Vec<FillModel> {
-    let Some(p) = StopProblem::new(model, s, cols, space) else {
+    let Some(p) = StopProblem::new(model, s, cols, space, predicted) else {
         return Vec::new();
     };
     let mut out = Vec::new();
@@ -403,12 +458,26 @@ struct StopProblem<'a> {
     k_lo: f64,
     /// Highest position a knot may take.
     k_hi: f64,
+    /// The binned profile at the starting weights, built on the first knot search.
+    first: std::cell::OnceCell<knots::BinnedProfile>,
+    /// Every knot search's answer so far, keyed by the grid positions held fixed.
+    memo: std::cell::RefCell<Vec<(Vec<usize>, Option<f64>)>>,
 }
 
 impl<'a> StopProblem<'a> {
     /// Build the search for `model`'s samples; `None` when there are too few samples or
     /// too little spread in `t` to place a stop (see [`fit_mid_stops`]).
-    fn new(model: &FillModel, s: &'a Samples, cols: &[[f64; 3]], space: Interp) -> Option<Self> {
+    ///
+    /// `predicted`, when given, is the model's colour at every subsample, in order (what
+    /// [`super::score::Predictions`] holds for it: the same stride and the same
+    /// evaluation); otherwise it is evaluated here.
+    fn new(
+        model: &FillModel,
+        s: &'a Samples,
+        cols: &[[f64; 3]],
+        space: Interp,
+        predicted: Option<&[[f32; 3]]>,
+    ) -> Option<Self> {
         let n = s.len();
         let stride = (n / fit_cap()).max(1);
         let idx: Vec<usize> = (0..n).step_by(stride).collect();
@@ -418,10 +487,15 @@ impl<'a> StopProblem<'a> {
         let parent = model.eval();
         let t: Vec<f64> = idx.iter().map(|&i| parent.t_at(s.x[i], s.y[i])).collect();
         let c: Vec<[f64; 3]> = idx.iter().map(|&i| cols[i]).collect();
+        let predicted = predicted.filter(|p| p.len() == idx.len());
         let parent_r: Vec<f64> = idx
             .iter()
-            .map(|&i| {
-                let p = parent.color_at(s.x[i], s.y[i]);
+            .enumerate()
+            .map(|(j, &i)| {
+                let p = match predicted {
+                    Some(p) => p[j],
+                    None => parent.color_at(s.x[i], s.y[i]),
+                };
                 let p = match space {
                     Interp::LinearRgb => to_lin(p),
                     Interp::Srgb => [p[0] as f64, p[1] as f64, p[2] as f64],
@@ -463,6 +537,8 @@ impl<'a> StopProblem<'a> {
             span,
             k_lo,
             k_hi,
+            first: std::cell::OnceCell::new(),
+            memo: std::cell::RefCell::new(Vec::new()),
         })
     }
 
@@ -471,20 +547,44 @@ impl<'a> StopProblem<'a> {
     /// reweighted towards the Huber loss. `knots` must hold offsets on that grid, as this
     /// returns them. `None` when the range holds no grid offset or no offset gives a
     /// solvable profile.
+    ///
+    /// The answer is a pure function of `fixed` (the grid positions of `knots`) for this
+    /// problem, and [`fit_mid_stops`] asks the same question twice in most two-stop
+    /// searches: the repartition re-places one knot with the other held, which is the
+    /// second greedy search again whenever the other knot has not moved. So each answer
+    /// is kept and a repeated question is answered from the memo, bit for bit what the
+    /// search would return. The first round's binned profile is likewise built once.
     fn best_knot(&self, knots: &[f64]) -> Option<f64> {
         let steps = knots::OFFSET_STEPS as f64;
         let fixed: Vec<usize> = knots
             .iter()
             .map(|&k| (k * steps).round() as usize)
             .collect();
+        if let Some((_, k)) = self.memo.borrow().iter().find(|(f, _)| *f == fixed) {
+            return *k;
+        }
         // A whisker of slack so an end of the range that is itself a grid offset counts.
         let lo = ((self.k_lo * steps - 1e-9).ceil().max(1.0)) as usize;
         let hi = ((self.k_hi * steps + 1e-9).floor() as usize).min(knots::OFFSET_STEPS - 1);
-        if lo > hi {
-            return None;
-        }
-        knots::best_knot(&self.t, &self.c, &self.weight, self.delta, &fixed, (lo, hi))
+        let k = if lo > hi {
+            None
+        } else {
+            let first = self
+                .first
+                .get_or_init(|| knots::BinnedProfile::new(&self.t, &self.c, &self.weight));
+            knots::best_knot(
+                &self.t,
+                &self.c,
+                &self.weight,
+                Some(first),
+                self.delta,
+                &fixed,
+                (lo, hi),
+            )
             .map(|j| j as f64 / steps)
+        };
+        self.memo.borrow_mut().push((fixed, k));
+        k
     }
 
     /// Whether the knot `k` (already in the sorted `knots`) cuts its segment into a
@@ -543,6 +643,82 @@ impl<'a> StopProblem<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The constant-size elimination is the general one, bit for bit, on random and on
+    /// tridiagonal (the knot scan's) systems, singular ones included.
+    #[test]
+    fn solve_small_n_is_solve_small_dyn_bit_for_bit() {
+        let mut st = 5u64;
+        for case in 0..400 {
+            let n: usize = 3 + case % 2;
+            let mut a: Mat = [[0.0; MAX_NODES]; MAX_NODES];
+            let mut b: Rhs = [[0.0; 3]; MAX_NODES];
+            for i in 0..n {
+                for j in 0..n {
+                    if case % 3 != 0 || i.abs_diff(j) <= 1 {
+                        a[i][j] = lcg(&mut st) - 0.5;
+                    }
+                }
+                b[i] = [lcg(&mut st), lcg(&mut st) - 0.5, 2.0 * lcg(&mut st)];
+            }
+            if case % 17 == 0 {
+                a[1] = a[0]; // singular
+            }
+            let bits = |x: Option<Rhs>| x.map(|x| x.map(|r| r.map(f64::to_bits)));
+            let want = bits(solve_small_dyn(a, b, n));
+            let got = bits(match n {
+                3 => solve_small_n::<3>(a, b),
+                _ => solve_small_n::<4>(a, b),
+            });
+            assert_eq!(want, got, "case {case}");
+        }
+    }
+
+    /// A repeated knot search is answered from the memo with what the search returns.
+    #[test]
+    fn best_knot_memo_returns_the_search_answer() {
+        let mut st = 3u64;
+        let w = 200;
+        let mut s = Samples {
+            px: Vec::new(),
+            x: Vec::new(),
+            y: Vec::new(),
+            srgb: Vec::new(),
+            lin: Vec::new(),
+        };
+        for y in 0..4 {
+            for x in 0..w {
+                let t = x as f64 / (w - 1) as f64;
+                let v = if t < 0.4 { 0.2 } else { 0.2 + 1.2 * (t - 0.4) } + 0.01 * lcg(&mut st);
+                let c = [v as f32, (0.5 * v) as f32, 0.3];
+                s.px.push(y * w + x);
+                s.x.push(x as f64);
+                s.y.push(y as f64);
+                s.srgb.push(c);
+                s.lin.push(to_lin(c));
+            }
+        }
+        let model = FillModel::Linear {
+            p0: (0.0, 0.0),
+            p1: ((w - 1) as f64, 0.0),
+            c0: [0.2, 0.1, 0.3],
+            c1: [0.92, 0.46, 0.3],
+            interp: Interp::Srgb,
+            mids: vec![],
+        };
+        let cols = s.colors(Interp::Srgb);
+        let fresh = || StopProblem::new(&model, &s, &cols, Interp::Srgb, None).expect("problem");
+        let p = fresh();
+        for knots in [vec![], vec![0.4], vec![0.7], vec![0.4], vec![]] {
+            let again = p.best_knot(&knots).map(f64::to_bits);
+            assert_eq!(
+                again,
+                fresh().best_knot(&knots).map(f64::to_bits),
+                "{knots:?}"
+            );
+        }
+        assert_eq!(p.memo.borrow().len(), 3);
+    }
 
     #[test]
     fn test_fit_piecewise_linear() {
@@ -776,7 +952,7 @@ mod tests {
             mids: vec![],
         };
         let cols = s.colors(Interp::Srgb);
-        let p = StopProblem::new(&model, &s, &cols, Interp::Srgb).expect("a stop problem");
+        let p = StopProblem::new(&model, &s, &cols, Interp::Srgb, None).expect("a stop problem");
         let mut knots = vec![0.70, 0.85];
         repartition(&p, &mut knots);
         assert!((knots[0] - 0.55).abs() < 0.02, "knots {knots:?}");

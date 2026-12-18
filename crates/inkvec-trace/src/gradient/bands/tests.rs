@@ -16,6 +16,7 @@ fn common_score_ignores_incomparable_cached_residuals() {
     right.chi2 = 1e12;
     let gain = common_pixel_gain(
         &rgb,
+        None,
         w,
         h,
         &pixels,
@@ -45,6 +46,7 @@ fn common_score_rejects_erasing_a_real_color_step() {
     let pure = vec![true; w * h];
     let gain = common_pixel_gain(
         &rgb,
+        None,
         w,
         h,
         &pixels,
@@ -67,6 +69,7 @@ fn common_score_declines_without_evidence() {
     let model = flat_only([0.0; 3], 1.0);
     assert!(common_pixel_gain(
         &[[0.0; 3]; 16],
+        None,
         4,
         4,
         &(0..16).collect::<Vec<_>>(),

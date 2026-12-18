@@ -221,7 +221,7 @@ fn interior_count_is_strict_and_treats_the_picture_edge_as_boundary() {
     // The whole image: only the 3x3 not touching the edge.
     let all: Vec<usize> = (0..25).collect();
     assert_eq!(interior_count(&all, 5, 5, |_| true), 9);
-    let s = collect_samples(&[[0.5; 3]; 25], 5, 5, &all, |_| true, |_| true, true);
+    let s = collect_samples(&[[0.5; 3]; 25], None, 5, 5, &all, |_| true, |_| true, true);
     assert_eq!(s.px, vec![6, 7, 8, 11, 12, 13, 16, 17, 18]);
     assert_eq!((s.x[4], s.y[4]), (2.0, 2.0));
 }

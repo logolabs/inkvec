@@ -6,6 +6,7 @@ change cannot show it is not worse than the recorded baseline.
     python bench/ci_gate.py --exe ... --write-baseline        # record this build (a decision)
     python bench/ci_gate.py --exe ... --bypass-gate "Strong justification approved by user"
     python bench/ci_gate.py --exe ... --report-json out/gate.json --artifact-dir out/gate
+    python bench/ci_gate.py --exe ... --time-ref main/inkvec  # gate trace time against main
 
 Conditions
 ----------
@@ -50,8 +51,9 @@ Per condition, five axes are gated against the per-icon baseline of the same con
               length of the artist's edges (`inkvec_bench/geomatch.py`). An edge moved by
               `δ` reads `δ`; the artist's own file reads 0
 * **time**    the tracer's wall time per icon, family-macro geometric mean (so the change is
-              the geometric mean of the per-icon slowdowns), normalised by the machine's
-              speed; margin 25 %. See "Trace time" below
+              the geometric mean of the per-icon slowdowns); margin 25 % (Quality), 40 %
+              (Fast). Gated only with `--time-ref`, against a reference build timed in the
+              same run; otherwise reported. See "Trace time" below
 
 and the raw `turning` (plain mean) and `ratio` (family-macro mean), `self_res` and
 `geom_far` (the part of `geom` more than an input pixel from any artist edge: missing or
@@ -78,35 +80,40 @@ file contributes (its reference render, its side of `geom`, its design profile) 
 
 Trace time
 ----------
-So that run time cannot grow a lot between versions, the gate also times the tracer. What
-is timed is the wall time of each tracer process (`svgeval._trace`: start to exit, so
-process start and file writing included), for every icon, including the icons whose SVG is
-byte-identical to the baseline's: those are still traced, only their scoring is skipped.
-Wall time and not CPU time because CPU time of a child process is not measured on Windows
-(`svgeval._children_cpu` reads 0 there) and a slowdown that waits (a lock, a sleep, I/O)
-burns no CPU; under the pool each tracer runs on one thread (`RAYON_NUM_THREADS=1`) and
-`--workers` stays at or below the core count, so wall time is close to its CPU time.
+So that run time cannot grow a lot between versions, the gate also times the tracer, and it
+does so by **paired timing**: `--time-ref REF_EXE` names a reference build (CI passes the
+pull request's base commit), and after scoring, the reference and the candidate are timed
+on the same icons, one process at a time, alternately (`paired_times`): for each icon of a
+family-stratified sample (`--time-sample`, default 40, at least two per family;
+`time_sample`) both exes trace it `--time-reps` times (default 3), the order flipping from
+pass to pass and icon to icon (`ref_first`), each tracer on one thread
+(`RAYON_NUM_THREADS=1`), and the fastest pass per exe is kept (load only ever adds time).
+`--time-conditions` limits the timing to some of the scored conditions (CI times
+quality-512ssop and fast-512ssop, 24 icons, best of 2: all eight at the defaults take about
+27 min on a desktop, a quarter of it per Quality condition at 512 px).
+The axis is the family-macro geometric mean of candidate / reference, with the paired,
+family-stratified bootstrap interval of `gate_stats.compare` ("geo"), judged by
+`gate_stats.decide` against `MARGINS["time"]` (25 %) or `FAST_TIME_MARGIN` (40 %) for the
+fast-* conditions, where process start-up dominates: it fails when the one-sided 95 % upper
+bound of the slowdown reaches the margin (floored at the minimum detectable effect, as on
+every axis; with best-of-3 timings that floor sits far below the margin). Wall time and not
+CPU time, measured with `perf_counter`, because CPU time of a child process is not measured
+on Windows and a slowdown that waits (a lock, a sleep, I/O) burns no CPU. A time gain never
+re-baselines (a faster runner is not a better tracer).
 
-The baseline may come from another machine (CI runners vary). Before the conditions run,
-every pool worker runs a fixed workload that does not involve the tracer at all (resvg
-renders and CIEDE2000 of three committed artist files, `CALIBRATION_ICONS`, three times,
-median; `calibrate`); the median over the workers is recorded in the baseline's `timing`
-block. Current times are multiplied by baseline calibration / current calibration before
-the comparison. The workload must not use the tracer under test: a slower build would slow
-the calibration as much and divide its own regression out. Per-icon times are aggregated
-as a family-macro geometric mean (`gate_stats`, "geo") and judged by the same paired
-bootstrap and margin rule as the other axes, with a generous margin (`MARGINS["time"]`,
-`FAST_TIME_MARGIN` for the fast-* conditions, where process start-up dominates).
-A time gain never re-baselines (a faster runner is not a better tracer).
+Why paired. Both builds see the same machine at the same moment, so machine speed and load
+cancel in the ratio, slow drift included. The gate first compared the times of this run
+with times recorded in the baseline, scaled by a calibration workload (resvg renders and
+CIEDE2000 of three committed artist files, `CALIBRATION_ICONS`; `calibrate`). That did not
+cancel load, which varies during a run and slows process start-up and the tracer
+differently from resvg: on 2026-12-17 one build read +130 % slower in Fast and +19..40 % in
+Quality across sessions, while paired, interleaved timing of the same two exes on 35 icons
+read +1.4 % and -9 %.
 
-Residual risk. The calibration is Python, numpy and resvg, not the tracer's own Rust, so
-a machine relatively faster at one than at the other (cache size, SIMD width, memory
-bandwidth) shifts the normalised times, and so does load that changes during a run. The
-bootstrap interval covers only the per-icon spread, not such whole-run shifts; only the
-margin absorbs them. A baseline recorded single-threaded (`--workers 1`, the tracer on
-every core) is not compared with a pooled run, nor the reverse: time is then not gated, with
-a note. A baseline without trace times (written before 2026-12-11) loads as before; time is
-not gated until it is re-recorded.
+Without `--time-ref` the time axis is still computed that way (the baseline's `trace_s`,
+normalised by its `timing.calibration_s`; `compare_time`) and printed with the verdict
+"reported": it never fails the gate. A baseline without trace times (the committed ones
+hold none) or recorded with another thread mode reports nothing.
 
 Human statistics
 ----------------
@@ -226,11 +233,10 @@ AGGREGATE = {"de00": "macro", "turning": "micro", "ratio": "macro", "self_res": 
 #: `web` writes fewer numbers), and a trace moving toward the artist must not read as a
 #: regression. The raw values stay reported. Same margins as the raw axes had.
 #:
-#: Trace time (`time`, the family-macro geometric mean of the per-icon wall times, normalised
-#: by the calibration workload) is gated since 2026-12-11, when the project owner asked that
-#: run time must not grow massively between versions. 25 % is deliberately generous: timing
-#: is noisy and the baseline may come from another machine (module docstring, "Trace time").
-#: The owner may tune it.
+#: Trace time (`time`, the family-macro geometric mean of the per-icon wall times) is gated
+#: since 2026-12-11, when the project owner asked that run time must not grow massively
+#: between versions; since 2026-12-18 only by paired timing against `--time-ref` (module
+#: docstring, "Trace time"). 25 % is deliberately generous. The owner may tune it.
 MARGINS = {"de00": 0.01, "turning_gap": 0.02, "ratio_gap": 0.03, "geom": 0.02, "time": 0.25}
 #: Fast traces take ~30 ms per icon, so process start-up dominates their time and whole runs
 #: moved by ~25 % on one machine; the owner set 40 % for the fast-* conditions on 2026-12-11.
@@ -589,6 +595,117 @@ def compare_time(cond_base: dict, base_timing: dict | None, cur_rows: dict, cur_
     return (c, gate_stats.decide(c, margin, LADDER_STEP)), note
 
 
+def reported_only(tv: tuple | None, note: str) -> tuple[tuple | None, str]:
+    """A cross-session time comparison demoted to information: same Comparison, verdict
+    "reported" (never fails), and a note saying how to gate time for real."""
+    hint = "reported, not gated: times from another session drift with machine load; pass --time-ref REF_EXE for a paired, gated timing"
+    if tv is None:
+        return None, f"{note}; {hint}"
+    return (tv[0], gate_stats.Verdict("reported", True, float("inf"))), f"{note}; {hint}"
+
+
+def is_gated(ax: str, v: gate_stats.Verdict) -> bool:
+    """Whether a verdict can fail the gate: a gated axis, unless it was only reported."""
+    return ax in GATED_AXES and v.label != "reported"
+
+
+# --------------------------------------------------------------------------- paired time
+#: Icons timed per condition with --time-ref (family-stratified), passes per exe and icon
+#: (the fastest is kept), and the least number of icons per family in the sample.
+TIME_SAMPLE = 40
+TIME_REPS = 3
+TIME_MIN_PER_FAMILY = 2
+#: How many sampled icons may fail to trace (either exe) before the timing is refused.
+TIME_MAX_DROPPED = 2
+
+
+def time_sample(items: list[dict], n: int, seed: int = 0) -> list[dict]:
+    """A reproducible, family-stratified sample of about `n` icons for paired timing: each
+    family in proportion to its size, but at least `TIME_MIN_PER_FAMILY` icons where it has
+    them (a one-icon family would take a full vote in the family-macro mean and add no
+    spread to the bootstrap). `n` at or above the set's size returns every icon."""
+    import random
+
+    by_fam: dict[str, list[dict]] = {}
+    for it in items:
+        by_fam.setdefault(it["corpus"], []).append(it)
+    if n >= len(items):
+        return sorted(items, key=lambda i: (i["corpus"], i["stem"]))
+    rng = random.Random(seed)
+    out = []
+    for fam in sorted(by_fam):
+        pool = sorted(by_fam[fam], key=lambda i: i["stem"])
+        k = max(min(TIME_MIN_PER_FAMILY, len(pool)), round(len(pool) * n / len(items)))
+        out.extend(rng.sample(pool, min(k, len(pool))))
+    return sorted(out, key=lambda i: (i["corpus"], i["stem"]))
+
+
+def ref_first(icon_index: int, rep: int) -> bool:
+    """Whether the reference runs first in this pass: alternated by pass and by icon, so
+    neither exe systematically runs second (warm file cache, a ramping clock)."""
+    return (icon_index + rep) % 2 == 0
+
+
+def run_timed(exe: Path, src: Path, out: Path, args: tuple[str, ...], env: dict) -> float | None:
+    """Wall seconds of one tracer process (`perf_counter`: `time.time` ticks too coarsely on
+    Windows for a 30 ms Fast trace), or None when it failed: a process that exits early
+    would read as fast."""
+    t0 = time.perf_counter()
+    try:
+        r = subprocess.run([str(exe), str(src), "-o", str(out), "--quiet", *args], env=env,
+                           capture_output=True, timeout=svgeval.TRACE_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        return None
+    dt = time.perf_counter() - t0
+    return dt if r.returncode == 0 else None
+
+
+def paired_times(ref: Path, exe: Path, cond: Condition, items: list[dict], reps: int,
+                 work: Path) -> tuple[dict, list[str]]:
+    """Time the reference and the candidate on the same icons, alternately, in this process
+    and one at a time (so both see the same machine at the same moment), each tracer on one
+    thread. Per icon and exe the fastest of `reps` passes is kept: load only ever adds time.
+    Returns ({key: (ref_s, cand_s)}, failures)."""
+    svgeval.set_tier(cond.tier)
+    env = dict(os.environ, RAYON_NUM_THREADS="1")
+    work.mkdir(parents=True, exist_ok=True)
+    out_r, out_c = work / "ref.svg", work / "cand.svg"
+    srcs = [(f"{it['corpus']}/{it['stem']}", svgeval.item_paths(it)[0]) for it in items]
+    if srcs:  # one discarded run each: load the exes and the first raster from disk
+        run_timed(ref, srcs[0][1], out_r, cond.args, env)
+        run_timed(exe, srcs[0][1], out_c, cond.args, env)
+    times, fails = {}, []
+    for i, (key, src) in enumerate(srcs):
+        best = {"ref": math.inf, "cand": math.inf}
+        ok = True
+        for rep in range(reps):
+            order = (("ref", ref, out_r), ("cand", exe, out_c))
+            for who, path, out in (order if ref_first(i, rep) else order[::-1]):
+                dt = run_timed(path, src, out, cond.args, env)
+                if dt is None:
+                    ok = False
+                    fails.append(f"{key}: the {'reference' if who == 'ref' else 'candidate'} failed")
+                    break
+                best[who] = min(best[who], dt)
+            if not ok:
+                break
+        if ok:
+            times[key] = (best["ref"], best["cand"])
+    return times, fails
+
+
+def judge_paired_time(times: dict, margin: float) -> tuple[gate_stats.Comparison, gate_stats.Verdict]:
+    """The time axis from paired timings {key: (ref_s, cand_s)}: the family-macro geometric
+    mean of candidate / reference with a paired, family-stratified bootstrap
+    (`gate_stats.compare`, "geo"), judged by `gate_stats.decide` at `margin`: fails when the
+    one-sided 95 % upper bound of the slowdown reaches the margin (floored at the minimum
+    detectable effect, as on every axis)."""
+    fam = {k: k.split("/", 1)[0] for k in times}
+    c = gate_stats.compare({k: t[0] for k, t in times.items()},
+                           {k: t[1] for k, t in times.items()}, fam, AGGREGATE[TIME_AXIS])
+    return c, gate_stats.decide(c, margin, LADDER_STEP)
+
+
 def legacy_check(base: dict, now: dict) -> tuple[list[str], list[str], dict]:
     """The 2026-09-19 rule, kept verbatim for the fallback: each axis's set number may rise
     by LEGACY_LIMITS of the baseline; anything 0.01 % better tightens the baseline."""
@@ -613,7 +730,7 @@ def legacy_check(base: dict, now: dict) -> tuple[list[str], list[str], dict]:
 def fmt_row(cond: str, ax: str, c: gate_stats.Comparison, v: gate_stats.Verdict) -> str:
     """One line of the console report: levels, change, interval, bound against margin,
     MDE, how many icons moved, verdict (upper case when it fails the gate)."""
-    gated = ax in GATED_AXES
+    gated = is_gated(ax, v)
     margin = f"{v.margin * 100:.0f}%" if gated else "-"
     if gated and v.effective == v.effective and v.effective > v.margin:
         margin = f"{v.effective * 100:.1f}%*"  # floored at the MDE: the set cannot resolve the margin
@@ -706,9 +823,25 @@ def main() -> int:
     ap.add_argument("--rescore", action="store_true",
                     help="score every icon, also those byte-identical to the baseline's (their "
                          "verdict is the same either way; this checks the scorer itself)")
+    ap.add_argument("--time-ref", type=Path, default=None, metavar="REF_EXE",
+                    help="gate trace time by paired timing against this reference build (e.g. "
+                         "main): both exes alternated on the same icons in this run. Without "
+                         "it, time is reported against the baseline's times but not gated")
+    ap.add_argument("--time-sample", type=int, default=TIME_SAMPLE, metavar="N",
+                    help=f"icons timed per condition with --time-ref, family-stratified "
+                         f"(default {TIME_SAMPLE})")
+    ap.add_argument("--time-reps", type=int, default=TIME_REPS, metavar="N",
+                    help=f"passes per exe and icon with --time-ref, fastest kept (default {TIME_REPS})")
+    ap.add_argument("--time-conditions", default="",
+                    help="with --time-ref, time only these of the scored conditions "
+                         "(comma-separated; default: all); the others report time only")
     a = ap.parse_args()
     if a.sample is not None and a.write_baseline:
         ap.error("--sample cannot write a baseline: a baseline holds the whole set")
+    if a.time_ref is not None and not a.time_ref.exists():
+        ap.error(f"--time-ref: no such file {a.time_ref}")
+    if a.time_sample < 1 or a.time_reps < 1:
+        ap.error("--time-sample and --time-reps must be at least 1")
 
     if a.bypass_gate is not None and len(a.bypass_gate.strip()) < 10:
         print("ERROR: --bypass-gate requires a substantial justification (at least 10 characters) "
@@ -721,6 +854,11 @@ def main() -> int:
     if unknown:
         print(f"ERROR: unknown condition(s) {', '.join(unknown)}; known: {', '.join(BY_NAME)}",
               file=sys.stderr)
+        return 2
+    time_names = [s.strip() for s in a.time_conditions.split(",") if s.strip()] or names
+    if set(time_names) - set(names):
+        print(f"ERROR: --time-conditions {', '.join(sorted(set(time_names) - set(names)))} "
+              "not among the scored conditions", file=sys.stderr)
         return 2
 
     # DISTS is not an axis of the gate (it is blind to boundary placement by design, which
@@ -762,6 +900,32 @@ def main() -> int:
             if len(rows) < len(items) - 2:
                 failures.append(f"{name}: only {len(rows)} of {len(items)} icons scored "
                                 f"({'; '.join(fails[:3])})")
+
+    # Paired timing, after the pool has closed so nothing else runs beside it.
+    paired: dict[str, tuple[tuple | None, str]] = {}
+    if a.time_ref is not None and not a.write_baseline:
+        ref = a.time_ref.resolve()
+        sample = time_sample(items, a.time_sample)
+        print(f"paired timing against {shown(ref)}: {len(sample)} icons per condition, "
+              f"best of {a.time_reps}, alternated, tracer on 1 thread", flush=True)
+        for name in time_names:
+            t0 = time.time()
+            times, pf = paired_times(ref, exe, BY_NAME[name], sample, a.time_reps,
+                                     ROOT / "bench" / "data" / "_gate" / "_time" / name)
+            margin = time_margin(name, margins, time_overridden)
+            if len(pf) > TIME_MAX_DROPPED:
+                failures.append(f"{name}: paired timing, {len(pf)} icons failed "
+                                f"({'; '.join(pf[:3])})")
+            tv = judge_paired_time(times, margin) if times else None
+            sr, sc = (sum(t[0] for t in times.values()), sum(t[1] for t in times.values()))
+            note = (f"paired against the reference on {len(times)} icons, best of "
+                    f"{a.time_reps}: reference {sr:.2f} s, candidate {sc:.2f} s in total"
+                    + (f", {len(pf)} dropped" if pf else "") if times else
+                    "paired timing: no icon traced by both builds")
+            paired[name] = (tv, note)
+            print(f"  {name}: {time.time() - t0:.0f} s"
+                  + (f", ratio x{1 + tv[0].rel:.3f} (95% CI x{1 + tv[0].p025:.3f}..x{1 + tv[0].p975:.3f})"
+                     if tv else ""), flush=True)
 
     doc = baseline_document(exe, results, timing)
     human = human_stats.document(results)
@@ -806,27 +970,47 @@ def main() -> int:
                 tightened.update(n=now["n"], self_res=now["self_res"], _provenance=provenance(exe))
                 tightened.pop("_bypass_justification", None)
                 legacy_tightened = (tightened, gains)
+        for name, (tv, note) in paired.items():
+            time_notes.append(f"{name}: {note}")
+            if tv is not None:
+                verdicts.setdefault(name, {})[TIME_AXIS] = tv
+                print(fmt_row(name, TIME_AXIS, *tv))
+                if not tv[1].passed:
+                    gate_fail.append(f"{name} {TIME_AXIS}: {tv[1].label} "
+                                     f"(paired change {tv[0].rel * 100:+.2f}%, upper bound "
+                                     f"{tv[0].p95 * 100:+.2f}%)")
     else:
         print()
         for name, rows in results.items():
             cond_base = base_doc["conditions"].get(name)
             if cond_base is None:
                 print(f"  {name}: not in the baseline, informational only")
+                if name in paired and paired[name][0] is not None:
+                    verdicts[name] = {TIME_AXIS: paired[name][0]}
+                    time_notes.append(f"{name}: {paired[name][1]}")
+                    print(fmt_row(name, TIME_AXIS, *paired[name][0]))
+                    if not paired[name][0][1].passed:
+                        gate_fail.append(f"{name} {TIME_AXIS}: {paired[name][0][1].label} "
+                                         f"(paired change {paired[name][0][0].rel * 100:+.2f}%)")
                 continue
             base_rows = with_gaps(unpack_rows(cond_base["icons"]), BY_NAME[name])
             missing = sorted(set(base_rows) - set(rows))
             if len(missing) > 2 and a.sample is None:
                 gate_fail.append(f"{name}: {len(missing)} baseline icons were not scored")
             verdicts[name] = compare_condition(base_rows, rows, margins)
-            tv, note = compare_time(cond_base, base_doc.get("timing"), rows, timing,
-                                    time_margin(name, margins, time_overridden))
+            if name in paired:
+                tv, note = paired[name]
+            else:
+                tv, note = reported_only(*compare_time(
+                    cond_base, base_doc.get("timing"), rows, timing,
+                    time_margin(name, margins, time_overridden)))
             time_notes.append(f"{name}: {note}")
             if tv is not None:
                 verdicts[name][TIME_AXIS] = tv
             print(f"  {name:16s} {TIME_AXIS:11s} {note}")
             for ax, (c, v) in verdicts[name].items():
                 print(fmt_row(name, ax, c, v))
-                if ax in GATED_AXES and not v.passed:
+                if is_gated(ax, v) and not v.passed:
                     gate_fail.append(f"{name} {ax}: {v.label} (change {c.rel * 100:+.2f}%, "
                                      f"upper bound {c.p95 * 100:+.2f}% vs effective margin "
                                      f"{max(v.margin, c.mde) * 100:.2f}% (requested {v.margin * 100:.0f}%), "

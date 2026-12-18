@@ -76,6 +76,9 @@ a trace that turns more, or writes more numbers, toward what the artist drew is 
 regression. The raw values are still reported.
 - **geom** (geometric match to the artist's file: the mean distance between the trace's
   edges and the artist's, in input pixels, read as the area between them), margin 2%
+- **time** (tracer wall time), margin 25% in Quality and 40% in Fast, gated only with
+  `--time-ref REF_EXE`: the reference build (CI uses the pull request's base) and yours are
+  timed alternately on the same 40 icons in the same run. Without it time is only reported.
 
 The verdict is statistical: a paired bootstrap interval for the change of each axis, and a
 non-inferiority test that passes when the one-sided 95% upper bound stays below the margin.

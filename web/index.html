@@ -209,9 +209,10 @@ html.framed .top{box-shadow:0 -6px 0 var(--void),inset 0 1px 0 rgba(201,117,74,.
 </section>
 
 <section class="sec" id="new">
-  <h2>What's new in 0.3.3</h2>
-  <p class="lede">The denoiser keeps the edges of transparent logos clean, Quality is about 9% faster, and a trace comes out the same on every platform. 0.3.2 made editability fast again, and 0.3.1 drew traces more the way artists draw.</p>
+  <h2>What's new in 0.3.4</h2>
+  <p class="lede">Letters that repeat in a wordmark are now drawn the same way. 0.3.3 kept the edges of transparent logos clean under the denoiser, made Quality about 9% faster and the trace the same on every platform.</p>
   <div class="newgrid">
+    <div class="new"><span class="tag">Lettering</span><h3>Repeated letters match</h3><p>The two r's of a wordmark were fitted one by one, so one could come out sharp and the other rounded. Shapes recognised as copies now get one curve fitted to all their pixels together, drawn identically at each place, and kept only when it fits every copy at least as well as its own trace.</p></div>
     <div class="new"><span class="tag">Denoiser</span><h3>Transparent logos stay clean</h3><p>The denoiser sees every pixel laid over white, and that white was kept on the soft edge pixels of a transparent image: a pale fringe the trace then followed as wobbly outlines. Edge pixels now keep their own colour and take only the denoiser's correction.</p></div>
     <div class="new"><span class="tag">Speed</span><h3>The same trace everywhere, and faster</h3><p>Sines, square roots and the like now come from one Rust implementation instead of each system's maths library, so Linux, Windows and macOS write the same file. A cheaper square-root path and reused buffers in the gradient fit make Quality about 9% faster at the same quality. Contributed by Diego Kluwe de Souza.</p></div>
     <div class="new"><span class="tag">Speed</span><h3>Editability without the wait</h3><p>Pricing each edit measured every curve against every point. The searches now skip whole runs of the curve at once, with the same result to the byte: the slowest screen icon went from 53 s to 1.25 s, and a large 1200 px image from 93 s to 4.4 s.</p></div>

@@ -66,6 +66,22 @@ pub(crate) struct Evidence<'a> {
     pub cfg: FitConfig,
 }
 
+impl<'a> Evidence<'a> {
+    /// The boundaries' measurements for fitting repeated shapes jointly, when the fit
+    /// kept them (it does not in every mode).
+    pub(crate) fn kept(
+        polys: &'a [Polyline],
+        lambda_scales: &'a [f64],
+        cfg: &FitConfig,
+    ) -> Option<Self> {
+        (!polys.is_empty()).then_some(Self {
+            polys,
+            lambda_scales,
+            cfg: *cfg,
+        })
+    }
+}
+
 /// Most iterations of the translation registration. Each one moves by the mean
 /// closest-point residual, and it stops once that is below 1e-6 px; copies that differ by
 /// a sub-pixel phase settle in a few.

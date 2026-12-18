@@ -373,12 +373,10 @@ fn finish_color(
     let boundary_report = traced.boundary_opt;
     let symmetry = traced.symmetry;
     let symmetrised = traced.symmetrised;
-    let (map, pal, face_color, face_fill) = (
-        traced.map,
-        traced.palette,
-        traced.face_color,
-        traced.face_fill,
-    );
+    let map = traced.map;
+    let pal = traced.palette;
+    let face_color = traced.face_color;
+    let face_fill = traced.face_fill;
 
     let measured: usize = map.edges.iter().map(|e| e.points.len()).sum();
     let fast = fast::on(args);
@@ -430,13 +428,7 @@ fn finish_color(
         ribbons: &Default::default(),
         w,
         h,
-        // The boundaries' measurements, when they were kept, for fitting repeated shapes
-        // jointly (`crate::harmonize`).
-        evidence: (!polys.is_empty()).then_some(crate::harmonize::Evidence {
-            polys: &polys,
-            lambda_scales: &lambda_scales,
-            cfg: *cfg,
-        }),
+        evidence: crate::harmonize::Evidence::kept(&polys, &lambda_scales, cfg),
     };
     // Stroke detection (on by default, `--no-detect-strokes` off): stroke-drawn faces written as strokes.
     let ribbons = crate::ribbons::stage(args, cfg, fast, &doc, &map, &traced_labels);

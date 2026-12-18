@@ -22,6 +22,7 @@ python bench/ci_gate.py --exe target/release/inkvec --conditions quality-512ss,f
 python bench/ci_gate.py --exe target/release/inkvec --sample 0.25    # a quick read, never a verdict
 python bench/ci_gate.py --exe target/release/inkvec --write-baseline   # re-baseline: a decision
 python bench/ci_gate.py --exe target/release/inkvec --bypass-gate "reason"  # explicit, justified override
+python bench/ci_gate.py --exe target/release/inkvec --time-ref ../main/target/release/inkvec  # gate trace time vs main
 python tools/prepush.py --gate                                       # build, hard cases, gate
 ```
 
@@ -41,6 +42,12 @@ four gated axes are compared icon by icon with the per-platform baseline
 | turning gap (distance from the artist's control-polygon turning, per canvas side; `ci_gate.with_gaps`, `inkvec_bench/turning.py`) | family-macro mean | 2 % |
 | parameter gap (absolute log of parameters over the artist's: twice and half the artist's count are equally far) | family-macro mean | 3 % |
 | geom (mean edge displacement from the artist's file, input px; `inkvec_bench/geomatch.py`) | family-macro mean | 2 % |
+| time (tracer wall time, candidate / reference, only with `--time-ref`: both builds timed alternately on 40 sampled icons in the same run, best of 3, one thread) | family-macro geometric mean | 25 % Quality, 40 % Fast |
+
+Without `--time-ref` the time axis is reported against the baseline's recorded times but
+never gated: times from another session drift with machine load (a build read +130 % slower
+in Fast across sessions where paired timing read +1.4 %). See "Trace time" in
+`bench/ci_gate.py`.
 
 `geom` compares the trace with the artist's file as geometry: both drawn flat (no
 anti-aliasing) at four times the input's size, every pixel given the nearest of the

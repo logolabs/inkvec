@@ -36,10 +36,11 @@ jobs:
 
   gate:
     # The 246-icon screen set under Quality and Fast at 128 px, 512 px and 512 px flattened
-    # onto white, each condition's dE00, turning and parameter ratio (and, since 2026-12-11,
-    # the tracer's wall time, normalised by a calibration workload) judged against the
+    # onto white, each condition's dE00, turning and parameter ratio judged against the
     # per-icon baseline for this platform (bench/gate/baselines/linux-x86_64.json) by a
-    # paired bootstrap non-inferiority rule; see bench/ci_gate.py. Until that file is
+    # paired bootstrap non-inferiority rule; see bench/ci_gate.py. On a pull request the
+    # tracer's wall time is gated too, by timing the base commit's build and this one
+    # alternately on the same icons (`--time-ref`). Until that file is
     # committed the gate runs the 09-19 rule against bench/gate/baseline.json. Either way
     # the run is uploaded as `gate-baseline`, ready to commit as the Linux baseline.
     #
@@ -52,6 +53,20 @@ jobs:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@1.98.0
       - uses: Swatinem/rust-cache@v2
+      # The time reference: the pull request's base commit, built into the same target
+      # directory (dependencies are shared) before the candidate, so target/release/inkvec
+      # stays the candidate. If it cannot be built, the gate reports time without gating it.
+      - name: build the base commit (time reference)
+        if: github.event_name == 'pull_request'
+        continue-on-error: true
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          git fetch --no-tags --depth=1 origin "$BASE_SHA"
+          git worktree add --detach "$RUNNER_TEMP/base" "$BASE_SHA"
+          cargo build --release -p inkvec-cli --manifest-path "$RUNNER_TEMP/base/Cargo.toml" --target-dir target
+          cp target/release/inkvec "$RUNNER_TEMP/inkvec-base"
+          git worktree remove --force "$RUNNER_TEMP/base"
       - run: cargo build --release -p inkvec-cli
       - uses: actions/setup-python@v7
         with:
@@ -69,9 +84,18 @@ jobs:
         run: python bench/cases.py --exe target/release/inkvec --ratchet fast -- --mode fast
       - name: regression gate
         if: ${{ !cancelled() }}
-        run: >-
-          python bench/ci_gate.py --exe target/release/inkvec --workers 4
-          --report-json gate/report.json --artifact-dir gate
+        # With a base build, trace time is gated by paired timing against it (see
+        # bench/ci_gate.py, "Trace time"); without one (pushes to main) it is reported only.
+        # Timed in CI: the opaque 512 px conditions (the input users send), 24 icons, best
+        # of 2, about 3-4 min; all eight at the defaults would take ~27 min.
+        run: |
+          ref=()
+          if [ -x "$RUNNER_TEMP/inkvec-base" ]; then
+            ref=(--time-ref "$RUNNER_TEMP/inkvec-base" --time-conditions quality-512ssop,fast-512ssop
+                 --time-sample 24 --time-reps 2)
+          fi
+          python bench/ci_gate.py --exe target/release/inkvec --workers 4 \
+            --report-json gate/report.json --artifact-dir gate "${ref[@]}"
       - uses: actions/upload-artifact@v7
         if: ${{ !cancelled() }}
         with:

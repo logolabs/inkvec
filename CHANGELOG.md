@@ -7,6 +7,10 @@ API in particular should be treated as unstable release to release).
 
 ## [Unreleased]
 
+### Development
+
+- **The regression gate times the tracer against a reference build in the same run.** `bench/ci_gate.py --time-ref REF_EXE` times the reference and the candidate alternately on a family-stratified sample (40 icons per condition, best of 3, one thread) and gates the geometric-mean ratio with a paired bootstrap interval against the existing margins (25 % Quality, 40 % Fast). Without `--time-ref`, time against the baseline's recorded times is reported but no longer gated: it measured machine-load drift (+130 % in Fast across sessions where paired timing read +1.4 %). In CI, pull requests build their base commit as the reference and time the opaque 512 px conditions (24 icons, best of 2; `--time-conditions`).
+
 ## [0.3.3] - 2026-12-17
 
 ### Fixed

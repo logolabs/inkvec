@@ -50,11 +50,23 @@ class Run:
         self.timing = timing()
         self.exe = tmp / "inkvec.exe"
         self.exe.write_bytes(b"fake")
+        self.ref = tmp / "ref.exe"
+        self.ref.write_bytes(b"fake")
+        #: Paired timing's answer per condition: {key: (ref_s, cand_s)} and failures.
+        self.slowdown = 1.0
+        self.paired_calls = 0
+
+    def paired(self, ref, exe, cond, items, reps, work):
+        self.paired_calls += 1
+        return {f"{it['corpus']}/{it['stem']}": (0.5 + 0.01 * n, (0.5 + 0.01 * n) * self.slowdown
+                                                 * (1.02 if n % 2 else 0.99))
+                for n, it in enumerate(items)}, []
 
     def __call__(self, *args: str) -> tuple[int, str]:
         buf = io.StringIO()
         fake = lambda exe, cond, items, workers, *a, **k: (self.scores[cond.name], [])  # noqa: E731
         with patch.object(ci_gate, "score_condition", side_effect=fake), \
+                patch.object(ci_gate, "paired_times", side_effect=self.paired), \
                 patch.object(ci_gate.svgeval, "load_sets", return_value={"screen": ITEMS}), \
                 patch.object(ci_gate, "BASELINE", self.tmp / "legacy.json"), \
                 patch.object(ci_gate, "BASELINE_DIR", self.tmp / "baselines"), \
@@ -144,8 +156,9 @@ class GateFlowTests(unittest.TestCase):
         code, out = run()
         self.assertEqual(code, 0, out)
         # Every gated axis of every condition reads "identical"; the others "reported".
+        # Time is not gated without --time-ref.
         self.assertEqual(len(re.findall(r"\bidentical\b", out)),
-                         len(ci_gate.GATED_AXES) * len(ci_gate.CONDITIONS))
+                         len(ci_gate.SCORE_AXES) * len(ci_gate.CONDITIONS))
 
     def test_regression_fails_and_bypass_needs_a_reason(self):
         run = Run(self.tmp, {c.name: rows() for c in ci_gate.CONDITIONS})
@@ -194,45 +207,77 @@ class GateFlowTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("WORSE", out)
 
-    def test_slower_tracer_fails_time_alone(self):
-        # Same SVG bytes (so every score axis is identical), every trace 50 % slower.
+    def test_cross_session_slowdown_is_reported_not_gated(self):
+        # Same SVG bytes, every trace 50 % slower than the baseline's recorded times: without
+        # --time-ref that is machine drift as much as the build, so it is only reported.
         run = Run(self.tmp, {c.name: rows() for c in ci_gate.CONDITIONS})
         run("--write-baseline")
         run.scores["quality-512ss"] = rows(slow=1.5)
         code, out = run("--conditions", "quality-512ss")
+        self.assertEqual(code, 0, out)
+        self.assertRegex(out, r"quality-512ss\s+time .* reported")
+        self.assertIn("--time-ref", out)
+        self.assertEqual(run.paired_calls, 0)
+
+    def test_paired_slower_tracer_fails_time_alone(self):
+        run = Run(self.tmp, {c.name: rows() for c in ci_gate.CONDITIONS})
+        run("--write-baseline")
+        run.slowdown = 1.5
+        code, out = run("--conditions", "quality-512ss", "--time-ref", str(run.ref))
         self.assertEqual(code, 1, out)
         self.assertIn("quality-512ss time: worse", out)
         self.assertRegex(out, r"quality-512ss\s+de00 .* identical")
         self.assertNotIn("de00: worse", out)
 
-    def test_slower_machine_is_normalised_by_the_calibration(self):
+    def test_paired_equal_builds_pass_whatever_the_recorded_times(self):
+        # The baseline's times say the run is 3x slower (a loaded machine); the paired
+        # reference, timed in the same run, says the builds are equal: pass.
         run = Run(self.tmp, {c.name: rows() for c in ci_gate.CONDITIONS})
         run("--write-baseline")
-        run.scores["quality-512ss"] = rows(slow=1.5)
-        run.timing = timing(1.5)       # the calibration slowed as much: the machine, not the build
-        code, out = run("--conditions", "quality-512ss")
+        run.scores["quality-512ss"] = rows(slow=3.0)
+        code, out = run("--conditions", "quality-512ss", "--time-ref", str(run.ref))
         self.assertEqual(code, 0, out)
-        self.assertRegex(out, r"quality-512ss\s+time .* identical")
+        self.assertRegex(out, r"quality-512ss\s+time .* (non-inferior|within-noise)")
+        self.assertIn("paired against the reference", out)
 
-    def test_small_time_noise_passes(self):
+    def test_paired_fast_slowdown_within_the_fast_margin_passes(self):
         run = Run(self.tmp, {c.name: rows() for c in ci_gate.CONDITIONS})
         run("--write-baseline")
-        noisy = rows()
-        for n, r in enumerate(noisy.values()):
-            r["time"] *= 1.1 if n % 2 else 0.95
-        run.scores["quality-512ss"] = noisy
-        code, out = run("--conditions", "quality-512ss")
-        self.assertEqual(code, 0, out)
+        run.slowdown = 1.30   # past the Quality margin (25 %), inside Fast's (40 %)
+        code, out = run("--conditions", "quality-512ss,fast-512ss", "--time-ref", str(run.ref))
+        self.assertEqual(code, 1, out)
+        self.assertIn("quality-512ss time: worse", out)
+        self.assertNotIn("fast-512ss time: worse", out)
+
+    def test_time_conditions_limit_the_paired_timing(self):
+        run = Run(self.tmp, {c.name: rows() for c in ci_gate.CONDITIONS})
+        run("--write-baseline")
+        run.slowdown = 1.5
+        code, out = run("--conditions", "quality-512ss,fast-512ss", "--time-ref", str(run.ref),
+                        "--time-conditions", "fast-512ss")
+        self.assertEqual(code, 1, out)
+        self.assertEqual(run.paired_calls, 1)
+        self.assertIn("fast-512ss time: worse", out)
+        self.assertRegex(out, r"quality-512ss\s+time .*--time-ref")
+        code, _ = run("--conditions", "quality-512ss", "--time-ref", str(run.ref),
+                      "--time-conditions", "fast-512ss")
+        self.assertEqual(code, 2)
 
     def test_time_gain_never_tightens_the_baseline(self):
         run = Run(self.tmp, {c.name: rows() for c in ci_gate.CONDITIONS})
         run("--write-baseline")
         before = self.baseline_path().read_bytes()
-        run.scores = {c.name: rows(slow=0.5) for c in ci_gate.CONDITIONS}
-        code, out = run()
+        run.slowdown = 0.5
+        code, out = run("--time-ref", str(run.ref))
         self.assertEqual(code, 0, out)
         self.assertRegex(out, r"time .* better")
         self.assertEqual(self.baseline_path().read_bytes(), before)
+
+    def test_missing_time_ref_is_an_error(self):
+        run = Run(self.tmp, {c.name: rows() for c in ci_gate.CONDITIONS})
+        with self.assertRaises(SystemExit):
+            with patch("sys.stderr", io.StringIO()):
+                run("--time-ref", str(self.tmp / "nope.exe"))
 
     def test_baseline_without_times_is_not_gated_on_time(self):
         run = Run(self.tmp, {c.name: rows() for c in ci_gate.CONDITIONS})
@@ -276,13 +321,72 @@ class GateFlowTests(unittest.TestCase):
         self.assertIn("not comparable", out)
 
 
+
+class PairedTimeTests(unittest.TestCase):
+    """The pure parts of --time-ref: sample, order, verdict. No tracer."""
+
+    def test_fast_conditions_get_the_wider_time_margin(self):
+        m = dict(ci_gate.MARGINS)
+        self.assertEqual(ci_gate.time_margin("fast-128ss", m, overridden=False), ci_gate.FAST_TIME_MARGIN)
+        self.assertEqual(ci_gate.time_margin("quality-512ss", m, overridden=False), m["time"])
+        m["time"] = 0.1
+        self.assertEqual(ci_gate.time_margin("fast-web", m, overridden=True), 0.1)
+
+    def screen_like(self):
+        sizes = {"noto-emoji": 43, "twemoji": 43, "lucide": 40, "material-icons": 40,
+                 "simple-icons": 40, "openmoji": 35, "synthetic": 5}
+        return [{"corpus": f, "stem": f"s{i:02d}"} for f, n in sizes.items() for i in range(n)]
+
+    def test_sample_is_stratified_reproducible_and_keeps_small_families(self):
+        items = self.screen_like()
+        s = ci_gate.time_sample(items, 40)
+        self.assertEqual(s, ci_gate.time_sample(list(reversed(items)), 40))
+        fams = {}
+        for it in s:
+            fams[it["corpus"]] = fams.get(it["corpus"], 0) + 1
+        self.assertEqual(set(fams), {it["corpus"] for it in items})
+        self.assertEqual(fams["synthetic"], ci_gate.TIME_MIN_PER_FAMILY)
+        self.assertTrue(38 <= len(s) <= 46, len(s))
+        self.assertEqual(len(ci_gate.time_sample(items, 10_000)), len(items))
+
+    def test_order_alternates_by_pass_and_icon(self):
+        self.assertEqual([ci_gate.ref_first(0, r) for r in range(3)], [True, False, True])
+        self.assertEqual([ci_gate.ref_first(1, r) for r in range(3)], [False, True, False])
+        firsts = sum(ci_gate.ref_first(i, r) for i in range(40) for r in range(3))
+        self.assertEqual(firsts, 60)
+
+    def paired(self, factor, jitter=0.03):
+        return {f"{f}/s{i}": (0.2 + 0.05 * i, (0.2 + 0.05 * i) * factor * (1 + jitter * ((i % 3) - 1)))
+                for f in ("lucide", "twemoji", "openmoji") for i in range(12)}
+
+    def test_equal_builds_pass_and_ratio_is_near_one(self):
+        c, v = ci_gate.judge_paired_time(self.paired(1.0), 0.25)
+        self.assertTrue(v.passed, v)
+        self.assertAlmostEqual(1 + c.rel, 1.0, delta=0.02)
+        self.assertLess(c.p025, 0.0)
+        self.assertGreater(c.p975, 0.0)
+
+    def test_slowdown_past_the_margin_fails(self):
+        c, v = ci_gate.judge_paired_time(self.paired(1.5), 0.25)
+        self.assertFalse(v.passed)
+        self.assertEqual(v.label, "worse")
+        self.assertAlmostEqual(1 + c.rel, 1.5, delta=0.05)
+
+    def test_slowdown_under_the_margin_passes(self):
+        c, v = ci_gate.judge_paired_time(self.paired(1.10), 0.25)
+        self.assertTrue(v.passed)
+        self.assertEqual(v.label, "non-inferior")
+
+    def test_reported_only_never_fails(self):
+        c, v = ci_gate.judge_paired_time(self.paired(3.0), 0.25)
+        tv, note = ci_gate.reported_only((c, v), "time normalised")
+        self.assertEqual(tv[1].label, "reported")
+        self.assertTrue(tv[1].passed)
+        self.assertFalse(ci_gate.is_gated("time", tv[1]))
+        self.assertTrue(ci_gate.is_gated("time", v))
+        self.assertIn("--time-ref", note)
+        self.assertIsNone(ci_gate.reported_only(None, "x")[0])
+
+
 if __name__ == "__main__":
     unittest.main()
-
-
-def test_fast_conditions_get_the_wider_time_margin():
-    m = dict(ci_gate.MARGINS)
-    assert ci_gate.time_margin("fast-128ss", m, overridden=False) == ci_gate.FAST_TIME_MARGIN
-    assert ci_gate.time_margin("quality-512ss", m, overridden=False) == m["time"]
-    m["time"] = 0.1
-    assert ci_gate.time_margin("fast-web", m, overridden=True) == 0.1

@@ -7,6 +7,12 @@ API in particular should be treated as unstable release to release).
 
 ## [Unreleased]
 
+## [0.3.5] - 2026-12-18
+
+### Performance
+
+- **Quality is about 6.6 % faster with byte-identical output** (#70). The gradient stop search memoises each answer by its knot grid and builds the first round's binned profile once; gradient fitting reuses the colour predictions it already has; the 3- and 4-node knot systems use fixed-size copies of the same elimination; band merging converts the image to linear light once per merge instead of a `powf` per sample; the Levenberg-Marquardt solver behind the circle, ellipse and rounded-rectangle fits judges a trial step on chi² alone and builds the Jacobian only for accepted steps; the rounded-rectangle fit shares distance terms between nudged parameter sets. All 1968 gate traces are byte-identical to 0.3.4. Paired timing on 35 icons at 512 px: Quality 54.03 s to 50.47 s, Fast 1.59 s to 1.56 s. The linear-light copy is built for the whole frame, so memory grows with image size.
+
 ## [0.3.4] - 2026-12-18
 
 ### Fixed

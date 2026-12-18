@@ -31,6 +31,10 @@ use inkvec_fit::{
 use crate::faces::FaceRings;
 use crate::pathdata::{fmt_segments, ring_to_segments};
 
+mod joint;
+mod refine;
+pub(crate) use joint::Evidence;
+
 /// How far a harmonized shape may stray from the boundary its own pixels put it at, in
 /// pixels. See [`shape_deviation`]; `INKVEC_HARMONIZE_TOL` overrides it.
 ///
@@ -56,6 +60,10 @@ pub(crate) struct Faces<'a> {
     pub holes: &'a [Vec<usize>],
     /// Faces not written at all.
     pub dropped: &'a [bool],
+    /// The measured boundaries the edges were fitted to, when they were kept (not in fast
+    /// mode): what lets a cluster the consensus cannot take be fitted jointly
+    /// ([`joint`]).
+    pub evidence: Option<Evidence<'a>>,
 }
 
 /// What harmonizing decided.
@@ -88,6 +96,11 @@ pub(crate) struct Harmonized {
 /// pass exists to save parameters, and a member already drawn as cheaply gains nothing but
 /// a displacement. (Under `--use-symbols` every member becomes one `<use>`, which is the
 /// saving, so there only the evidence counts.)
+///
+/// A cluster the consensus could not take whole -- the copies of a glyph at different
+/// sub-pixel phases, whose fits differ by more than their evidence does -- is fitted again
+/// as one shape against every member's measured boundary ([`joint`]), when that is no worse
+/// for any member than its own drawing.
 pub(crate) fn harmonize(
     f: &Faces<'_>,
     threshold: f64,
@@ -104,6 +117,7 @@ pub(crate) fn harmonize(
         if cluster.members.len() < 2 {
             continue;
         }
+        let all = cluster.members.clone();
         cluster.members = cluster
             .members
             .iter()
@@ -113,6 +127,20 @@ pub(crate) fn harmonize(
                     && faithful(&cluster, &shapes[m], tol)
             })
             .collect();
+        // A member the consensus could not take: the cluster fitted again as one shape,
+        // against every member's evidence ([`joint`]). Drawn in place only, and only for
+        // shapes without holes.
+        if !use_symbols && cluster.members.len() < all.len() {
+            if let Some(ev) = &f.evidence {
+                if all.iter().all(|&m| shapes[m].holes.is_empty()) {
+                    let faces: Vec<usize> = all.iter().map(|&m| face_of[m]).collect();
+                    if let Some(ds) = joint::fit(f, ev, &faces, decimals, tol) {
+                        out.d.extend(ds);
+                        continue;
+                    }
+                }
+            }
+        }
         if cluster.members.len() <= usize::from(use_symbols) {
             continue;
         }
@@ -361,6 +389,7 @@ mod tests {
             drawn: &[],
             holes: &[],
             dropped: &[],
+            evidence: None,
         };
         let h = harmonize(&faces, 0.9, false, 2);
         assert!(h.d.is_empty());
@@ -407,6 +436,7 @@ mod tests {
             drawn: &drawn,
             holes: &holes,
             dropped: &dropped,
+            evidence: None,
         };
         let _ = harmonize(&faces, 0.9, true, 2);
         let _ = harmonize(&faces, 0.9, false, 2);

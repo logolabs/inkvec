@@ -115,6 +115,9 @@ pub(crate) struct ColorDoc<'a> {
     pub w: usize,
     /// Height of the traced raster, px.
     pub h: usize,
+    /// The measured boundaries the edges were fitted to, for harmonizing repeated shapes
+    /// jointly ([`harmonize`]); `None` where they were not kept (fast mode).
+    pub evidence: Option<harmonize::Evidence<'a>>,
 }
 
 impl<'a> ColorDoc<'a> {
@@ -212,6 +215,7 @@ pub(crate) fn emit_color(doc: &ColorDoc, opts: &EmitOptions) -> String {
                 drawn,
                 holes: &stack.holes,
                 dropped: &stack.dropped,
+                evidence: doc.evidence,
             },
             opts.harmonize_threshold,
             opts.use_symbols,

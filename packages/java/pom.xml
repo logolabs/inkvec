@@ -20,7 +20,7 @@
   -->
   <groupId>com.logolabs</groupId>
   <artifactId>inkvec</artifactId>
-  <version>0.3.5</version>
+  <version>0.3.6</version>
   <packaging>jar</packaging>
 
   <name>inkvec</name>

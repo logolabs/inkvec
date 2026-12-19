@@ -147,6 +147,73 @@ pub fn oversample_factor(rgb: &[[f32; 3]], width: usize, height: usize) -> usize
                 ];
             }
         }
+        let err = round_trip_error(rgb, width, height, &small, k);
+        if err >= OVERSAMPLE_TOL {
+            break;
+        }
+        // Lost more than half of what there was to lose: the mean above was diluted.
+        let flat = *flat.get_or_insert_with(|| flat_error(rgb, width, height));
+        if err > OVERSAMPLE_KEEP * flat {
+            break;
+        }
+        best = k;
+    }
+    best
+}
+
+/// One bilinear tap along an axis: the two neighbours and the weight of the second, for
+/// the pixel centre `x` of a full-size axis read from a small one of `sn` samples.
+#[inline]
+fn tap(x: usize, k: usize, sn: usize) -> (usize, usize, f64) {
+    let f = ((x as f64 + 0.5) / k as f64 - 0.5).clamp(0.0, sn as f64 - 1.0);
+    let x0 = f.floor() as usize;
+    (x0, (x0 + 1).min(sn - 1), f - x0 as f64)
+}
+
+/// [`oversample_factor`]'s round-trip error for block size `k`: `small` (the `k × k`
+/// box average, `width / k` by `height / k`) restored bilinearly to full size, its mean
+/// absolute difference from `rgb` in 8-bit levels.
+///
+/// Each column's taps depend on its `x` alone and each row's on its `y` alone, so they
+/// are worked out once per column and once per row rather than once per pixel: the same
+/// expressions on the same values, so the same taps, and the sum runs over the pixels and
+/// channels in the order it always did.
+fn round_trip_error(
+    rgb: &[[f32; 3]],
+    width: usize,
+    height: usize,
+    small: &[[f32; 3]],
+    k: usize,
+) -> f64 {
+    let (sw, sh) = (width / k, height / k);
+    let cols: Vec<(usize, usize, f64)> = (0..width).map(|x| tap(x, k, sw)).collect();
+    let mut err = 0.0f64;
+    for y in 0..height {
+        let (y0, y1, ty) = tap(y, k, sh);
+        for (x, &(x0, x1, tx)) in cols.iter().enumerate() {
+            for c in 0..3 {
+                let a =
+                    small[y0 * sw + x0][c] as f64 * (1.0 - tx) + small[y0 * sw + x1][c] as f64 * tx;
+                let b =
+                    small[y1 * sw + x0][c] as f64 * (1.0 - tx) + small[y1 * sw + x1][c] as f64 * tx;
+                err += (a * (1.0 - ty) + b * ty - rgb[y * width + x][c] as f64).abs();
+            }
+        }
+    }
+    err * 255.0 / (width * height * 3) as f64
+}
+
+/// [`round_trip_error`] as it was, every tap worked out per pixel.
+#[cfg(test)]
+fn round_trip_error_reference(
+    rgb: &[[f32; 3]],
+    width: usize,
+    height: usize,
+    small: &[[f32; 3]],
+    k: usize,
+) -> f64 {
+    let (sw, sh) = (width / k, height / k);
+    {
         let mut err = 0.0f64;
         for y in 0..height {
             for x in 0..width {
@@ -165,23 +232,53 @@ pub fn oversample_factor(rgb: &[[f32; 3]], width: usize, height: usize) -> usize
                 }
             }
         }
-        err = err * 255.0 / (width * height * 3) as f64;
-        if err >= OVERSAMPLE_TOL {
-            break;
-        }
-        // Lost more than half of what there was to lose: the mean above was diluted.
-        let flat = *flat.get_or_insert_with(|| flat_error(rgb, width, height));
-        if err > OVERSAMPLE_KEEP * flat {
-            break;
-        }
-        best = k;
+        err * 255.0 / (width * height * 3) as f64
     }
-    best
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Taps worked out once per column and row give the per-pixel round trip's error bit
+    /// for bit: odd and even sizes, sizes that leave trailing columns and rows, every `k`,
+    /// on noise, flat fills and hard edges.
+    #[test]
+    fn hoisted_taps_are_the_per_pixel_round_trip_bit_for_bit() {
+        let mut st = 5u64;
+        let mut rnd = || {
+            st = st
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (st >> 40) as f32 / (1u64 << 24) as f32
+        };
+        let mut compared = 0;
+        for (w, h) in [(16, 16), (17, 23), (64, 40), (99, 101), (130, 66)] {
+            for kind in 0..3 {
+                let rgb: Vec<[f32; 3]> = (0..w * h)
+                    .map(|i| match kind {
+                        0 => [rnd(), rnd(), rnd()],
+                        1 => [0.25; 3],
+                        _ => [if (i % w) * 3 < w { 1.0 } else { 0.0 }, rnd(), 0.5],
+                    })
+                    .collect();
+                for k in [2usize, 4, 8] {
+                    let (sw, sh) = (w / k, h / k);
+                    if sw < 1 || sh < 1 {
+                        continue;
+                    }
+                    let small: Vec<[f32; 3]> =
+                        (0..sw * sh).map(|_| [rnd(), rnd(), rnd()]).collect();
+                    assert_eq!(
+                        round_trip_error(&rgb, w, h, &small, k).to_bits(),
+                        round_trip_error_reference(&rgb, w, h, &small, k).to_bits()
+                    );
+                    compared += 1;
+                }
+            }
+        }
+        assert!(compared >= 40);
+    }
 
     /// A black disc of `area` px² centred on an `n × n` white canvas, its rim a linear
     /// ramp `ramp` px wide: 1 for a native render, `k` for one upscaled `k` times.

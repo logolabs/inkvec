@@ -10,6 +10,37 @@
 use super::*;
 
 impl CubicSamples {
+    /// No samples yet: the buffer [`Self::refill`] writes into.
+    const EMPTY: Self = Self {
+        pt: [Point { x: 0.0, y: 0.0 }; MAX_RESIDUAL_SAMPLES],
+        t: [0.0; MAX_RESIDUAL_SAMPLES],
+        s2: [0.0; MAX_RESIDUAL_SAMPLES],
+        len: 0,
+        weight: 0.0,
+    };
+
+    /// [`Self::new`] into this buffer, for a span with an interior point: the same
+    /// samples, parameters, variances, count and weight, bit for bit, without building and
+    /// moving a fresh 1 KiB value per span. The padding up to the next whole group of
+    /// [`LANES`] is zeroed as `new` leaves it; entries past that are never read.
+    fn refill(&mut self, pts: &[Point], sigma: &[f64], s: &[f64], i: usize, j: usize) {
+        let interior = j.saturating_sub(i + 1);
+        debug_assert!(interior > 0);
+        let count = interior.min(MAX_RESIDUAL_SAMPLES);
+        let span = (s[j] - s[i]).max(1e-12);
+        self.len = count;
+        self.weight = interior as f64 / count as f64;
+        for m in 0..count {
+            let k = i + 1 + sample_offset(m, interior, count);
+            let k = k.min(j - 1);
+            let sg = sigma[k].max(1e-6);
+            (self.pt[m], self.t[m], self.s2[m]) = (pts[k], (s[k] - s[i]) / span, sg * sg);
+        }
+        for m in count..count.next_multiple_of(LANES) {
+            (self.pt[m], self.t[m], self.s2[m]) = (Point::new(0.0, 0.0), 0.0, 0.0);
+        }
+    }
+
     /// [`Self::chi2`] with a second way to stop: as soon as the partial sum shows the
     /// dynamic program has no use for this root's exact residual ([`Abandon::drops`]).
     ///
@@ -182,6 +213,16 @@ pub(crate) enum G1Fit {
 /// guessed. `over` of [`G1Fit::Dead`] is exact: dropped roots exceeded the floor by
 /// construction and completed ones are tested; the minimum is over the floor exactly when
 /// every root is.
+///
+/// A pair repeating an earlier one bit for bit ([`Arms::repeats`]) is the same cubic with
+/// the same partial sums, and is skipped, which changes nothing. The best can only have
+/// fallen since the original was scored and the [`Abandon`] is the same, so: an original
+/// that completed passed every `drops` test and reached its sum, so the repeat ends on
+/// the best test or completes with the same sum, neither of which changes the best (a
+/// strict `<`) or the cut-off answer (already recorded); an original that ended on the
+/// best test meets that test at or before the same sample, and `drops` was false at every
+/// sample before it; an original that was dropped is met by the repeat at the same sample
+/// unless the best test ends it first, and `dropped` is already set.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn best_cubic_bounded(
     pts: &[Point],
@@ -208,21 +249,54 @@ pub(crate) fn best_cubic_bounded(
     if j.saturating_sub(i + 1) == 0 {
         return exact();
     }
-    let mut plan: Option<CubicSamples> = None;
+    PLAN.with_borrow_mut(|plan| score_roots(pts, sigma, s, i, j, t0, t1, &fr, ab, plan, exact))
+}
+
+thread_local! {
+    /// The sample buffer [`best_cubic_bounded`] refills per span, instead of building a
+    /// fresh [`CubicSamples`] each time.
+    static PLAN: std::cell::RefCell<CubicSamples> =
+        const { std::cell::RefCell::new(CubicSamples::EMPTY) };
+}
+
+/// The loop of [`best_cubic_bounded`] over the quartic's roots, the span's samples going
+/// into `buf` on the first admissible root (as `CubicSamples::new` would build them) and
+/// `exact` the fallback to [`best_cubic`].
+#[allow(clippy::too_many_arguments)]
+#[inline]
+fn score_roots(
+    pts: &[Point],
+    sigma: &[f64],
+    s: &[f64],
+    i: usize,
+    j: usize,
+    t0: Vec2,
+    t1: Vec2,
+    fr: &G1Frame,
+    ab: &Abandon,
+    buf: &mut CubicSamples,
+    exact: impl Fn() -> G1Fit,
+) -> G1Fit {
+    let mut filled = false;
     let mut best: Option<(f64, f64, f64)> = None;
     let mut admissible = false;
     let mut dropped = false;
     let mut over = true;
-    for (d0, d1) in arms_from_moments(fr.th0, fr.th1, fr.area, fr.mx).iter() {
+    let arms = arms_from_moments(fr.th0, fr.th1, fr.area, fr.mx);
+    for (k, (d0, d1)) in arms.iter().enumerate() {
         if d0 > MAX_ARM || d1 > MAX_ARM {
             continue;
         }
         admissible = true;
+        if arms.repeats(k) {
+            continue;
+        }
         let cb = Cubic::from_arms(pts[i], pts[j], t0, t1, fr.chord, d0, d1);
-        let plan = plan.get_or_insert_with(|| {
-            CubicSamples::new(pts, sigma, s, i, j).expect("the span has an interior point")
-        });
-        let (chi2, end) = plan.chi2_until(&cb, best.map_or(f64::INFINITY, |b| b.0), ab);
+        if !filled {
+            buf.refill(pts, sigma, s, i, j);
+            filled = true;
+        }
+        let (chi2, end) = buf.chi2_until(&cb, best.map_or(f64::INFINITY, |b| b.0), ab);
         match end {
             RootEnd::Done => {
                 if !chi2.is_finite() {
@@ -407,6 +481,236 @@ mod tests {
         assert!(
             dead > 1000 && exact_under_bound > 1000,
             "{dead} dead, {exact_under_bound} exact"
+        );
+    }
+
+    /// [`best_cubic_bounded`] as it was before repeated arm pairs were skipped.
+    #[allow(clippy::too_many_arguments)]
+    fn best_cubic_bounded_reference(
+        pts: &[Point],
+        sigma: &[f64],
+        s: &[f64],
+        i: usize,
+        j: usize,
+        t0: Vec2,
+        t1: Vec2,
+        angles: [f64; 2],
+        raw: (f64, f64, f64),
+        ab: &Abandon,
+    ) -> G1Fit {
+        let exact = || match best_cubic_reference(pts, sigma, s, i, j, t0, t1, raw, true) {
+            Some((c, d0, d1)) => G1Fit::Exact(c, d0, d1),
+            None => G1Fit::Untried,
+        };
+        let Some(fr) = g1_frame(pts[i], pts[j], angles[0], angles[1], raw) else {
+            return G1Fit::Untried;
+        };
+        if j.saturating_sub(i + 1) == 0 {
+            return exact();
+        }
+        let mut plan: Option<CubicSamples> = None;
+        let mut best: Option<(f64, f64, f64)> = None;
+        let mut admissible = false;
+        let mut dropped = false;
+        let mut over = true;
+        for (d0, d1) in arms_from_moments(fr.th0, fr.th1, fr.area, fr.mx).iter() {
+            if d0 > MAX_ARM || d1 > MAX_ARM {
+                continue;
+            }
+            admissible = true;
+            let cb = Cubic::from_arms(pts[i], pts[j], t0, t1, fr.chord, d0, d1);
+            let plan = plan.get_or_insert_with(|| {
+                CubicSamples::new(pts, sigma, s, i, j).expect("the span has an interior point")
+            });
+            let (chi2, end) = plan.chi2_until(&cb, best.map_or(f64::INFINITY, |b| b.0), ab);
+            match end {
+                RootEnd::Done => {
+                    if !chi2.is_finite() {
+                        return exact();
+                    }
+                    if best.map(|b| chi2 < b.0).unwrap_or(true) {
+                        best = Some((chi2, d0, d1));
+                    }
+                    if 0.5 * chi2 <= ab.over_floor {
+                        over = false;
+                        if ab.best == f64::NEG_INFINITY {
+                            return G1Fit::Dead { over };
+                        }
+                    }
+                }
+                RootEnd::Best => {}
+                RootEnd::Bound => dropped = true,
+            }
+        }
+        if !admissible {
+            return G1Fit::Untried;
+        }
+        match best {
+            Some((c, d0, d1)) if !dropped || !ab.dead(c) => G1Fit::Exact(c, d0, d1),
+            Some((c, _, _)) if c < ab.gate => exact(),
+            _ => G1Fit::Dead { over },
+        }
+    }
+
+    /// [`best_cubic`] as it was before repeated arm pairs were skipped.
+    #[allow(clippy::too_many_arguments)]
+    fn best_cubic_reference(
+        pts: &[Point],
+        sigma: &[f64],
+        s: &[f64],
+        i: usize,
+        j: usize,
+        t0: Vec2,
+        t1: Vec2,
+        raw: (f64, f64, f64),
+        subsample: bool,
+    ) -> Option<(f64, f64, f64)> {
+        let fr = g1_frame(pts[i], pts[j], t0.angle(), t1.angle(), raw)?;
+        let plan = subsample
+            .then(|| CubicSamples::new(pts, sigma, s, i, j))
+            .flatten();
+        let mut best: Option<(f64, f64, f64)> = None;
+        for (d0, d1) in arms_from_moments(fr.th0, fr.th1, fr.area, fr.mx).iter() {
+            if d0 > MAX_ARM || d1 > MAX_ARM {
+                continue;
+            }
+            let cb = Cubic::from_arms(pts[i], pts[j], t0, t1, fr.chord, d0, d1);
+            let chi2 = match &plan {
+                Some(p) => p.chi2(&cb, best.map_or(f64::INFINITY, |b| b.0)),
+                None => chi2_cubic(pts, sigma, s, i, j, &cb, subsample),
+            };
+            if best.map(|b| chi2 < b.0).unwrap_or(true) {
+                best = Some((chi2, d0, d1));
+            }
+        }
+        best
+    }
+
+    fn fit_bits(f: G1Fit) -> (u8, [u64; 3], bool) {
+        match f {
+            G1Fit::Untried => (0, [0; 3], false),
+            G1Fit::Exact(c, d0, d1) => (1, [c, d0, d1].map(f64::to_bits), false),
+            G1Fit::Dead { over } => (2, [0; 3], over),
+        }
+    }
+
+    /// Skipping repeated arm pairs leaves both scorers bit for bit as they were, under
+    /// every kind of bound, on spans whose quartics repeat pairs, including spans with
+    /// tangents turned so far that the collapsed pairs (one arm zero) are common.
+    /// One buffer refilled span after span, long spans before short ones so stale samples
+    /// sit past each new count, holds what a fresh `CubicSamples::new` holds, bit for bit,
+    /// everywhere a residual reads, and scores every cubic to the same residual and end.
+    #[test]
+    fn refilled_samples_are_fresh_samples_bit_for_bit() {
+        let spans = random_spans();
+        let mut buf = CubicSamples::EMPTY;
+        let (mut compared, mut stale) = (0usize, 0usize);
+        for round in 0..2 {
+            for (pts, sigma, s, i, j, t0, t1) in &spans {
+                let (i, j) = if round == 0 {
+                    (*i, *j)
+                } else {
+                    (*i, (*i + 2).max(*j / 2).min(*j))
+                };
+                let Some(fresh) = CubicSamples::new(pts, sigma, s, i, j) else {
+                    continue;
+                };
+                stale += usize::from(buf.len > fresh.len.next_multiple_of(LANES));
+                buf.refill(pts, sigma, s, i, j);
+                assert_eq!(
+                    (buf.len, buf.weight.to_bits()),
+                    (fresh.len, fresh.weight.to_bits())
+                );
+                for m in 0..fresh.len.next_multiple_of(LANES) {
+                    assert_eq!(
+                        [buf.pt[m].x, buf.pt[m].y, buf.t[m], buf.s2[m]].map(f64::to_bits),
+                        [fresh.pt[m].x, fresh.pt[m].y, fresh.t[m], fresh.s2[m]].map(f64::to_bits)
+                    );
+                }
+                let chord = pts[j] - pts[i];
+                for (d0, d1) in [(0.2, 0.3), (0.5, 0.1), (1.1, 0.9)] {
+                    let cb =
+                        Cubic::from_arms(pts[i], pts[j], *t0, *t1, chord.x.hypot(chord.y), d0, d1);
+                    for best in [f64::INFINITY, 1.0] {
+                        let ab = Abandon::NONE;
+                        let (a, ea) = buf.chi2_until(&cb, best, &ab);
+                        let (b, eb) = fresh.chi2_until(&cb, best, &ab);
+                        assert_eq!((a.to_bits(), ea), (b.to_bits(), eb));
+                        compared += 1;
+                    }
+                }
+            }
+        }
+        assert!(compared > 2000 && stale > 50, "{compared} {stale}");
+    }
+
+    #[test]
+    fn skipping_repeated_arms_is_bit_for_bit() {
+        let mut spans = random_spans();
+        // The same spans with the end tangents swung by up to ±100°: roots go negative.
+        let turn = |v: Vec2, a: f64| Vec2 {
+            x: v.x * a.cos() - v.y * a.sin(),
+            y: v.x * a.sin() + v.y * a.cos(),
+        };
+        let swung: Vec<_> = spans
+            .iter()
+            .enumerate()
+            .map(|(k, (p, sg, s, i, j, t0, t1))| {
+                let a = 1.75 * (((k * 37) % 23) as f64 / 11.0 - 1.0);
+                (
+                    p.clone(),
+                    sg.clone(),
+                    s.clone(),
+                    *i,
+                    *j,
+                    turn(*t0, a),
+                    turn(*t1, -0.6 * a),
+                )
+            })
+            .collect();
+        spans.extend(swung);
+        let before = REPEATS_SKIPPED.with(|c| c.get());
+        let mut compared = 0usize;
+        for (pts, sigma, s, i, j, t0, t1) in &spans {
+            let (pts, sigma, s, i, j, t0, t1) = (&pts[..], &sigma[..], &s[..], *i, *j, *t0, *t1);
+            let raw = raw_moments_direct(pts, i, j);
+            for subsample in [true, false] {
+                let want = best_cubic_reference(pts, sigma, s, i, j, t0, t1, raw, subsample);
+                let got = best_cubic(pts, sigma, s, i, j, t0, t1, raw, subsample);
+                assert_eq!(
+                    want.map(|(a, b, c)| [a, b, c].map(f64::to_bits)),
+                    got.map(|(a, b, c)| [a, b, c].map(f64::to_bits))
+                );
+            }
+            let c = best_cubic(pts, sigma, s, i, j, t0, t1, raw, true).map_or(10.0, |b| b.0);
+            let mut abandons = vec![Abandon::NONE];
+            for base in [0.0, 17.25] {
+                let cubic_floor = 18.0;
+                let cost = base + 0.5 * c + cubic_floor;
+                for best in [cost * 0.5, cost - 1e-9, cost, cost + 1e-9, cost * 1.5 + 1.0] {
+                    for gate in [0.0, 2.0 * (3.0 + 1e-9 * (best.abs() + 3.0))] {
+                        for over_floor in [f64::NEG_INFINITY, 0.25 * c, 0.5 * c, 2.0 * c] {
+                            abandons.push(Abandon::new(base, best, cubic_floor, gate, over_floor));
+                        }
+                    }
+                }
+            }
+            for over_floor in [0.1 * c, 0.5 * c, 3.0 * c] {
+                abandons.push(Abandon::over_only(over_floor));
+            }
+            let angles = [t0.angle(), t1.angle()];
+            for ab in &abandons {
+                let want =
+                    best_cubic_bounded_reference(pts, sigma, s, i, j, t0, t1, angles, raw, ab);
+                let got = best_cubic_bounded(pts, sigma, s, i, j, t0, t1, angles, raw, ab);
+                assert_eq!(fit_bits(want), fit_bits(got), "span {i}..{j}, {ab:?}");
+                compared += 1;
+            }
+        }
+        let skipped = REPEATS_SKIPPED.with(|c| c.get()) - before;
+        assert!(
+            compared > 10_000 && skipped > 1000,
+            "{compared} compared, {skipped} skipped"
         );
     }
 }

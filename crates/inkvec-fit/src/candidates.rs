@@ -253,6 +253,35 @@ impl Arms {
     pub(crate) fn iter(&self) -> impl Iterator<Item = (f64, f64)> + '_ {
         self.items[..self.len].iter().copied()
     }
+
+    /// Whether pair `k` equals an earlier pair bit for bit.
+    ///
+    /// The quartic's roots often collapse onto the same pair: every negative root becomes
+    /// `(0, sin θ0 / sin(θ0+θ1))` and every root with a non-positive `d1` becomes
+    /// `(sin θ1 / sin(θ0+θ1), 0)` (see [`arms_from_moments`]). Such a repeat is the same
+    /// cubic, so the same residual, and scoring it again cannot change what the scorers
+    /// keep: [`best_cubic`] replaces its best only on a strictly smaller residual, and
+    /// [`best_cubic_bounded`]'s partial sums, compared against a best that can only have
+    /// fallen since, end the repeat the way they ended the original or earlier, never in
+    /// a way the original did not already record (the proof is at that function).
+    #[inline]
+    pub(crate) fn repeats(&self, k: usize) -> bool {
+        let (d0, d1) = self.items[k];
+        let same = self.items[..k]
+            .iter()
+            .any(|&(a, b)| a.to_bits() == d0.to_bits() && b.to_bits() == d1.to_bits());
+        #[cfg(test)]
+        if same {
+            REPEATS_SKIPPED.with(|c| c.set(c.get() + 1));
+        }
+        same
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Repeated arm pairs the scorers skipped, for the tests that check the skip is taken.
+    pub(crate) static REPEATS_SKIPPED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 /// Levien's quartic: arm lengths of the G1 cubics matching signed area and x-moment on
@@ -889,8 +918,10 @@ pub(crate) fn best_cubic(
         .then(|| CubicSamples::new(pts, sigma, s, i, j))
         .flatten();
     let mut best: Option<(f64, f64, f64)> = None;
-    for (d0, d1) in arms_from_moments(fr.th0, fr.th1, fr.area, fr.mx).iter() {
-        if d0 > MAX_ARM || d1 > MAX_ARM {
+    let arms = arms_from_moments(fr.th0, fr.th1, fr.area, fr.mx);
+    for (k, (d0, d1)) in arms.iter().enumerate() {
+        // A repeated pair is the same cubic: its residual cannot be strictly smaller.
+        if d0 > MAX_ARM || d1 > MAX_ARM || arms.repeats(k) {
             continue;
         }
         let cb = Cubic::from_arms(pts[i], pts[j], t0, t1, fr.chord, d0, d1);
@@ -1215,7 +1246,8 @@ pub(crate) fn try_arc(
 
     let large_arc = turn > std::f64::consts::PI;
     let radius = 0.5 * (start.dist(c) + end.dist(c));
-    let (drawn_c, drawn_r, _, _) = crate::curves::arc_center(start, radius, large_arc, ccw, end);
+    let (drawn_c, drawn_r) =
+        crate::curves::arc_center_and_radius(start, radius, large_arc, ccw, end);
     let chi2 = pre.residual_about(i, j, drawn_c, drawn_r);
     Some(ArcSpan {
         cost: 0.5 * chi2 + cfg.lambda * crate::cost::arc_params() + dev,
@@ -1228,6 +1260,7 @@ pub(crate) fn try_arc(
 }
 
 /// An elliptical arc fitted to one span.
+#[derive(Debug, Clone, Copy)]
 pub(crate) struct EllipseSpan {
     /// `½·χ² + λ·PARAMS_ELLIPTICAL_ARC + end breaks`, nats.
     pub(crate) cost: f64,
@@ -1280,6 +1313,15 @@ pub(crate) fn ellipse_sampson_chi2(
     sum
 }
 
+/// Whether [`try_ellipse`] fits anything to the span `(i, j)`: at least 24 points, and a
+/// length that is a multiple of 16 (see there).
+#[inline]
+pub(crate) fn ellipse_span_tried(i: usize, j: usize) -> bool {
+    const MIN_POINTS: usize = 24;
+    const LENGTH_STRIDE: usize = 16;
+    j >= i + MIN_POINTS && (j - i).is_multiple_of(LENGTH_STRIDE)
+}
+
 /// Fit an elliptical arc to the span `(i, j)` and cost it, or refuse it.
 ///
 /// Only spans of at least 24 points whose length is a multiple of 16 are tried: the
@@ -1310,9 +1352,7 @@ pub(crate) fn try_ellipse(
     joins_at_ends: bool,
 ) -> Option<EllipseSpan> {
     const MAX_ASPECT: f64 = 12.0;
-    const MIN_POINTS: usize = 24;
-    const LENGTH_STRIDE: usize = 16;
-    if j < i + MIN_POINTS || !(j - i).is_multiple_of(LENGTH_STRIDE) {
+    if !ellipse_span_tried(i, j) {
         return None;
     }
     let span_pts = &pts[i..=j];

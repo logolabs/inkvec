@@ -133,7 +133,62 @@ impl PieceTree {
         let top = self.levels.len().checked_sub(1)?;
         let mut best: Option<Near> = None;
         let mut bound2 = max_d * max_d;
-        // (level, index) of the nodes still to visit; at most two per level are pending.
+        // (level, index, box distance²) of the nodes still to visit; at most two per level
+        // are pending, and a level halves the one below, so a fixed array holds them. Each
+        // box's distance is measured once, when it is pushed (the nearer-child test needs
+        // it then), and read back when it is popped: the same pure function of the same
+        // box and point, so the same bits as measuring it again, against whatever bound
+        // holds by then.
+        const CAP: usize = 2 * (usize::BITS as usize) + 2;
+        debug_assert!(2 * self.levels.len() + 2 <= CAP);
+        let mut stack = [(0usize, 0usize, 0.0f64); CAP];
+        stack[0] = (top, 0, self.levels[top][0].dist2(q));
+        let mut len = 1;
+        while len > 0 {
+            len -= 1;
+            let (lv, i, d2) = stack[len];
+            if d2 > bound2 {
+                continue;
+            }
+            if lv == 0 {
+                let end = (LEAF * (i + 1)).min(self.a.len());
+                for k in LEAF * i..end {
+                    let (d, u, p) = point_segment(q, self.a[k], self.b[k]);
+                    if d * d <= bound2 && best.is_none_or(|b| d < b.d) {
+                        best = Some(Near { d, seg: k, u, p });
+                        bound2 = d * d;
+                    }
+                }
+                continue;
+            }
+            let below = &self.levels[lv - 1];
+            let (c0, c1) = (2 * i, 2 * i + 1);
+            if c1 >= below.len() {
+                stack[len] = (lv - 1, c0, below[c0].dist2(q));
+                len += 1;
+                continue;
+            }
+            // Push the farther child first so the nearer one is searched first.
+            let (d0, d1) = (below[c0].dist2(q), below[c1].dist2(q));
+            if d0 <= d1 {
+                stack[len] = (lv - 1, c1, d1);
+                stack[len + 1] = (lv - 1, c0, d0);
+            } else {
+                stack[len] = (lv - 1, c0, d0);
+                stack[len + 1] = (lv - 1, c1, d1);
+            }
+            len += 2;
+        }
+        best
+    }
+
+    /// [`Self::nearest`] as it was, measuring each box again when it is popped and
+    /// keeping the pending nodes in a `Vec`.
+    #[cfg(test)]
+    fn nearest_reference(&self, q: Point, max_d: f64) -> Option<Near> {
+        let top = self.levels.len().checked_sub(1)?;
+        let mut best: Option<Near> = None;
+        let mut bound2 = max_d * max_d;
         let mut stack: Vec<(usize, usize)> = Vec::with_capacity(2 * self.levels.len() + 2);
         stack.push((top, 0));
         while let Some((lv, i)) = stack.pop() {
@@ -157,7 +212,6 @@ impl PieceTree {
                 stack.push((lv - 1, c0));
                 continue;
             }
-            // Push the farther child first so the nearer one is searched first.
             if below[c0].dist2(q) <= below[c1].dist2(q) {
                 stack.push((lv - 1, c1));
                 stack.push((lv - 1, c0));
@@ -215,6 +269,57 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The query with box distances kept from the push is the old query bit for bit:
+    /// the same distance, piece, parameter and foot, ties included (repeated and reversed
+    /// pieces), every reach, trees of one leaf to many levels with odd-sized levels.
+    #[test]
+    fn kept_box_distances_find_what_the_old_query_found_bit_for_bit() {
+        let mut st = 7u64;
+        let mut rnd = || {
+            st = st
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (st >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let mut found = 0usize;
+        for n in [1usize, 7, 8, 9, 17, 100, 333, 1000] {
+            let mut segs = Vec::new();
+            let mut prev = Point::new(50.0 * rnd(), 50.0 * rnd());
+            while segs.len() < n {
+                let next = Point::new(prev.x + 4.0 * rnd() - 2.0, prev.y + 4.0 * rnd() - 2.0);
+                segs.push((prev, next));
+                if rnd() < 0.1 {
+                    segs.push((next, prev));
+                }
+                if rnd() < 0.1 {
+                    segs.push((prev, next));
+                }
+                prev = next;
+            }
+            let tree = PieceTree::new(&segs);
+            for _ in 0..2000 {
+                let q = Point::new(70.0 * rnd() - 10.0, 70.0 * rnd() - 10.0);
+                for max_d in [0.0, 0.5, 3.0, 30.0, f64::INFINITY] {
+                    let (a, b) = (tree.nearest(q, max_d), tree.nearest_reference(q, max_d));
+                    let key = |n: Option<Near>| {
+                        n.map(|n| {
+                            (
+                                n.d.to_bits(),
+                                n.seg,
+                                n.u.to_bits(),
+                                n.p.x.to_bits(),
+                                n.p.y.to_bits(),
+                            )
+                        })
+                    };
+                    found += usize::from(a.is_some());
+                    assert_eq!(key(a), key(b), "{n} {q:?} {max_d}");
+                }
+            }
+        }
+        assert!(found > 20_000);
     }
 
     #[test]

@@ -64,7 +64,21 @@ impl EllipseFit {
     /// centre of an eccentric ellipse `f` has several roots and Newton may settle on a
     /// local rather than the nearest foot; fits never have their points there.
     pub fn contact(&self, p: Point) -> (f64, f64, Vec2) {
-        let (s, c) = self.angle.det_sin_cos();
+        let (d, t, n, _) = self.contact_rotated(p, self.angle.det_sin_cos());
+        (d, t, n)
+    }
+
+    /// [`Self::contact`] with the rotation's `(sin, cos)` of `angle` supplied by a caller
+    /// that projects many points onto the same ellipse, and also returning `(sin t, cos t)`
+    /// of the contact angle, which it computes anyway: the same values, so the same
+    /// results bit for bit, without two `sincos` per point.
+    #[inline]
+    pub(crate) fn contact_rotated(
+        &self,
+        p: Point,
+        rot: (f64, f64),
+    ) -> (f64, f64, Vec2, (f64, f64)) {
+        let (s, c) = rot;
         let (dx, dy) = (p.x - self.c.x, p.y - self.c.y);
         let q = Vec2 {
             x: c * dx + s * dy,
@@ -73,8 +87,12 @@ impl EllipseFit {
         let (rx, ry) = (self.rx, self.ry);
         let mut t = (rx * q.y).det_atan2(ry * q.x);
         let k = rx * rx - ry * ry;
+        // The last `(t, sin t, cos t)` Newton evaluated: converged Newton usually ends on
+        // a step too small to move `t`, and then the closing `sincos` is this one.
+        let mut last: Option<(u64, f64, f64)> = None;
         for _ in 0..12 {
             let (st, ct) = t.det_sin_cos();
+            last = Some((t.to_bits(), st, ct));
             let f = -rx * q.x * st + ry * q.y * ct + k * st * ct;
             let df = -rx * q.x * ct - ry * q.y * st + k * (ct * ct - st * st);
             if df.abs() < 1e-300 {
@@ -87,7 +105,15 @@ impl EllipseFit {
                 break;
             }
         }
-        let (st, ct) = t.det_sin_cos();
+        let (st, ct) = match last {
+            // The same bits (`==` would equate ±0, whose sines differ), the same values.
+            Some((bits, st, ct)) if bits == t.to_bits() => {
+                #[cfg(test)]
+                SINCOS_REUSED.with(|c| c.set(c.get() + 1));
+                (st, ct)
+            }
+            _ => t.det_sin_cos(),
+        };
         let ex = Vec2 {
             x: rx * ct,
             y: ry * st,
@@ -106,8 +132,15 @@ impl EllipseFit {
             };
         }
         let d = (q.x - ex.x) * n.x + (q.y - ex.y) * n.y;
-        (d, t, n)
+        (d, t, n, (st, ct))
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Contacts whose closing `sincos` was Newton's last, for the test that checks the
+    /// reuse is taken.
+    static SINCOS_REUSED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Weighted sum of squared orthogonal distances from `pts` to the ellipse.
@@ -116,10 +149,11 @@ impl EllipseFit {
 /// (`super::weights`); dimensionless.
 pub fn ellipse_chi2(pts: &[Point], sigma: &[f64], e: &EllipseFit) -> f64 {
     let w = weights(sigma, pts.len());
+    let rot = e.angle.det_sin_cos();
     pts.iter()
         .zip(&w)
         .map(|(p, wk)| {
-            let d = e.contact(*p).0;
+            let d = e.contact_rotated(*p, rot).0;
             wk * d * d
         })
         .sum()
@@ -241,17 +275,39 @@ pub(crate) fn taubin_ellipse_with_residual(
     pts: &[Point],
     sigma: &[f64],
 ) -> Option<(EllipseFit, f64)> {
-    let n = pts.len();
-    if n < 6 {
+    if pts.len() < 6 {
         return None;
     }
+    TAUBIN_BUFFERS.with_borrow_mut(|(w, rows)| taubin_in(pts, sigma, w, rows))
+}
+
+thread_local! {
+    /// The weights and lifted rows [`taubin_ellipse_with_residual`] fills per call, kept
+    /// between calls instead of allocated each time: the multi-model scan asks it of
+    /// hundreds of thousands of spans.
+    static TAUBIN_BUFFERS: std::cell::RefCell<(Vec<f64>, Vec<[f64; 5]>)> =
+        const { std::cell::RefCell::new((Vec::new(), Vec::new())) };
+}
+
+/// [`taubin_ellipse_with_residual`] for at least six points, its weights and rows written
+/// into `w` and `rows` (cleared first): the same values as the freshly collected vectors,
+/// so the same sums.
+fn taubin_in(
+    pts: &[Point],
+    sigma: &[f64],
+    w: &mut Vec<f64>,
+    rows: &mut Vec<[f64; 5]>,
+) -> Option<(EllipseFit, f64)> {
+    let n = pts.len();
     // Each point's weight and lifted row are computed once and reused by every pass
     // below, instead of once per pass: the same values, so the same sums.
-    let w: Vec<f64> = (0..n).map(|k| weight_at(sigma, k)).collect();
+    w.clear();
+    w.extend((0..n).map(|k| weight_at(sigma, k)));
+    let w: &[f64] = w;
     let mut sw = 0.0;
     let mut mx = 0.0;
     let mut my = 0.0;
-    for (p, &wk) in pts.iter().zip(&w) {
+    for (p, &wk) in pts.iter().zip(w) {
         sw += wk;
         mx += p.x * wk;
         my += p.y * wk;
@@ -262,7 +318,7 @@ pub(crate) fn taubin_ellipse_with_residual(
     mx /= sw;
     my /= sw;
     let mut var = 0.0;
-    for (p, &wk) in pts.iter().zip(&w) {
+    for (p, &wk) in pts.iter().zip(w) {
         var += wk * ((p.x - mx).powi(2) + (p.y - my).powi(2));
     }
     let scale = (var / sw).sqrt();
@@ -270,15 +326,14 @@ pub(crate) fn taubin_ellipse_with_residual(
         return None;
     }
 
-    let rows: Vec<[f64; 5]> = pts
-        .iter()
-        .map(|p| {
-            let (u, v) = ((p.x - mx) / scale, (p.y - my) / scale);
-            [u * u, u * v, v * v, u, v]
-        })
-        .collect();
+    rows.clear();
+    rows.extend(pts.iter().map(|p| {
+        let (u, v) = ((p.x - mx) / scale, (p.y - my) / scale);
+        [u * u, u * v, v * v, u, v]
+    }));
+    let rows: &[[f64; 5]] = rows;
     let mut mean = [0.0f64; 5];
-    for (row, &wk) in rows.iter().zip(&w) {
+    for (row, &wk) in rows.iter().zip(w) {
         for a in 0..5 {
             mean[a] += wk * row[a];
         }
@@ -286,26 +341,7 @@ pub(crate) fn taubin_ellipse_with_residual(
     for m in &mut mean {
         *m /= sw;
     }
-    let mut cov = [[0.0f64; 5]; 5];
-    let mut nrm = [[0.0f64; 5]; 5];
-    for (row, &wk) in rows.iter().zip(&w) {
-        let (u, v) = (row[3], row[4]);
-        let gx = [2.0 * u, v, 0.0, 1.0, 0.0];
-        let gy = [0.0, u, 2.0 * v, 0.0, 1.0];
-        let d = [
-            row[0] - mean[0],
-            row[1] - mean[1],
-            row[2] - mean[2],
-            row[3] - mean[3],
-            row[4] - mean[4],
-        ];
-        for a in 0..5 {
-            for b in 0..5 {
-                cov[a][b] += wk * d[a] * d[b];
-                nrm[a][b] += wk * (gx[a] * gx[b] + gy[a] * gy[b]);
-            }
-        }
-    }
+    let (cov, nrm) = taubin_scatter(rows, w, &mean);
     let (theta, mu) = gen_eigen_5(&cov, &nrm)?;
     let f = -(0..5).map(|k| mean[k] * theta[k]).sum::<f64>();
     let (c, r1, r2, angle) =
@@ -323,6 +359,89 @@ pub(crate) fn taubin_ellipse_with_residual(
         chi2: f64::INFINITY,
     };
     Some((fit, mu * scale * scale * sw))
+}
+
+/// Taubin's two scatter matrices of the lifted rows `[u², uv, v², u, v]` (weights `w`,
+/// weighted means `mean`): `cov = Σ w·d·dᵀ` of the centred rows and `nrm = Σ w·(gx·gxᵀ +
+/// gy·gyᵀ)` of the gradients `gx = [2u, v, 0, 1, 0]`, `gy = [0, u, 2v, 0, 1]`.
+///
+/// `nrm` is summed only where the gradients are not structurally zero, and only once per
+/// symmetric pair, then mirrored: the same bits as the full 5×5 sum ([`taubin_scatter_full`]),
+/// for finite rows. Each entry's term `gx[a]·gx[b] + gy[a]·gy[b]` is commutative in `a`, `b`
+/// (so the two triangles are equal), a product by 1 is exact, and a product by 0 is a
+/// signed zero, which leaves a non-zero sum unchanged and gives a zero sum the sign of the
+/// other product; an accumulator that starts at +0 under round-to-nearest is never −0, so
+/// a zero term, whatever its sign, never changes it. The four entries with no non-zero
+/// product stay +0. A row whose `2u` or `2v` is not finite (where `∞·0` is NaN) takes the full
+/// sum, so it too is unchanged; so does every row after it.
+fn taubin_scatter(rows: &[[f64; 5]], w: &[f64], mean: &[f64; 5]) -> ([[f64; 5]; 5], [[f64; 5]; 5]) {
+    let mut cov = [[0.0f64; 5]; 5];
+    // The lower triangle's non-zero entries: (0,0) (1,0) (1,1) (2,1) (2,2) (3,0) (3,1)
+    // (3,3) (4,1) (4,2) (4,4).
+    let mut n = [0.0f64; 11];
+    let mut full: Option<[[f64; 5]; 5]> = None;
+    for (row, &wk) in rows.iter().zip(w) {
+        let (u, v) = (row[3], row[4]);
+        let d = [
+            row[0] - mean[0],
+            row[1] - mean[1],
+            row[2] - mean[2],
+            row[3] - mean[3],
+            row[4] - mean[4],
+        ];
+        for a in 0..5 {
+            for b in 0..5 {
+                cov[a][b] += wk * d[a] * d[b];
+            }
+        }
+        let (u2, v2) = (2.0 * u, 2.0 * v);
+        if !(u2.is_finite() && v2.is_finite()) || full.is_some() {
+            let nrm = full.get_or_insert_with(|| mirror_scatter(&n));
+            let gx = [2.0 * u, v, 0.0, 1.0, 0.0];
+            let gy = [0.0, u, 2.0 * v, 0.0, 1.0];
+            for a in 0..5 {
+                for b in 0..5 {
+                    nrm[a][b] += wk * (gx[a] * gx[b] + gy[a] * gy[b]);
+                }
+            }
+            continue;
+        }
+        n[0] += wk * (u2 * u2);
+        n[1] += wk * (v * u2);
+        n[2] += wk * (v * v + u * u);
+        n[3] += wk * (v2 * u);
+        n[4] += wk * (v2 * v2);
+        n[5] += wk * u2;
+        n[6] += wk * v;
+        n[7] += wk;
+        n[8] += wk * u;
+        n[9] += wk * v2;
+        n[10] += wk;
+    }
+    (cov, full.unwrap_or_else(|| mirror_scatter(&n)))
+}
+
+/// The symmetric 5×5 `nrm` of [`taubin_scatter`] from its eleven non-zero lower entries.
+fn mirror_scatter(n: &[f64; 11]) -> [[f64; 5]; 5] {
+    let mut m = [[0.0f64; 5]; 5];
+    let at = [
+        (0, 0),
+        (1, 0),
+        (1, 1),
+        (2, 1),
+        (2, 2),
+        (3, 0),
+        (3, 1),
+        (3, 3),
+        (4, 1),
+        (4, 2),
+        (4, 4),
+    ];
+    for (&(a, b), &x) in at.iter().zip(n) {
+        m[a][b] = x;
+        m[b][a] = x;
+    }
+    m
 }
 
 /// Orthogonal-distance ellipse fit (Ahn et al. 2001).
@@ -477,11 +596,11 @@ fn refine_ellipse(pts: &[Point], sigma: &[f64], init: EllipseFit) -> Option<Elli
         let mut jtr = vec![0.0; 5];
         let mut chi2 = 0.0;
         for (pt, wk) in pts.iter().zip(&w) {
-            let (d, t, n) = e.contact(*pt);
+            // The contact's own `sin t, cos t`, which are `t.det_sin_cos()`.
+            let (d, _, n, (st, ct)) = e.contact_rotated(*pt, (s, c));
             if !d.is_finite() {
                 return None;
             }
-            let (st, ct) = t.det_sin_cos();
             let nw = Vec2 {
                 x: c * n.x - s * n.y,
                 y: s * n.x + c * n.y,
@@ -507,9 +626,10 @@ fn refine_ellipse(pts: &[Point], sigma: &[f64], init: EllipseFit) -> Option<Elli
             angle: p[4],
             chi2: 0.0,
         };
+        let rot = e.angle.det_sin_cos();
         let mut chi2 = 0.0;
         for (pt, wk) in pts.iter().zip(&w) {
-            let (d, _, _) = e.contact(*pt);
+            let (d, _, _, _) = e.contact_rotated(*pt, rot);
             if !d.is_finite() {
                 return None;
             }
@@ -855,5 +975,348 @@ mod tests {
         assert!((d - 2.0).abs() < 1e-6);
         assert!(t.abs() < 1e-6);
         assert!((n.x - 1.0).abs() < 1e-6);
+    }
+
+    /// `contact` as it was before the rotation's `sincos` was hoisted and the closing one
+    /// reused: the reference the tests hold the new code to.
+    fn contact_reference(e: &EllipseFit, p: Point) -> (f64, f64, Vec2) {
+        let (s, c) = e.angle.det_sin_cos();
+        let (dx, dy) = (p.x - e.c.x, p.y - e.c.y);
+        let q = Vec2 {
+            x: c * dx + s * dy,
+            y: -s * dx + c * dy,
+        };
+        let (rx, ry) = (e.rx, e.ry);
+        let mut t = (rx * q.y).det_atan2(ry * q.x);
+        let k = rx * rx - ry * ry;
+        for _ in 0..12 {
+            let (st, ct) = t.det_sin_cos();
+            let f = -rx * q.x * st + ry * q.y * ct + k * st * ct;
+            let df = -rx * q.x * ct - ry * q.y * st + k * (ct * ct - st * st);
+            if df.abs() < 1e-300 {
+                break;
+            }
+            let step = f / df;
+            let step = step.clamp(-0.5, 0.5);
+            t -= step;
+            if step.abs() < 1e-13 {
+                break;
+            }
+        }
+        let (st, ct) = t.det_sin_cos();
+        let ex = Vec2 {
+            x: rx * ct,
+            y: ry * st,
+        };
+        let mut n = Vec2 {
+            x: ry * ct,
+            y: rx * st,
+        };
+        let nn = n.norm();
+        if nn < 1e-300 {
+            n = Vec2 { x: 1.0, y: 0.0 };
+        } else {
+            n = Vec2 {
+                x: n.x / nn,
+                y: n.y / nn,
+            };
+        }
+        let d = (q.x - ex.x) * n.x + (q.y - ex.y) * n.y;
+        (d, t, n)
+    }
+
+    /// `refine_ellipse` as it was: `contact` per point, and `sin t, cos t` recomputed.
+    fn refine_ellipse_reference(
+        pts: &[Point],
+        sigma: &[f64],
+        init: EllipseFit,
+    ) -> Option<EllipseFit> {
+        let w = weights(sigma, pts.len());
+        let at = |p: &[f64]| EllipseFit {
+            c: Point::new(p[0], p[1]),
+            rx: p[2],
+            ry: p[3],
+            angle: p[4],
+            chi2: 0.0,
+        };
+        let eval = |p: &[f64]| -> Option<(f64, Vec<Vec<f64>>, Vec<f64>)> {
+            let e = at(p);
+            let (s, c) = e.angle.det_sin_cos();
+            let mut jtj = vec![vec![0.0; 5]; 5];
+            let mut jtr = vec![0.0; 5];
+            let mut chi2 = 0.0;
+            for (pt, wk) in pts.iter().zip(&w) {
+                let (d, t, n) = contact_reference(&e, *pt);
+                if !d.is_finite() {
+                    return None;
+                }
+                let (st, ct) = t.det_sin_cos();
+                let nw = Vec2 {
+                    x: c * n.x - s * n.y,
+                    y: s * n.x + c * n.y,
+                };
+                let (ex, ey) = (e.rx * ct, e.ry * st);
+                let j = [-nw.x, -nw.y, -n.x * ct, -n.y * st, n.x * ey - n.y * ex];
+                chi2 += wk * d * d;
+                for a in 0..5 {
+                    jtr[a] += wk * j[a] * d;
+                    for b in 0..5 {
+                        jtj[a][b] += wk * j[a] * j[b];
+                    }
+                }
+            }
+            Some((chi2, jtj, jtr))
+        };
+        let cost = |p: &[f64]| -> Option<f64> {
+            let e = at(p);
+            let mut chi2 = 0.0;
+            for (pt, wk) in pts.iter().zip(&w) {
+                let (d, _, _) = contact_reference(&e, *pt);
+                if !d.is_finite() {
+                    return None;
+                }
+                chi2 += wk * d * d;
+            }
+            Some(chi2)
+        };
+        let project = |p: &mut [f64]| {
+            p[2] = p[2].abs().max(1e-3);
+            p[3] = p[3].abs().max(1e-3);
+        };
+        let p0 = vec![init.c.x, init.c.y, init.rx, init.ry, init.angle];
+        let (p, chi2) = levenberg_marquardt(p0, 200, cost, eval, project)?;
+        let (mut rx, mut ry, mut angle) = (p[2], p[3], p[4]);
+        if rx < ry {
+            std::mem::swap(&mut rx, &mut ry);
+            angle += PI / 2.0;
+        }
+        Some(EllipseFit {
+            c: Point::new(p[0], p[1]),
+            rx,
+            ry,
+            angle: canonical_angle(angle),
+            chi2,
+        })
+    }
+
+    fn fit_bits(e: Option<EllipseFit>) -> Option<[u64; 6]> {
+        e.map(|e| [e.c.x, e.c.y, e.rx, e.ry, e.angle, e.chi2].map(f64::to_bits))
+    }
+
+    /// The hoisted rotation and the reused closing `sincos` leave every contact, every
+    /// orthogonal fit and every χ² bit for bit as they were: on noisy arcs of random
+    /// ellipses, circles (where Newton starts exact), points at and near the centre, and
+    /// signed zeros. The reuse must actually be taken, and also skipped.
+    #[test]
+    fn hoisted_contact_and_refine_are_bit_for_bit() {
+        let mut st = 23u64;
+        let mut rnd = || {
+            st = st
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (st >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let (mut reused, mut recomputed) = (0usize, 0usize);
+        for case in 0..400 {
+            let circle = case % 5 == 0;
+            let rx = 1.0 + 40.0 * rnd();
+            let ry = if circle { rx } else { 0.5 + 30.0 * rnd() };
+            let e = EllipseFit {
+                c: Point::new(50.0 * rnd() - 25.0, 50.0 * rnd() - 25.0),
+                rx,
+                ry,
+                angle: if case % 7 == 0 {
+                    -0.0
+                } else {
+                    4.0 * rnd() - 2.0
+                },
+                chi2: 0.0,
+            };
+            let n = 6 + case % 50;
+            let sweep = 0.4 + 6.0 * rnd();
+            let noise = [0.0, 0.05, 0.6, 3.0][case % 4];
+            let mut pts: Vec<Point> = (0..n)
+                .map(|k| {
+                    let t = sweep * k as f64 / n as f64;
+                    let (x, y) = (e.rx * t.cos(), e.ry * t.sin());
+                    let (s, c) = e.angle.sin_cos();
+                    Point::new(
+                        e.c.x + c * x - s * y + noise * (rnd() - 0.5),
+                        e.c.y + s * x + c * y + noise * (rnd() - 0.5),
+                    )
+                })
+                .collect();
+            if case % 3 == 0 {
+                pts.push(e.c);
+                pts.push(Point::new(e.c.x + 1e-9, e.c.y - 0.0));
+            }
+            let rot = e.angle.det_sin_cos();
+            for &p in &pts {
+                let (d, t, nrm) = contact_reference(&e, p);
+                let before = SINCOS_REUSED.with(|c| c.get());
+                let (d2, t2, n2, (s2, c2)) = e.contact_rotated(p, rot);
+                if SINCOS_REUSED.with(|c| c.get()) > before {
+                    reused += 1;
+                } else {
+                    recomputed += 1;
+                }
+                let want = [d, t, nrm.x, nrm.y].map(f64::to_bits);
+                assert_eq!(want, [d2, t2, n2.x, n2.y].map(f64::to_bits), "case {case}");
+                let (sw, cw) = t.det_sin_cos();
+                assert_eq!((sw.to_bits(), cw.to_bits()), (s2.to_bits(), c2.to_bits()));
+                let (d3, t3, n3) = e.contact(p);
+                assert_eq!(want, [d3, t3, n3.x, n3.y].map(f64::to_bits), "case {case}");
+            }
+            let sigma: Vec<f64> = (0..pts.len()).map(|_| 0.05 + rnd()).collect();
+            let chi2_ref: f64 = {
+                let w = weights(&sigma, pts.len());
+                pts.iter()
+                    .zip(&w)
+                    .map(|(p, wk)| {
+                        let d = contact_reference(&e, *p).0;
+                        wk * d * d
+                    })
+                    .sum()
+            };
+            assert_eq!(ellipse_chi2(&pts, &sigma, &e).to_bits(), chi2_ref.to_bits());
+            let start = EllipseFit {
+                c: Point::new(e.c.x + rnd() - 0.5, e.c.y + rnd() - 0.5),
+                rx: e.rx * (0.8 + 0.4 * rnd()),
+                ry: e.ry * (0.8 + 0.4 * rnd()),
+                angle: e.angle + 0.3 * (rnd() - 0.5),
+                chi2: f64::INFINITY,
+            };
+            assert_eq!(
+                fit_bits(refine_ellipse(&pts, &sigma, start)),
+                fit_bits(refine_ellipse_reference(&pts, &sigma, start)),
+                "case {case}"
+            );
+        }
+        // Both ways out of Newton occur: a last step too small to move `t` (the reuse),
+        // and one that moved it or ran out of iterations.
+        assert!(reused > 50 && recomputed > 50, "{reused} / {recomputed}");
+    }
+
+    /// Taubin's scatter matrices as they were summed before: every entry of both, in full.
+    fn taubin_scatter_full(
+        rows: &[[f64; 5]],
+        w: &[f64],
+        mean: &[f64; 5],
+    ) -> ([[f64; 5]; 5], [[f64; 5]; 5]) {
+        let mut cov = [[0.0f64; 5]; 5];
+        let mut nrm = [[0.0f64; 5]; 5];
+        for (row, &wk) in rows.iter().zip(w) {
+            let (u, v) = (row[3], row[4]);
+            let gx = [2.0 * u, v, 0.0, 1.0, 0.0];
+            let gy = [0.0, u, 2.0 * v, 0.0, 1.0];
+            let d = [
+                row[0] - mean[0],
+                row[1] - mean[1],
+                row[2] - mean[2],
+                row[3] - mean[3],
+                row[4] - mean[4],
+            ];
+            for a in 0..5 {
+                for b in 0..5 {
+                    cov[a][b] += wk * d[a] * d[b];
+                    nrm[a][b] += wk * (gx[a] * gx[b] + gy[a] * gy[b]);
+                }
+            }
+        }
+        (cov, nrm)
+    }
+
+    /// The specialised scatter is the full one bit for bit, on ordinary rows, on rows with
+    /// signed zeros and zero weights, and on rows that overflow or are not finite (which
+    /// switch it to the full sum part-way).
+    /// The kept buffers give what fresh vectors give, bit for bit, call after call, longer
+    /// spans before shorter ones so stale entries sit past each new length.
+    #[test]
+    fn kept_taubin_buffers_are_fresh_vectors_bit_for_bit() {
+        let mut st = 3u64;
+        let mut rnd = || {
+            st = st
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (st >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let mut fitted = 0;
+        for case in 0..400 {
+            let n = [200, 6, 90, 7, 33][case % 5];
+            let (rx, ry, sweep) = (5.0 + 40.0 * rnd(), 3.0 + 30.0 * rnd(), 0.5 + 6.0 * rnd());
+            let pts: Vec<Point> = (0..n)
+                .map(|k| {
+                    let t = sweep * k as f64 / n as f64;
+                    Point::new(
+                        rx * t.cos() + 0.3 * (rnd() - 0.5),
+                        ry * t.sin() + 0.3 * (rnd() - 0.5),
+                    )
+                })
+                .collect();
+            let sigma: Vec<f64> = (0..if case % 7 == 0 { 0 } else { n })
+                .map(|_| 0.05 + rnd())
+                .collect();
+            let kept = taubin_ellipse_with_residual(&pts, &sigma);
+            let fresh = taubin_in(&pts, &sigma, &mut Vec::new(), &mut Vec::new());
+            let key = |r: Option<(EllipseFit, f64)>| {
+                r.map(|(f, m)| [f.c.x, f.c.y, f.rx, f.ry, f.angle, f.chi2, m].map(f64::to_bits))
+            };
+            fitted += usize::from(fresh.is_some());
+            assert_eq!(key(kept), key(fresh), "case {case}");
+        }
+        assert!(fitted > 200);
+    }
+
+    #[test]
+    fn taubin_scatter_is_the_full_sum_bit_for_bit() {
+        let mut st = 77u64;
+        let mut rnd = || {
+            st = st
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (st >> 11) as f64 / (1u64 << 53) as f64 - 0.5
+        };
+        let bits = |m: [[f64; 5]; 5]| m.map(|r| r.map(f64::to_bits));
+        let mut fell_back = 0;
+        for case in 0..3000 {
+            let n = 1 + case % 40;
+            let odd = case % 10;
+            let rows: Vec<[f64; 5]> = (0..n)
+                .map(|k| {
+                    let pick = |x: f64| match (odd, k % 7) {
+                        (1, 0) => 0.0,
+                        (2, 1) => -0.0,
+                        (3, 2) => 1e308,
+                        (4, 3) => f64::INFINITY,
+                        (5, 4) => f64::NAN,
+                        (6, _) => x * 1e-160,
+                        _ => x,
+                    };
+                    let (u, v) = (pick(4.0 * rnd()), pick(4.0 * rnd()));
+                    [u * u, u * v, v * v, u, v]
+                })
+                .collect();
+            let w: Vec<f64> = (0..n)
+                .map(|k| {
+                    if odd == 7 && k % 3 == 0 {
+                        0.0
+                    } else {
+                        0.1 + 10.0 * rnd().abs()
+                    }
+                })
+                .collect();
+            let mean = std::array::from_fn(|a| rows.iter().map(|r| r[a]).sum::<f64>() / n as f64);
+            let (c1, n1) = taubin_scatter(&rows, &w, &mean);
+            let (c2, n2) = taubin_scatter_full(&rows, &w, &mean);
+            assert_eq!(bits(c1), bits(c2), "cov, case {case}");
+            assert_eq!(bits(n1), bits(n2), "nrm, case {case}");
+            if rows
+                .iter()
+                .any(|r| !(2.0 * r[3]).is_finite() || !(2.0 * r[4]).is_finite())
+            {
+                fell_back += 1;
+            }
+        }
+        assert!(fell_back > 100, "{fell_back}");
     }
 }

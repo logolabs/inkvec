@@ -664,6 +664,22 @@ impl<'a> StopProblem<'a> {
         } else {
             f64::INFINITY
         };
+        // Which side is short, and whether it is a sliver, rest on the two sides' counts
+        // alone; a knot that cuts no sliver is not rejected whatever the medians, so they
+        // are measured only for one that does. Counted with the same tests the residual
+        // pass below makes, so the same sides.
+        let mut count = [0usize; 2];
+        for j in 0..self.idx.len() {
+            if self.t[j] < lo_t || self.t[j] > hi_t {
+                continue;
+            }
+            count[usize::from(self.t[j] >= k)] += 1;
+        }
+        if count[usize::from(count[1] < count[0])] >= self.t.len() / 10 {
+            #[cfg(test)]
+            tests::NO_SLIVER.with(|c| c.set(c.get() + 1));
+            return false;
+        }
         let mut resid: [Vec<f64>; 2] = [Vec::new(), Vec::new()];
         for (j, &i) in self.idx.iter().enumerate() {
             if self.t[j] < lo_t || self.t[j] > hi_t {
@@ -694,6 +710,125 @@ impl<'a> StopProblem<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    thread_local! {
+        /// Knots the sliver test let through on the counts alone.
+        pub(super) static NO_SLIVER: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    impl StopProblem<'_> {
+        /// `cuts_a_misfit_sliver` as it was, every residual measured before the counts
+        /// were read.
+        fn cuts_a_misfit_sliver_reference(&self, pred: &[[f32; 3]], knots: &[f64], k: f64) -> bool {
+            let s = self.s;
+            let seg = knots.iter().position(|&q| q == k).expect("k is in knots");
+            let lo_t = if seg == 0 {
+                f64::NEG_INFINITY
+            } else {
+                knots[seg - 1]
+            };
+            let hi_t = if seg + 1 < knots.len() {
+                knots[seg + 1]
+            } else {
+                f64::INFINITY
+            };
+            let mut resid: [Vec<f64>; 2] = [Vec::new(), Vec::new()];
+            for (j, &i) in self.idx.iter().enumerate() {
+                if self.t[j] < lo_t || self.t[j] > hi_t {
+                    continue;
+                }
+                let p = pred[j];
+                let r = (0..3)
+                    .map(|q| (p[q] - s.srgb[i][q]).powi(2))
+                    .sum::<f32>()
+                    .sqrt() as f64;
+                resid[usize::from(self.t[j] >= k)].push(r);
+            }
+            let median = |v: &mut Vec<f64>| -> f64 {
+                if v.is_empty() {
+                    return 0.0;
+                }
+                let m = v.len() / 2;
+                v.select_nth_unstable_by(m, f64::total_cmp);
+                v[m]
+            };
+            let short = usize::from(resid[1].len() < resid[0].len());
+            let sliver = resid[short].len() < self.t.len() / 10;
+            let (m_short, m_long) = (median(&mut resid[short]), median(&mut resid[1 - short]));
+            sliver && m_short > MAX_SLIVER_MISFIT * m_long.max(1.0 / 255.0)
+        }
+    }
+
+    /// The sliver test that reads the counts first answers as the one that measured every
+    /// residual first, knot for knot: knots across the whole span and at its ends, single
+    /// and paired, against candidates that fit well and badly, with both answers and both
+    /// ways out reached.
+    #[test]
+    fn counting_first_rejects_the_same_slivers() {
+        let mut st = 9u64;
+        let w = 200;
+        let mut s = Samples {
+            px: Vec::new(),
+            x: Vec::new(),
+            y: Vec::new(),
+            srgb: Vec::new(),
+            lin: Vec::new(),
+        };
+        for y in 0..4 {
+            for x in 0..w {
+                let t = x as f64 / (w - 1) as f64;
+                let v = if t < 0.4 { 0.2 } else { 0.2 + 1.2 * (t - 0.4) } + 0.01 * lcg(&mut st);
+                let c = [v as f32, (0.5 * v) as f32, 0.3];
+                s.px.push(y * w + x);
+                s.x.push(x as f64);
+                s.y.push(y as f64);
+                s.srgb.push(c);
+                s.lin.push(to_lin(c));
+            }
+        }
+        let cols = s.colors(Interp::Srgb);
+        let model = FillModel::Linear {
+            p0: (0.0, 0.0),
+            p1: ((w - 1) as f64, 0.0),
+            c0: [0.2, 0.1, 0.3],
+            c1: [0.92, 0.46, 0.3],
+            interp: Interp::Srgb,
+            mids: vec![],
+        };
+        let p = StopProblem::new(&model, &s, &cols, Interp::Srgb, None).expect("problem");
+        let before = NO_SLIVER.with(|c| c.get());
+        let (mut yes, mut no) = (0usize, 0usize);
+        for c0 in [[0.2f32, 0.1, 0.3], [0.9, 0.9, 0.1], [0.0, 0.0, 0.0]] {
+            for mid in [0.02, 0.05, 0.08, 0.3, 0.5, 0.7, 0.92, 0.95, 0.98] {
+                let cand = model.with_stops(c0, vec![(mid, [0.5, 0.3, 0.3])], [0.92, 0.46, 0.3]);
+                let pred = p.predict(&cand);
+                for knots in [
+                    vec![mid],
+                    vec![0.01, mid],
+                    vec![mid, 0.99],
+                    vec![0.04, mid, 0.96],
+                ] {
+                    let mut knots = knots;
+                    knots.sort_by(f64::total_cmp);
+                    for &k in &knots {
+                        let a = p.cuts_a_misfit_sliver(&pred, &knots, k);
+                        assert_eq!(
+                            a,
+                            p.cuts_a_misfit_sliver_reference(&pred, &knots, k),
+                            "{knots:?} {k}"
+                        );
+                        if a {
+                            yes += 1
+                        } else {
+                            no += 1
+                        }
+                    }
+                }
+            }
+        }
+        let early = NO_SLIVER.with(|c| c.get()) - before;
+        assert!(yes > 0 && no > early && early > 10, "{yes} {no} {early}");
+    }
 
     /// The constant-size elimination is the general one, bit for bit, on random and on
     /// tridiagonal (the knot scan's) systems, singular ones included.

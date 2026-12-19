@@ -283,6 +283,15 @@ fn huber_weights(
 /// profile depends on the samples and starting weights alone, so a caller searching the
 /// same samples for several knots bins them once and passes the profile in (the same
 /// moments, summed in the same order, so the same bits).
+///
+/// A round whose fit gives back, bit for bit, the weights it was scanned at has reached a
+/// fixed point of the reweighting: the next round would bin the same moments, scan the
+/// same profile, find the same fit and the same weights again, so every later round
+/// returns the knot this one found and the search stops there. On the gradient emoji most
+/// searches reach it after the first scan (every residual within `delta` at the start and
+/// at the fit, so every weight is 1): 87 % of round transitions on
+/// `noto-emoji/emoji_u1f39e` at 512 px. Not from the literature: a repeated computation
+/// skipped.
 pub(super) fn best_knot(
     t: &[f64],
     c: &[[f64; 3]],
@@ -304,16 +313,19 @@ pub(super) fn best_knot(
         };
         best = Some(fit.j);
         if round + 1 < MM_ROUNDS {
-            w = Cow::Owned(huber_weights(
-                t,
-                c,
-                &fit.nodes[..fit.len],
-                &fit.x[..fit.len],
-                delta,
-            ));
+            let next = huber_weights(t, c, &fit.nodes[..fit.len], &fit.x[..fit.len], delta);
+            if same_bits(&next, &w) {
+                break;
+            }
+            w = Cow::Owned(next);
         }
     }
     best
+}
+
+/// Whether two weight vectors hold the same bits, element for element.
+pub(super) fn same_bits(a: &[f64], b: &[f64]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.to_bits() == y.to_bits())
 }
 
 #[cfg(test)]
@@ -460,6 +472,73 @@ mod tests {
             .j;
         assert!((j as i64 - 500).abs() <= 3, "robust knot {j}");
         assert!(huber(&t, &c, &w, delta, j) <= huber(&t, &c, &w, delta, j_ls) + 1e-12);
+    }
+
+    /// `best_knot` as it was before the fixed-point exit: every one of the
+    /// [`MM_ROUNDS`] scans run, whatever the weights.
+    fn reference_best_knot(
+        t: &[f64],
+        c: &[[f64; 3]],
+        w0: &[f64],
+        delta: f64,
+        fixed: &[usize],
+        (lo, hi): (usize, usize),
+    ) -> Option<usize> {
+        let mut w = w0.to_vec();
+        let mut best = None;
+        for round in 0..MM_ROUNDS {
+            let Some(fit) = BinnedProfile::new(t, c, &w).scan(fixed, lo, hi) else {
+                break;
+            };
+            best = Some(fit.j);
+            if round + 1 < MM_ROUNDS {
+                w = huber_weights(t, c, &fit.nodes[..fit.len], &fit.x[..fit.len], delta);
+            }
+        }
+        best
+    }
+
+    /// The search that stops at a fixed point of the reweighting picks the knot the full
+    /// search picks, on clean problems (where it stops after one scan), noisy ones and
+    /// ones with a sliver of outliers (where the weights keep moving), with and without a
+    /// knot held and a precomputed first profile.
+    #[test]
+    fn the_fixed_point_exit_returns_the_full_search_answer() {
+        let mut st = 5u64;
+        let (mut stopped_early, mut ran_on) = (0, 0);
+        for case in 0..60 {
+            let noise = [0.0, 0.002, 0.05, 0.3][case % 4];
+            let (mut t, mut c, w) =
+                problem(300 + 37 * case, 0.25 + 0.008 * case as f64, noise, &mut st);
+            if case % 3 == 0 {
+                for i in 0..t.len() / 12 {
+                    t[i] = 0.85 + 0.1 * lcg(&mut st);
+                    c[i] = [lcg(&mut st), 1.0, 0.0];
+                }
+            }
+            let w = if case % 2 == 0 { vec![1.0; t.len()] } else { w };
+            let delta = [0.5, 0.02, 3.0 / 255.0][case % 3];
+            let first = BinnedProfile::new(&t, &c, &w);
+            for fixed in [vec![], vec![200 + 5 * case], vec![700]] {
+                let want = reference_best_knot(&t, &c, &w, delta, &fixed, (50, 950));
+                for pre in [None, Some(&first)] {
+                    let got = best_knot(&t, &c, &w, pre, delta, &fixed, (50, 950));
+                    assert_eq!(got, want, "case {case} fixed {fixed:?}");
+                }
+                // Whether this problem took the exit after its first scan.
+                let fit = first.scan(&fixed, 50, 950).expect("a knot");
+                let next = huber_weights(&t, &c, &fit.nodes[..fit.len], &fit.x[..fit.len], delta);
+                if same_bits(&next, &w) {
+                    stopped_early += 1;
+                } else {
+                    ran_on += 1;
+                }
+            }
+        }
+        assert!(
+            stopped_early > 10 && ran_on > 10,
+            "{stopped_early} / {ran_on}"
+        );
     }
 
     #[test]

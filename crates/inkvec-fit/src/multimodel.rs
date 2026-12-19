@@ -685,6 +685,7 @@ fn solve_open(
     cfg: &FitConfig,
     joins_at_ends: bool,
     lim: &Limits,
+    ellipses: Option<(&scan::EllipseMemo, usize)>,
 ) -> Solution {
     let n = pts.len();
     // On long polylines an endpoint's candidates are shared out onto whatever threads the
@@ -692,7 +693,11 @@ fn solve_open(
     let threads = rayon::current_num_threads();
     let parallel = n >= scan::DP_PAR_MIN_POINTS && threads > 1;
     let _running = scan::BusyThreads::claim(1);
-    let tab = SpanScorer::new(pts, sigma, tan, pre, cfg, joins_at_ends).fill(lim, |live| {
+    let mut scorer = SpanScorer::new(pts, sigma, tan, pre, cfg, joins_at_ends);
+    if let Some((memo, cut)) = ellipses {
+        scorer = scorer.sharing_ellipses(memo, cut);
+    }
+    let tab = scorer.fill(lim, |live| {
         if parallel {
             scan::fork_width(live, threads)
         } else {
@@ -1277,6 +1282,7 @@ fn solve_and_refine(
         cfg,
         joins_at_ends,
         lim,
+        None,
     );
     let t1 = t0.elapsed();
     let path = refine(poly, tan, &pre, &sol, cfg);

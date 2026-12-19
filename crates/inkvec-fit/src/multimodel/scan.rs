@@ -70,7 +70,8 @@
 
 use super::*;
 use crate::candidates::{
-    best_cubic_bounded, free_cubic_enabled, Abandon, ArcSpan, EllipseSpan, FreeFit, G1Fit,
+    best_cubic_bounded, ellipse_span_tried, free_cubic_enabled, Abandon, ArcSpan, EllipseSpan,
+    FreeFit, G1Fit,
 };
 use inkvec_core::math::DetMath;
 
@@ -389,6 +390,65 @@ pub(super) struct SpanScorer<'a> {
     /// which prints every residual, and for the research free cubic, whose residual the
     /// cut-off also reads; the table is the same either way.
     bounds: bool,
+    /// The loop's elliptical-arc candidates shared with its other cut, and where this
+    /// opened polyline starts on the loop ([`EllipseMemo`]).
+    ellipses: Option<(&'a EllipseMemo, usize)>,
+}
+
+/// The elliptical-arc candidates of one closed loop, kept across the cuts
+/// [`super::closed::solve_closed`] opens it at.
+///
+/// An opened loop is the loop's points from the cut, once round ([`super::closed::open_at`]),
+/// and [`try_ellipse`] reads nothing of a span but its own points, sigmas and end tangents,
+/// the price and, at the ends, whether they are joins, which on an opened loop they always
+/// are. So the candidate for a span is a function of where the span starts on the loop and
+/// how many points it covers, the same for every cut: the second cut's program asks for
+/// many of the first's spans again, and gets the first's answer, the same bits, from here.
+/// Not from the literature: a repeated computation shared.
+pub(super) struct EllipseMemo {
+    /// Points on the loop.
+    n: usize,
+    /// `(start on the loop, length)` to the candidate.
+    found: std::sync::Mutex<std::collections::HashMap<(usize, usize), Option<EllipseSpan>>>,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Elliptical-arc candidates this thread took from an [`EllipseMemo`].
+    static ELLIPSES_SHARED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+impl EllipseMemo {
+    /// An empty memo for a loop of `n` points.
+    pub(super) fn new(n: usize) -> Self {
+        Self {
+            n,
+            found: std::sync::Mutex::new(std::collections::HashMap::new()),
+        }
+    }
+
+    /// The candidate for `len` points from `start`, computed by `fit` the first time.
+    fn get(
+        &self,
+        start: usize,
+        len: usize,
+        fit: impl FnOnce() -> Option<EllipseSpan>,
+    ) -> Option<EllipseSpan> {
+        let key = (start % self.n, len);
+        let lock = || {
+            self.found
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        };
+        if let Some(e) = lock().get(&key) {
+            #[cfg(test)]
+            ELLIPSES_SHARED.with(|c| c.set(c.get() + 1));
+            return *e;
+        }
+        let e = fit();
+        lock().insert(key, e);
+        e
+    }
 }
 
 /// Measurements of one vertex tangent, reused by every span that ends or starts there.
@@ -436,7 +496,18 @@ impl<'a> SpanScorer<'a> {
             ellipse_floor: cfg.lambda * crate::curves::PARAMS_ELLIPTICAL_ARC,
             debug,
             bounds: !debug && !free_cubic_enabled(),
+            ellipses: None,
         }
+    }
+
+    /// The same scorer for a loop opened at `cut`, sharing its elliptical-arc candidates
+    /// with the loop's other cuts through `memo`. The polyline must be
+    /// [`super::closed::open_at`]`(loop, tangents, cut)` of the loop `memo` was made for,
+    /// scored with joins at its ends.
+    pub(super) fn sharing_ellipses(mut self, memo: &'a EllipseMemo, cut: usize) -> Self {
+        debug_assert!(self.joins_at_ends && self.pts.len() == memo.n + 1);
+        self.ellipses = Some((memo, cut));
+        self
     }
 
     /// The same scorer with every bound off: every candidate fitted and summed in full,
@@ -498,15 +569,22 @@ impl<'a> SpanScorer<'a> {
 
     /// The elliptical-arc candidate for `i..j` (see [`try_ellipse`]).
     fn ellipse(&self, i: usize, j: usize) -> Option<EllipseSpan> {
-        try_ellipse(
-            self.pts,
-            self.sigma,
-            self.tan,
-            i,
-            j,
-            self.cfg,
-            self.joins_at_ends,
-        )
+        let fit = || {
+            try_ellipse(
+                self.pts,
+                self.sigma,
+                self.tan,
+                i,
+                j,
+                self.cfg,
+                self.joins_at_ends,
+            )
+        };
+        match self.ellipses {
+            // Spans it refuses outright are not worth a lookup.
+            Some((memo, cut)) if ellipse_span_tried(i, j) => memo.get(cut + i, j - i, fit),
+            _ => fit(),
+        }
     }
 
     /// The cut-off's per-span floor, `PRUNE_SLACK·λ·PARAMS_LINE·(j − i)` nats: covering
@@ -995,6 +1073,45 @@ mod tests {
             }
         }
         assert!(forked, "no endpoint had enough candidates to share");
+    }
+
+    /// A loop's programs opened at several cuts, sharing their elliptical-arc candidates
+    /// through one memo, fill the tables they fill alone, bit for bit, and the later cuts
+    /// do take candidates from the memo; at three prices, with the bounds and without.
+    #[test]
+    fn shared_ellipses_leave_every_cut_bit_for_bit() {
+        let mut polys = vec![boundary()];
+        polys.extend(tracer_like());
+        let mut shared = 0u64;
+        let mut tables = 0usize;
+        for poly in polys.iter().filter(|p| p.closed && p.len() >= 40) {
+            let n = poly.len();
+            for lambda in [0.7, 2.5, 8.54] {
+                let cfg = FitConfig { tau: 2.0, lambda };
+                let tan = estimate_tangents(poly, &cfg);
+                let memo = EllipseMemo::new(n);
+                for cut in [0, n / 3, n / 3 + 5, (2 * n) / 3, 0] {
+                    let (opened, otan) = open_at(poly, &tan, cut);
+                    let pre = Prefix::new(&opened.points, &opened.sigma);
+                    let alone =
+                        || SpanScorer::new(&opened.points, &opened.sigma, &otan, &pre, &cfg, true);
+                    let with = || alone().sharing_ellipses(&memo, cut);
+                    for lim in [Limits::capped(usize::MAX), Limits::capped(45)] {
+                        let want = bits(&alone().fill(&lim, |_| 1));
+                        let before = ELLIPSES_SHARED.with(|c| c.get());
+                        assert!(bits(&with().fill(&lim, |_| 1)) == want, "cut {cut}");
+                        shared += ELLIPSES_SHARED.with(|c| c.get()) - before;
+                        let unbounded = bits(&alone().unbounded().fill(&lim, |_| 1));
+                        assert!(bits(&with().unbounded().fill(&lim, |_| 1)) == unbounded);
+                        tables += 2;
+                    }
+                }
+            }
+        }
+        assert!(
+            tables > 20 && shared > 1000,
+            "{tables} tables, {shared} shared"
+        );
     }
 
     /// The constraints the tables are compared under, for a polyline of `n` points: none,

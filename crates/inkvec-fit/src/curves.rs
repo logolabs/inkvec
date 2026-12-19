@@ -448,7 +448,7 @@ pub fn arc_ellipse_center(
     sweep: bool,
     end: Point,
 ) -> ArcFrame {
-    let (mut rx, mut ry) = (rx.abs(), ry.abs());
+    let (rx, ry) = (rx.abs(), ry.abs());
     let mid = Point::new((start.x + end.x) * 0.5, (start.y + end.y) * 0.5);
     let hx = (start.x - end.x) * 0.5;
     let hy = (start.y - end.y) * 0.5;
@@ -464,25 +464,15 @@ pub fn arc_ellipse_center(
             delta: 0.0,
         };
     }
-    let (sp, cp) = phi.det_sin_cos();
-    // The half-chord in the ellipse's own frame.
-    let x1 = cp * hx + sp * hy;
-    let y1 = -sp * hx + cp * hy;
-    let lambda = (x1 * x1) / (rx * rx) + (y1 * y1) / (ry * ry);
-    if lambda > 1.0 {
-        let s = lambda.sqrt();
-        rx *= s;
-        ry *= s;
-    }
-    let num = (rx * rx * ry * ry - rx * rx * y1 * y1 - ry * ry * x1 * x1).max(0.0);
-    let den = rx * rx * y1 * y1 + ry * ry * x1 * x1;
-    let mut coef = if den > 0.0 { (num / den).sqrt() } else { 0.0 };
-    if large_arc == sweep {
-        coef = -coef;
-    }
-    let cxp = coef * rx * y1 / ry;
-    let cyp = -coef * ry * x1 / rx;
-    let c = Point::new(cp * cxp - sp * cyp + mid.x, sp * cxp + cp * cyp + mid.y);
+    let ArcCentre {
+        c,
+        rx,
+        ry,
+        x1,
+        y1,
+        cxp,
+        cyp,
+    } = arc_centre(mid, hx, hy, rx, ry, phi, large_arc, sweep);
     let v1 = Vec2 {
         x: (x1 - cxp) / rx,
         y: (y1 - cyp) / ry,
@@ -506,6 +496,83 @@ pub fn arc_ellipse_center(
         theta1,
         delta,
     }
+}
+
+/// What [`arc_ellipse_center`] finds before its angles: the centre, the radii as drawn,
+/// the half-chord `(x1, y1)` and the centre `(cxp, cyp)` in the ellipse's own frame.
+struct ArcCentre {
+    c: Point,
+    rx: f64,
+    ry: f64,
+    x1: f64,
+    y1: f64,
+    cxp: f64,
+    cyp: f64,
+}
+
+/// The centre of the SVG arc of radii `rx`, `ry` (non-negative, not degenerate), rotation
+/// `phi` and flags whose chord has midpoint `mid` and half-vector `(hx, hy)` from end to
+/// start: [`arc_ellipse_center`]'s own arithmetic, in its order.
+#[allow(clippy::too_many_arguments)]
+#[inline]
+fn arc_centre(
+    mid: Point,
+    hx: f64,
+    hy: f64,
+    mut rx: f64,
+    mut ry: f64,
+    phi: f64,
+    large_arc: bool,
+    sweep: bool,
+) -> ArcCentre {
+    let (sp, cp) = phi.det_sin_cos();
+    // The half-chord in the ellipse's own frame.
+    let x1 = cp * hx + sp * hy;
+    let y1 = -sp * hx + cp * hy;
+    let lambda = (x1 * x1) / (rx * rx) + (y1 * y1) / (ry * ry);
+    if lambda > 1.0 {
+        let s = lambda.sqrt();
+        rx *= s;
+        ry *= s;
+    }
+    let num = (rx * rx * ry * ry - rx * rx * y1 * y1 - ry * ry * x1 * x1).max(0.0);
+    let den = rx * rx * y1 * y1 + ry * ry * x1 * x1;
+    let mut coef = if den > 0.0 { (num / den).sqrt() } else { 0.0 };
+    if large_arc == sweep {
+        coef = -coef;
+    }
+    let cxp = coef * rx * y1 / ry;
+    let cyp = -coef * ry * x1 / rx;
+    let c = Point::new(cp * cxp - sp * cyp + mid.x, sp * cxp + cp * cyp + mid.y);
+    ArcCentre {
+        c,
+        rx,
+        ry,
+        x1,
+        y1,
+        cxp,
+        cyp,
+    }
+}
+
+/// [`arc_center`]'s centre and drawn radius alone, the same bits, without the two
+/// `atan2` its angles cost: for the circular-arc candidate, which reads only these.
+pub(crate) fn arc_center_and_radius(
+    start: Point,
+    radius: f64,
+    large_arc: bool,
+    sweep: bool,
+    end: Point,
+) -> (Point, f64) {
+    let r = radius.abs();
+    let mid = Point::new((start.x + end.x) * 0.5, (start.y + end.y) * 0.5);
+    let hx = (start.x - end.x) * 0.5;
+    let hy = (start.y - end.y) * 0.5;
+    if hx * hx + hy * hy <= 1e-24 || r <= 1e-12 {
+        return (Point::new(start.x - r, start.y), r);
+    }
+    let f = arc_centre(mid, hx, hy, r, r, 0.0, large_arc, sweep);
+    (f.c, f.rx)
 }
 
 /// The circular case: `(centre, radius, start_angle, sweep)`.
@@ -886,6 +953,125 @@ pub fn chi2(pts: &[Point], sigma: &[f64], start: Point, segs: &[Segment]) -> f64
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `arc_ellipse_center` as it was before its centre was split out.
+    fn arc_ellipse_center_reference(
+        start: Point,
+        rx: f64,
+        ry: f64,
+        phi: f64,
+        large_arc: bool,
+        sweep: bool,
+        end: Point,
+    ) -> ArcFrame {
+        let (mut rx, mut ry) = (rx.abs(), ry.abs());
+        let mid = Point::new((start.x + end.x) * 0.5, (start.y + end.y) * 0.5);
+        let hx = (start.x - end.x) * 0.5;
+        let hy = (start.y - end.y) * 0.5;
+        if hx * hx + hy * hy <= 1e-24 || rx <= 1e-12 || ry <= 1e-12 {
+            return ArcFrame {
+                c: Point::new(start.x - rx, start.y),
+                rx,
+                ry,
+                phi,
+                theta1: 0.0,
+                delta: 0.0,
+            };
+        }
+        let (sp, cp) = phi.det_sin_cos();
+        let x1 = cp * hx + sp * hy;
+        let y1 = -sp * hx + cp * hy;
+        let lambda = (x1 * x1) / (rx * rx) + (y1 * y1) / (ry * ry);
+        if lambda > 1.0 {
+            let s = lambda.sqrt();
+            rx *= s;
+            ry *= s;
+        }
+        let num = (rx * rx * ry * ry - rx * rx * y1 * y1 - ry * ry * x1 * x1).max(0.0);
+        let den = rx * rx * y1 * y1 + ry * ry * x1 * x1;
+        let mut coef = if den > 0.0 { (num / den).sqrt() } else { 0.0 };
+        if large_arc == sweep {
+            coef = -coef;
+        }
+        let cxp = coef * rx * y1 / ry;
+        let cyp = -coef * ry * x1 / rx;
+        let c = Point::new(cp * cxp - sp * cyp + mid.x, sp * cxp + cp * cyp + mid.y);
+        let v1 = Vec2 {
+            x: (x1 - cxp) / rx,
+            y: (y1 - cyp) / ry,
+        };
+        let v2 = Vec2 {
+            x: (-x1 - cxp) / rx,
+            y: (-y1 - cyp) / ry,
+        };
+        let theta1 = v1.y.det_atan2(v1.x);
+        let mut delta = v2.y.det_atan2(v2.x) - theta1;
+        if !sweep && delta > 0.0 {
+            delta -= std::f64::consts::TAU;
+        } else if sweep && delta < 0.0 {
+            delta += std::f64::consts::TAU;
+        }
+        ArcFrame {
+            c,
+            rx,
+            ry,
+            phi,
+            theta1,
+            delta,
+        }
+    }
+
+    /// The split-out centre leaves `arc_ellipse_center` bit for bit as it was, and
+    /// `arc_center_and_radius` is `arc_center`'s centre and radius bit for bit: on random
+    /// arcs, chords longer than a diameter (the radii grown), negative and zero radii,
+    /// coincident ends, every flag.
+    #[test]
+    fn split_arc_centre_is_bit_for_bit() {
+        let mut st = 41u64;
+        let mut rnd = || {
+            st = st
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (st >> 11) as f64 / (1u64 << 53) as f64 - 0.5
+        };
+        let frame_bits =
+            |f: ArcFrame| [f.c.x, f.c.y, f.rx, f.ry, f.phi, f.theta1, f.delta].map(f64::to_bits);
+        for case in 0..20_000 {
+            let start = Point::new(100.0 * rnd(), 100.0 * rnd());
+            let end = match case % 11 {
+                0 => start,
+                1 => Point::new(start.x + 1e-13, start.y),
+                _ => Point::new(100.0 * rnd(), 100.0 * rnd()),
+            };
+            let r = match case % 7 {
+                0 => 0.0,
+                1 => -30.0 * rnd().abs(),
+                2 => 1e-3 * rnd().abs(),
+                _ => 80.0 * rnd().abs(),
+            };
+            let ry = if case % 3 == 0 { r } else { 60.0 * rnd() };
+            let phi = [0.0, -0.0, 3.0 * rnd()][case % 3];
+            let (large, sweep) = (case % 2 == 0, case % 4 < 2);
+            assert_eq!(
+                frame_bits(arc_ellipse_center(start, r, ry, phi, large, sweep, end)),
+                frame_bits(arc_ellipse_center_reference(
+                    start, r, ry, phi, large, sweep, end
+                )),
+                "case {case}"
+            );
+            let (c, rr, _, _) = arc_center(start, r, large, sweep, end);
+            let (c2, rr2) = arc_center_and_radius(start, r, large, sweep, end);
+            let f = arc_ellipse_center_reference(start, r, r, 0.0, large, sweep, end);
+            assert_eq!(
+                [c.x, c.y, rr].map(f64::to_bits),
+                [f.c.x, f.c.y, f.rx].map(f64::to_bits)
+            );
+            assert_eq!(
+                [c2.x, c2.y, rr2].map(f64::to_bits),
+                [f.c.x, f.c.y, f.rx].map(f64::to_bits)
+            );
+        }
+    }
 
     // Suite C1: PolylineCurve arc-length parametrization and derivative bounds
     #[test]

@@ -40,9 +40,32 @@ pub fn round_rect_distance(p: Point, cx: f64, cy: f64, hw: f64, hh: f64, rx: f64
     let qy = (p.y - cy).abs() - (hh - rx);
     // The inner rectangle's signed distance: Euclidean outside it, the (negative) distance
     // to the nearer side inside it.
-    let outside = qx.max(0.0).det_hypot(qy.max(0.0));
+    let outside = outside_norm(qx.max(0.0), qy.max(0.0));
     let inside = qx.max(qy).min(0.0);
     outside + inside - rx
+}
+
+/// `ox.det_hypot(oy)`, without the square root when either is zero, as it is for every
+/// point beside a side rather than a corner.
+///
+/// The same bits: `det_hypot(x, ±0)` is `|x|` for every `x`. Its sum `x·x + 0` is `x·x`;
+/// where that is normal it returns `√fl(x²)`, which is exactly `|x|` in binary under
+/// round-to-nearest: for `|x| = 2^e·m`, `m ∈ [1, 2)`, `fl(x²) = x²(1 + δ)` with `|δ| ≤ u =
+/// 2⁻⁵³` (exact when `m = 1`), so `√fl(x²)` is within `|x|·(u/2 + u²/8)` of `|x|`, less
+/// than the half-spacing `|x|·u/m` of the doubles next to `|x|` since `m ≤ 2 − 2u`, and
+/// the correctly rounded square root returns `|x|`. Otherwise (zero, subnormal, infinite
+/// or NaN sums) it returns `0` for two zeros and else `libm::hypot(x, ±0)`, which returns
+/// `|x|` when the smaller argument is zero (musl's special case, which `libm` ports). The
+/// test below checks this across every exponent.
+#[inline]
+fn outside_norm(ox: f64, oy: f64) -> f64 {
+    if oy == 0.0 {
+        ox.abs()
+    } else if ox == 0.0 {
+        oy.abs()
+    } else {
+        ox.det_hypot(oy)
+    }
 }
 
 /// `Σ w_k·d_k²` for the rounded rectangle `p = [cx, cy, hw, hh, rx]` (centre, half-width,
@@ -174,7 +197,7 @@ fn normal_equations(
         let dist = |v: usize| {
             let qx = ax[sel[v][0]] - ext[v][0];
             let qy = ay[sel[v][1]] - ext[v][1];
-            let outside = qx.max(0.0).det_hypot(qy.max(0.0));
+            let outside = outside_norm(qx.max(0.0), qy.max(0.0));
             let inside = qx.max(qy).min(0.0);
             outside + inside - ext[v][2]
         };
@@ -293,6 +316,54 @@ pub fn fit_round_rect(pts: &[Point], sigma: &[f64], fixed_rx: Option<f64>) -> Op
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `outside_norm` is `det_hypot` bit for bit: with a zero (of either sign) on either
+    /// side, against values of every exponent, subnormals, infinities and NaNs, and on
+    /// ordinary pairs, where it is `det_hypot` itself.
+    #[test]
+    fn outside_norm_is_det_hypot_bit_for_bit() {
+        let mut st = 19u64;
+        let mut next = || {
+            st = st
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            st
+        };
+        let mut xs = vec![
+            0.0,
+            -0.0,
+            f64::MIN_POSITIVE,
+            f64::MAX,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::NAN,
+            -f64::NAN,
+            f64::from_bits(1),
+            1.5e-154,
+            1.0e-154,
+            1.4916681462400413e-154,
+            1.3407807929942596e154,
+        ];
+        for _ in 0..2_000_000 {
+            xs.push(f64::from_bits(next()));
+        }
+        let mut zeros = 0usize;
+        for &x in &xs {
+            for z in [0.0, -0.0] {
+                for (a, b) in [(x, z), (z, x)] {
+                    assert_eq!(
+                        outside_norm(a, b).to_bits(),
+                        a.det_hypot(b).to_bits(),
+                        "{a:e} {b:e}"
+                    );
+                    zeros += 1;
+                }
+            }
+            let y = f64::from_bits(next() >> 2);
+            assert_eq!(outside_norm(x, y).to_bits(), x.det_hypot(y).to_bits());
+        }
+        assert!(zeros > 8_000_000);
+    }
 
     /// `(χ², JᵀWJ, JᵀWr)` of a parameter vector.
     type NormalEquations = Option<(f64, Vec<Vec<f64>>, Vec<f64>)>;

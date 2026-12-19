@@ -53,7 +53,9 @@ pub(super) fn solve_closed(poly: &Polyline, cfg: &FitConfig, lim: &Limits) -> Mu
     }
 
     let cut1 = first_cut(poly, &tan);
-    let first = CutFit::run(poly, &tan, cfg, lim, cut1);
+    // The two cuts' programs share their elliptical-arc candidates (`EllipseMemo`).
+    let ellipses = scan::EllipseMemo::new(n);
+    let first = CutFit::run(poly, &tan, cfg, lim, cut1, &ellipses);
     let circ = |a: usize, b: usize| -> usize {
         let d = (a + n - b) % n;
         d.min(n - d)
@@ -68,7 +70,7 @@ pub(super) fn solve_closed(poly: &Polyline, cfg: &FitConfig, lim: &Limits) -> Mu
     let chosen = if cut2 == cut1 {
         first
     } else {
-        let second = CutFit::run(poly, &tan, cfg, lim, cut2);
+        let second = CutFit::run(poly, &tan, cfg, lim, cut2, &ellipses);
         if second.cost < first.cost {
             second
         } else {
@@ -150,7 +152,15 @@ struct CutFit {
 
 impl CutFit {
     /// Open the loop at `cut` and solve the open program, charging the cut its vertex cost.
-    fn run(poly: &Polyline, tan: &Tangents, cfg: &FitConfig, lim: &Limits, cut: usize) -> Self {
+    /// `ellipses` holds the loop's elliptical-arc candidates found so far, by any cut.
+    fn run(
+        poly: &Polyline,
+        tan: &Tangents,
+        cfg: &FitConfig,
+        lim: &Limits,
+        cut: usize,
+        ellipses: &scan::EllipseMemo,
+    ) -> Self {
         let (opened, tangents) = open_at(poly, tan, cut);
         let start = inkvec_core::clock::Instant::now();
         let prefix = Prefix::new(&opened.points, &opened.sigma);
@@ -162,6 +172,7 @@ impl CutFit {
             cfg,
             true,
             lim,
+            Some((ellipses, cut)),
         );
         let elapsed = start.elapsed();
         let cost = solution.cost + vertex_cost(tan, cut, cfg);

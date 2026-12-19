@@ -258,6 +258,11 @@ fn normal_equations(
 /// sample; `knots` must be sorted and inside `(0, 1)`. `None` when [`solve_small`] meets
 /// a pivot below 1e-12; the 1e-9 ridge on the diagonal keeps even a piece with no
 /// samples from doing that in practice.
+///
+/// A round whose weights come out bit for bit those of the round before would solve the
+/// same normal equations and leave `x` unchanged, as would every round after it, so the
+/// reweighting stops there (most stop fits on the gradient emoji: every residual within
+/// `δ`, every weight 1).
 fn fit_piecewise(
     cols: &[[f64; 3]],
     t: &[f64],
@@ -288,10 +293,24 @@ fn fit_piecewise(
     let mut x: Vec<[f64; 3]> = Vec::new();
     for round in 0..=rounds {
         if round > 0 {
-            for ((c, &(j, u)), wt) in cols.iter().zip(&basis).zip(weight.to_mut().iter_mut()) {
-                let r = residual(c, &x[j - 1], &x[j], u);
-                *wt = if r > delta { delta / r } else { 1.0 };
+            let next: Vec<f64> = cols
+                .iter()
+                .zip(&basis)
+                .map(|(c, &(j, u))| {
+                    let r = residual(c, &x[j - 1], &x[j], u);
+                    if r > delta {
+                        delta / r
+                    } else {
+                        1.0
+                    }
+                })
+                .collect();
+            // A fixed point of the reweighting: this round would solve the same system
+            // as the last and leave `x` as it is, and so would every later one.
+            if knots::same_bits(&next, &weight) {
+                break;
             }
+            weight = std::borrow::Cow::Owned(next);
         }
         let (ata, atb) = normal_equations(cols, &basis, &weight, m);
         x = solve_small(ata, atb, m)?;
@@ -1090,6 +1109,119 @@ mod tests {
             );
         }
         assert!(found >= 24, "only {found} variants");
+    }
+
+    /// `fit_piecewise` as it was before the fixed-point exit: every reweighting round
+    /// solved, whatever the weights.
+    fn reference_fit_piecewise(
+        cols: &[[f64; 3]],
+        t: &[f64],
+        knots: &[f64],
+        weight: &[f64],
+        delta: f64,
+        rounds: usize,
+    ) -> Option<(f64, Vec<[f64; 3]>)> {
+        let m = knots.len() + 2;
+        let mut nodes = vec![0.0];
+        nodes.extend_from_slice(knots);
+        nodes.push(1.0);
+        let basis: Vec<(usize, f64)> = t
+            .iter()
+            .map(|&ti| {
+                let j = nodes.partition_point(|&k| k < ti).clamp(1, m - 1);
+                let (lo, hi) = (nodes[j - 1], nodes[j]);
+                let u = if hi > lo {
+                    ((ti - lo) / (hi - lo)).clamp(0.0, 1.0)
+                } else {
+                    1.0
+                };
+                (j, u)
+            })
+            .collect();
+        let resid = |c: &[f64; 3], a: &[f64; 3], b: &[f64; 3], u: f64| -> f64 {
+            let mut s = 0.0;
+            for k in 0..3 {
+                let d = c[k] - (a[k] + (b[k] - a[k]) * u);
+                s += d * d;
+            }
+            s.sqrt()
+        };
+        let mut weight = weight.to_vec();
+        let mut x: Vec<[f64; 3]> = Vec::new();
+        for round in 0..=rounds {
+            if round > 0 {
+                for ((c, &(j, u)), wt) in cols.iter().zip(&basis).zip(weight.iter_mut()) {
+                    let r = resid(c, &x[j - 1], &x[j], u);
+                    *wt = if r > delta { delta / r } else { 1.0 };
+                }
+            }
+            let (ata, atb) = normal_equations(cols, &basis, &weight, m);
+            x = solve_small(ata, atb, m)?;
+        }
+        let mut objective = 0.0;
+        for (c, &(j, u)) in cols.iter().zip(&basis) {
+            let r = resid(c, &x[j - 1], &x[j], u);
+            objective += if r > delta {
+                delta * (2.0 * r - delta)
+            } else {
+                r * r
+            };
+        }
+        Some((objective, x))
+    }
+
+    /// The reweighting that stops at a fixed point gives the full reweighting's
+    /// objective and node colours bit for bit, on clean samples (every weight stays 1)
+    /// and on samples with outliers (the weights move every round).
+    #[test]
+    fn fit_piecewise_fixed_point_exit_is_bit_for_bit() {
+        let mut st = 17u64;
+        for case in 0..48 {
+            let n = 200 + 41 * case;
+            let noise = [0.0, 0.003, 0.08][case % 3];
+            let mut t = Vec::new();
+            let mut cols = Vec::new();
+            for _ in 0..n {
+                let ti = lcg(&mut st);
+                let v = if ti < 0.4 {
+                    0.2
+                } else {
+                    0.2 + 1.2 * (ti - 0.4)
+                };
+                t.push(ti);
+                cols.push([
+                    v + noise * (lcg(&mut st) - 0.5),
+                    0.5 * v + noise * (lcg(&mut st) - 0.5),
+                    0.3,
+                ]);
+            }
+            if case % 4 == 1 {
+                for c in cols.iter_mut().take(n / 15) {
+                    *c = [1.0, 0.0, lcg(&mut st)];
+                }
+            }
+            let weight: Vec<f64> = if case % 2 == 0 {
+                vec![1.0; n]
+            } else {
+                (0..n).map(|_| 0.2 + 0.8 * lcg(&mut st)).collect()
+            };
+            let delta = [0.5, 0.03, 2.0 / 255.0][case % 3];
+            for knots in [vec![0.4], vec![0.25, 0.6]] {
+                for rounds in 0..=3 {
+                    let got = fit_piecewise(&cols, &t, &knots, &weight, delta, rounds);
+                    let want = reference_fit_piecewise(&cols, &t, &knots, &weight, delta, rounds);
+                    let bits = |r: Option<(f64, Vec<[f64; 3]>)>| {
+                        r.map(|(o, x)| {
+                            (
+                                o.to_bits(),
+                                x.iter().map(|c| c.map(f64::to_bits)).collect::<Vec<_>>(),
+                            )
+                        })
+                    };
+                    assert_eq!(bits(got), bits(want), "case {case} {knots:?} {rounds}");
+                }
+            }
+        }
     }
 
     /// `fit_mid_stops` as it was before it returned the variants' predictions: the

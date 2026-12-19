@@ -559,7 +559,7 @@ pub(super) fn fit_radial(
         .map(|c| c[0] * axis[0] + c[1] * axis[1] + c[2] * axis[2])
         .collect();
 
-    let mut c = gradient_line_centre(s, &f, w).unwrap_or_else(|| s.centroid());
+    let c = gradient_line_centre(s, &f, w).unwrap_or_else(|| s.centroid());
 
     let xmin = s.x.iter().cloned().fold(f64::MAX, f64::min);
     let xmax = s.x.iter().cloned().fold(f64::MIN, f64::max);
@@ -572,7 +572,6 @@ pub(super) fn fit_radial(
             p.1.clamp(ymin - bh, ymax + bh),
         )
     };
-    c = clamp(c);
 
     let radii = |c: (f64, f64)| -> Vec<f64> {
         (0..n)
@@ -587,36 +586,7 @@ pub(super) fn fit_radial(
     let cols_sub: Vec<[f64; 3]> = idx.iter().map(|&i| cols[i]).collect();
     let mut rz = Resid1d::new(s, &idx, &cols_sub);
 
-    let mut best = rz.radial(c);
-    let mut step = 4.0;
-    let mut evals = 0;
-    const DIRS: [(f64, f64); 8] = [
-        (1.0, 0.0),
-        (-1.0, 0.0),
-        (0.0, 1.0),
-        (0.0, -1.0),
-        (1.0, 1.0),
-        (1.0, -1.0),
-        (-1.0, 1.0),
-        (-1.0, -1.0),
-    ];
-    while step > 0.03 && evals < 600 {
-        let mut improved = false;
-        for (dx, dy) in DIRS {
-            let cand = clamp((c.0 + dx * step, c.1 + dy * step));
-            let r = rz.radial(cand);
-            evals += 1;
-            if r < best - 1e-12 {
-                best = r;
-                c = cand;
-                improved = true;
-                break;
-            }
-        }
-        if !improved {
-            step *= 0.5;
-        }
-    }
+    let c = radial_search(&mut rz, c, clamp);
 
     let rho = radii(c);
     let r = rho.iter().cloned().fold(f64::MIN, f64::max);
@@ -634,6 +604,147 @@ pub(super) fn fit_radial(
         angle: 0.0,
         mids: Vec::new(),
     })
+}
+
+/// The residuals a compass search has already scored, keyed by the exact bits of the
+/// point it scored them at.
+///
+/// A compass search restarts its sweep after every accepted move, so it scores again
+/// points it has already scored: the reverse of the move just taken lands on the point it
+/// moved from, and after a diagonal move two of the axis neighbours are neighbours it had
+/// tried before. The residual is a pure function of the point ([`Resid1d`] keeps no state
+/// between evaluations but its scratch), so the value found the first time is the bits a
+/// second evaluation would compute. A point reached by different arithmetic that rounds
+/// differently is a different key and is simply scored again.
+/// Not from the literature: a repeated evaluation skipped.
+struct ScoredPoints<const N: usize> {
+    seen: HashMap<[u64; N], f64>,
+}
+
+impl<const N: usize> ScoredPoints<N> {
+    fn new() -> Self {
+        Self {
+            seen: HashMap::new(),
+        }
+    }
+
+    /// The residual at `point`: remembered, or computed by `score` and remembered.
+    fn get(&mut self, point: [f64; N], score: impl FnOnce() -> f64) -> f64 {
+        use std::collections::hash_map::Entry;
+        match self.seen.entry(point.map(f64::to_bits)) {
+            Entry::Occupied(e) => {
+                #[cfg(test)]
+                tests::HITS.with(|h| h.set(h.get() + 1));
+                *e.get()
+            }
+            Entry::Vacant(e) => *e.insert(score()),
+        }
+    }
+}
+
+/// The compass search of [`fit_radial`] from the start `c`, clamped first: steps of
+/// 4 px along the eight compass directions, the first that improves the residual by more
+/// than 1e-12 taken, the step halved when none does, until it falls to 0.03 px or 600
+/// evaluations have been made. A point already scored is answered from [`ScoredPoints`]
+/// and still counts as an evaluation, so the cap binds where it always did.
+fn radial_search(
+    rz: &mut Resid1d,
+    mut c: (f64, f64),
+    clamp: impl Fn((f64, f64)) -> (f64, f64),
+) -> (f64, f64) {
+    c = clamp(c);
+    let mut seen = ScoredPoints::new();
+    let mut best = seen.get([c.0, c.1], || rz.radial(c));
+    let mut step = 4.0;
+    let mut evals = 0;
+    const DIRS: [(f64, f64); 8] = [
+        (1.0, 0.0),
+        (-1.0, 0.0),
+        (0.0, 1.0),
+        (0.0, -1.0),
+        (1.0, 1.0),
+        (1.0, -1.0),
+        (-1.0, 1.0),
+        (-1.0, -1.0),
+    ];
+    while step > 0.03 && evals < 600 {
+        let mut improved = false;
+        for (dx, dy) in DIRS {
+            let cand = clamp((c.0 + dx * step, c.1 + dy * step));
+            let r = seen.get([cand.0, cand.1], || rz.radial(cand));
+            evals += 1;
+            if r < best - 1e-12 {
+                best = r;
+                c = cand;
+                improved = true;
+                break;
+            }
+        }
+        if !improved {
+            step *= 0.5;
+        }
+    }
+    c
+}
+
+/// The search of [`fit_radial_elliptic`] over `st = (cx, cy, angle, ln aspect)` from the
+/// start `st` (the circular centre, angle 0, aspect 1): the 15° angle sweep at aspects 2
+/// and 3, then the compass search, with points already scored answered from
+/// [`ScoredPoints`] (still counted against the 800 evaluations).
+fn elliptic_search(
+    rz: &mut Resid1d,
+    mut st: [f64; 4],
+    clamp: impl Fn([f64; 4]) -> [f64; 4],
+) -> [f64; 4] {
+    let mut seen = ScoredPoints::new();
+    let mut resid = |rz: &mut Resid1d, st: [f64; 4]| -> f64 {
+        seen.get(st, || {
+            let (sn, cs) = st[2].det_sin_cos();
+            rz.elliptic((st[0], st[1]), sn, cs, st[3].det_exp())
+        })
+    };
+    // Seed the orientation: a coarse sweep at a moderate aspect is cheap and keeps the
+    // pattern search out of the wrong local minimum of the angle.
+    let mut best = resid(rz, st);
+    for deg in (0..180).step_by(15) {
+        // Aspects 2 and 3. There is no need for the reciprocals: the angle sweep
+        // already reaches a 1:2 ellipse as a 2:1 one turned ninety degrees. (A fourth
+        // seed used to sit here written `0.5f64.ln() * -1.0`, which is ln 2 — the same
+        // candidate as the second, scored twice for nothing.)
+        for &la in &[2.0f64.det_ln(), 3.0f64.det_ln()] {
+            let cand = clamp([st[0], st[1], (deg as f64).to_radians(), la]);
+            let r = resid(rz, cand);
+            if r < best - 1e-12 {
+                best = r;
+                st = cand;
+            }
+        }
+    }
+    let scale = [1.0, 1.0, 10f64.to_radians(), 0.25];
+    let mut step = 4.0;
+    let mut evals = 0;
+    while step > 0.03 && evals < 800 {
+        let mut improved = false;
+        'axes: for ax in 0..4 {
+            for sign in [1.0, -1.0] {
+                let mut cand = st;
+                cand[ax] += sign * step * scale[ax];
+                let cand = clamp(cand);
+                let r = resid(rz, cand);
+                evals += 1;
+                if r < best - 1e-12 {
+                    best = r;
+                    st = cand;
+                    improved = true;
+                    break 'axes;
+                }
+            }
+        }
+        if !improved {
+            step *= 0.5;
+        }
+    }
+    st
 }
 
 /// Largest aspect ratio an elliptical gradient may take. Beyond this the gradient is,
@@ -688,7 +799,7 @@ pub(super) fn fit_radial_elliptic(
     // State: centre, angle, ln(aspect). Radius is not searched: the residual of a
     // 1-D fit on unnormalised elliptical distance is what the search minimises, and
     // the radius falls out of the final fit as the largest distance seen.
-    let mut st = [c_start.0, c_start.1, 0.0, 0.0];
+    let st = [c_start.0, c_start.1, 0.0, 0.0];
     let clamp = |st: [f64; 4]| -> [f64; 4] {
         [
             st[0].clamp(xmin - bw, xmax + bw),
@@ -697,52 +808,8 @@ pub(super) fn fit_radial_elliptic(
             st[3].clamp(0.0, MAX_ASPECT.det_ln()),
         ]
     };
-    let resid = |rz: &mut Resid1d, st: [f64; 4]| -> f64 {
-        let (sn, cs) = st[2].det_sin_cos();
-        rz.elliptic((st[0], st[1]), sn, cs, st[3].det_exp())
-    };
 
-    // Seed the orientation: a coarse sweep at a moderate aspect is cheap and keeps the
-    // pattern search out of the wrong local minimum of the angle.
-    let mut best = resid(&mut rz, st);
-    for deg in (0..180).step_by(15) {
-        // Aspects 2 and 3. There is no need for the reciprocals: the angle sweep
-        // already reaches a 1:2 ellipse as a 2:1 one turned ninety degrees. (A fourth
-        // seed used to sit here written `0.5f64.ln() * -1.0`, which is ln 2 — the same
-        // candidate as the second, scored twice for nothing.)
-        for &la in &[2.0f64.det_ln(), 3.0f64.det_ln()] {
-            let cand = clamp([st[0], st[1], (deg as f64).to_radians(), la]);
-            let r = resid(&mut rz, cand);
-            if r < best - 1e-12 {
-                best = r;
-                st = cand;
-            }
-        }
-    }
-    let scale = [1.0, 1.0, 10f64.to_radians(), 0.25];
-    let mut step = 4.0;
-    let mut evals = 0;
-    while step > 0.03 && evals < 800 {
-        let mut improved = false;
-        'axes: for ax in 0..4 {
-            for sign in [1.0, -1.0] {
-                let mut cand = st;
-                cand[ax] += sign * step * scale[ax];
-                let cand = clamp(cand);
-                let r = resid(&mut rz, cand);
-                evals += 1;
-                if r < best - 1e-12 {
-                    best = r;
-                    st = cand;
-                    improved = true;
-                    break 'axes;
-                }
-            }
-        }
-        if !improved {
-            step *= 0.5;
-        }
-    }
+    let st = elliptic_search(&mut rz, st, clamp);
     let aspect = st[3].det_exp();
     if aspect < 1.02 {
         return None; // the circle already has it
@@ -827,4 +894,192 @@ pub(super) fn restop_radial(
         angle,
         mids: Vec::new(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    thread_local! {
+        /// Points [`ScoredPoints`] answered from memory, on this test's thread.
+        pub(super) static HITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    /// The compass search of `fit_radial` as it was before [`ScoredPoints`]: every point
+    /// scored afresh.
+    fn reference_radial_search(
+        rz: &mut Resid1d,
+        mut c: (f64, f64),
+        clamp: impl Fn((f64, f64)) -> (f64, f64),
+    ) -> (f64, f64) {
+        let mut best = rz.radial(c);
+        let mut step = 4.0;
+        let mut evals = 0;
+        const DIRS: [(f64, f64); 8] = [
+            (1.0, 0.0),
+            (-1.0, 0.0),
+            (0.0, 1.0),
+            (0.0, -1.0),
+            (1.0, 1.0),
+            (1.0, -1.0),
+            (-1.0, 1.0),
+            (-1.0, -1.0),
+        ];
+        while step > 0.03 && evals < 600 {
+            let mut improved = false;
+            for (dx, dy) in DIRS {
+                let cand = clamp((c.0 + dx * step, c.1 + dy * step));
+                let r = rz.radial(cand);
+                evals += 1;
+                if r < best - 1e-12 {
+                    best = r;
+                    c = cand;
+                    improved = true;
+                    break;
+                }
+            }
+            if !improved {
+                step *= 0.5;
+            }
+        }
+        c
+    }
+
+    /// The search of `fit_radial_elliptic` as it was before [`ScoredPoints`].
+    fn reference_elliptic_search(
+        rz: &mut Resid1d,
+        mut st: [f64; 4],
+        clamp: impl Fn([f64; 4]) -> [f64; 4],
+    ) -> [f64; 4] {
+        let resid = |rz: &mut Resid1d, st: [f64; 4]| -> f64 {
+            let (sn, cs) = st[2].det_sin_cos();
+            rz.elliptic((st[0], st[1]), sn, cs, st[3].det_exp())
+        };
+        let mut best = resid(rz, st);
+        for deg in (0..180).step_by(15) {
+            for &la in &[2.0f64.det_ln(), 3.0f64.det_ln()] {
+                let cand = clamp([st[0], st[1], (deg as f64).to_radians(), la]);
+                let r = resid(rz, cand);
+                if r < best - 1e-12 {
+                    best = r;
+                    st = cand;
+                }
+            }
+        }
+        let scale = [1.0, 1.0, 10f64.to_radians(), 0.25];
+        let mut step = 4.0;
+        let mut evals = 0;
+        while step > 0.03 && evals < 800 {
+            let mut improved = false;
+            'axes: for ax in 0..4 {
+                for sign in [1.0, -1.0] {
+                    let mut cand = st;
+                    cand[ax] += sign * step * scale[ax];
+                    let cand = clamp(cand);
+                    let r = resid(rz, cand);
+                    evals += 1;
+                    if r < best - 1e-12 {
+                        best = r;
+                        st = cand;
+                        improved = true;
+                        break 'axes;
+                    }
+                }
+            }
+            if !improved {
+                step *= 0.5;
+            }
+        }
+        st
+    }
+
+    /// A small deterministic generator, uniform in `[0, 1)`.
+    fn lcg(state: &mut u64) -> f64 {
+        *state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (*state >> 11) as f64 / (1u64 << 53) as f64
+    }
+
+    /// Samples of an elliptical ramp (`aspect` 1 is circular) about `(cx, cy)` over a
+    /// `w`×`w` square, with noise.
+    fn ramp(w: usize, cx: f64, cy: f64, aspect: f64, angle: f64, st: &mut u64) -> Samples {
+        let mut s = Samples {
+            px: vec![],
+            x: vec![],
+            y: vec![],
+            srgb: vec![],
+            lin: vec![],
+        };
+        let (sn, cs) = angle.det_sin_cos();
+        for p in 0..w * w {
+            let (x, y) = ((p % w) as f64, (p / w) as f64);
+            let (dx, dy) = (x - cx, y - cy);
+            let u = dx * cs + dy * sn;
+            let v = (-dx * sn + dy * cs) * aspect;
+            let t = ((u * u + v * v).sqrt() / w as f64).min(1.0);
+            let c = [
+                0.9 - 0.7 * t + 0.02 * (lcg(st) - 0.5),
+                0.3 + 0.5 * t,
+                0.5 + 0.01 * (lcg(st) - 0.5),
+            ];
+            s.px.push(p);
+            s.x.push(x);
+            s.y.push(y);
+            s.lin.push(c);
+            s.srgb.push(c.map(|v| v as f32));
+        }
+        s
+    }
+
+    /// Both compass searches end on the bits the searches without the memo end on, from
+    /// starts near and far from the truth, with the clamp active and not.
+    #[test]
+    fn remembered_scores_leave_the_centre_searches_bit_for_bit() {
+        let mut seed = 11u64;
+        for case in 0..16 {
+            let w = 24 + case;
+            let (cx, cy) = (w as f64 * (0.2 + 0.04 * case as f64), w as f64 * 0.55);
+            let aspect = [1.0, 1.6, 2.5, 4.0][case % 4];
+            let s = ramp(w, cx, cy, aspect, 0.3 * case as f64, &mut seed);
+            let idx: Vec<usize> = (0..s.len()).step_by(1 + case % 3).collect();
+            let cols: Vec<[f64; 3]> = idx.iter().map(|&i| s.lin[i]).collect();
+            let lim = [-0.5 * w as f64, 1.5 * w as f64];
+            let tight = [0.0, w as f64 - 1.0];
+            let bounds = if case % 5 == 4 { tight } else { lim };
+            let clamp2 = |p: (f64, f64)| {
+                (
+                    p.0.clamp(bounds[0], bounds[1]),
+                    p.1.clamp(bounds[0], bounds[1]),
+                )
+            };
+            let clamp4 = |q: [f64; 4]| {
+                [
+                    q[0].clamp(bounds[0], bounds[1]),
+                    q[1].clamp(bounds[0], bounds[1]),
+                    q[2],
+                    q[3].clamp(0.0, MAX_ASPECT.det_ln()),
+                ]
+            };
+            let start = clamp2((cx + 7.3 - case as f64, cy - 3.1 + 0.5 * case as f64));
+            let mut rz = Resid1d::new(&s, &idx, &cols);
+            let got = radial_search(&mut rz, start, clamp2);
+            let want = reference_radial_search(&mut rz, start, clamp2);
+            assert_eq!(
+                [got.0.to_bits(), got.1.to_bits()],
+                [want.0.to_bits(), want.1.to_bits()],
+                "radial case {case}"
+            );
+            let st = [got.0, got.1, 0.0, 0.0];
+            let got = elliptic_search(&mut rz, st, clamp4);
+            let want = reference_elliptic_search(&mut rz, st, clamp4);
+            assert_eq!(
+                got.map(f64::to_bits),
+                want.map(f64::to_bits),
+                "elliptic case {case}"
+            );
+        }
+        // The memo was exercised, not bypassed.
+        assert!(HITS.with(|h| h.get()) > 0);
+    }
 }

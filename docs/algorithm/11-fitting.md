@@ -822,7 +822,8 @@ them at 512 px, so half of each row is not held out), node F1 is the share of no
 It accepts 27 % of its proposals (806 of 3009) and changes 103 icons. One six-node triangle
 gives 0.004 of the 0.010 gain in F1. At 128 px F1 goes from 0.5905 to 0.5967, on the
 downscaled web input from 0.4334 to 0.4343. `--editability` fails the gate's 2 % turning
-margin at 512 px with or without the placer. In a sample of 20 icons on one thread
+margin at 512 px with or without the placer. With both flags `quality-512ss` also fails on the
+parameter-ratio gap (2.2 % worse), which neither flag does alone. In a sample of 20 icons on one thread
 it took about twice as long at 512 px and four times as long at 128 px.
 
 ### Curve or primitive: `inkvec_fit::choice`

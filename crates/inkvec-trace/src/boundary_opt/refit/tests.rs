@@ -393,3 +393,55 @@ fn what_gave_back_its_move_does_not_cross_either() {
     }
     assert!(moved >= 40, "only {moved} of 60 moved");
 }
+
+/// Whether a shape is one a renderer can draw: sides the right way round, room for the corners.
+fn drawable(kind: &PrimitiveKind) -> bool {
+    match *kind {
+        PrimitiveKind::Circle { r, .. } => r > 0.0,
+        PrimitiveKind::Ellipse { rx, ry, .. } => rx > 0.0 && ry > 0.0,
+        PrimitiveKind::RoundRect { w, h, rx, .. } => {
+            w > 0.0 && h > 0.0 && (0.0..=0.5 * w.min(h) + 0.01).contains(&rx)
+        }
+    }
+}
+
+/// Where the paper is lighter than its fill, less than no ink would fit the pixels best, and
+/// a thin shape's sides are pulled through each other. `simple-icons/chupachups` did that at
+/// 128 px, and the emitter panicked on the width it was left with.
+#[test]
+fn no_shape_turns_inside_out() {
+    let rgb = vec![[1.1f32; 3]; SIZE * SIZE];
+    let rect = |w: f64, h: f64, rx: f64| PrimitiveKind::RoundRect {
+        x: 20.0 - 0.5 * w,
+        y: 20.0 - 0.5 * h,
+        w,
+        h,
+        rx,
+    };
+    let round = PrimitiveKind::Ellipse {
+        c: pt(20.0, 20.0),
+        rx: 6.0,
+        ry: 0.6,
+        angle: 0.2,
+    };
+    for kind in [
+        rect(1.2, 14.0, 0.0),
+        rect(14.0, 1.2, 0.0),
+        rect(1.2, 14.0, 0.5),
+        rect(14.0, 1.2, 0.5),
+        rect(1.2, 1.2, 0.3),
+        round,
+    ] {
+        let path = primitive_outline(&kind, pt(0.0, 0.0), false);
+        let fit = PrimitiveFit {
+            kind,
+            chi2: 0.0,
+            params: 5.0,
+        };
+        let mut drawing = (vec![path], vec![Some(fit)]);
+        let report = run(&rgb, &mut drawing);
+        assert!(report.is_some(), "{kind:?} was left as it was");
+        let now = drawing.1[0].expect("still a primitive").kind;
+        assert!(drawable(&now), "{kind:?} became {now:?}");
+    }
+}

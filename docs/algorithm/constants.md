@@ -509,4 +509,5 @@ All in `inkvec-trace/src/boundary_opt/refit/`, but `LEAST` in `refit.rs`.
 | `TOL` (sample) | 0.02 px | `sample.rs` | chord to curve, before the offset | motivated (the offset takes 15 to 22 times off the squared pixel error) |
 | `MAX_CHORD` | 5 px | `sample.rs` | longest chord | derived (the fold guard skips segments over 64 cells) |
 | `SMOOTH` / `STUCK` / `AXIS` / `LEVEL` | 1e-4 rad / 1e-6 px / 1e-6 px / 0.005 px | `params.rs` | when a join, a handle, a direction or a line counts as exactly smooth, zero, axial or level | derived (`LEVEL` is half a written digit) |
+| `THINNEST` | 0.05 px | `params.rs` | the smallest half width a circle, an ellipse or a rectangle may be moved to, so that no side passes the one opposite | motivated (the smallest width that still writes as a shape at two decimals) |
 | `EQUAL` | 5e-4 px | `params.rs` | two handle lengths that are one number | derived (`fmt_fitted`'s `S` test) |

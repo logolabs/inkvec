@@ -43,6 +43,11 @@ point for every boundary that meets there, a smooth join is one direction and tw
 level line is one coordinate, a circle is three numbers. Every map from `x` to the vertices
 of the chains has an exact derivative, checked against difference quotients in the tests.
 
+Some numbers also have a range: handle lengths stay positive, radii and the half widths of
+rectangles at least `THINNEST` (0.05 px). Without the last, paper a little lighter than its
+fill beside a thin rectangle pulls its sides through each other: `simple-icons/chupachups` at
+128 px ended with a negative width, which the emitter cannot draw.
+
 ## The solve
 
 `r` is differentiated by moving the boundary (Reynolds transport): the derivative of a

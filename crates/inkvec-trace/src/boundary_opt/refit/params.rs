@@ -49,6 +49,11 @@ const EQUAL: f64 = 5e-4;
 /// same number at two decimals, or nearly.
 const LEVEL: f64 = 0.005;
 
+/// The smallest half width a circle, an ellipse or a rectangle may be moved to, px. Where the
+/// pixels ask for less than nothing (paper lighter than its fill beside a thin shape), a side
+/// would otherwise pass the one opposite.
+const THINNEST: f64 = 0.05;
+
 /// A number that is either held or an unknown.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Num {
@@ -946,7 +951,8 @@ impl<'a> Params<'a> {
     }
 
     /// Keep every unknown where its shape makes sense: positive handle lengths, radii and
-    /// ratios, a corner radius no larger than half its rectangle.
+    /// ratios, opposite sides of a rectangle in their order, a corner radius no larger than
+    /// half its rectangle.
     pub(super) fn clamp(&self, k: usize, x: &mut [f64]) {
         match &self.shapes[k] {
             Shape::Held => {}
@@ -957,12 +963,22 @@ impl<'a> Params<'a> {
                     }
                 };
                 match self.prims[k].expect("a primitive's edge has one").kind {
-                    PrimitiveKind::Circle { .. } => floor(nums[2], 0.05, x),
+                    PrimitiveKind::Circle { .. } => floor(nums[2], THINNEST, x),
                     PrimitiveKind::Ellipse { .. } => {
-                        floor(nums[2], 0.05, x);
-                        floor(nums[3], 0.05, x);
+                        floor(nums[2], THINNEST, x);
+                        floor(nums[3], THINNEST, x);
                     }
                     PrimitiveKind::RoundRect { .. } => {
+                        for side in [[nums[0], nums[1]], [nums[2], nums[3]]] {
+                            let [Num::Var(a), Num::Var(b)] = side else {
+                                continue;
+                            };
+                            let (a, b) = (a as usize, b as usize);
+                            if x[b] - x[a] < 2.0 * THINNEST {
+                                let mid = 0.5 * (x[a] + x[b]);
+                                (x[a], x[b]) = (mid - THINNEST, mid + THINNEST);
+                            }
+                        }
                         floor(nums[4], 0.0, x);
                         if let Num::Var(i) = nums[4] {
                             let w = nums[1].at(x) - nums[0].at(x);

@@ -30,8 +30,8 @@
 //! ([`Overrides`]) and the emitter writes the document again with them
 //! ([`crate::pathdata::fmt_ring_with`]). All geometry is in the traced image's pixels. The
 //! moves are offsets of curves: a line or a cubic's control polygon moved along its
-//! normals, with mitred corners ([`displace_run`]); a circular arc replaced by the
-//! concentric arc ([`move_arc`]); a span whose ends must stay bowed by its sagitta
+//! normals, with mitred corners ([`displace_run`]); an arc replaced by the arc of the grown
+//! or shrunk ellipse ([`move_arc`]); a span whose ends must stay bowed by its sagitta
 //! ([`bulge`]). Every candidate is checked at a few probe parameters ([`PROBES`]) to have
 //! moved outward, and against the two faces' own interiors, before it is accepted.
 
@@ -385,13 +385,18 @@ fn move_cubic(
         .then(|| Segment::Cubic(add(q[1], d1), add(q[2], d2), add(q[3], de)))
 }
 
-/// A circular arc starting at `a` with its ends moved by `ds` and `de`: the concentric arc,
-/// its radius grown or shrunk by the mean of the two moves, through the moved ends. Exact
-/// when both ends move the full reach along the arc's own normal, which is what a smooth
-/// join hands it; otherwise a close neighbour of that offset, so it is checked the way a
+/// An arc starting at `a` with its ends moved by `ds` and `de`: the concentric arc, both
+/// radii grown or shrunk by the mean `g` of the two moves, through the moved ends. For a
+/// circle that is exact when both ends move the full reach along the arc's own normal,
+/// which is what a smooth join hands it. For an ellipse it is never the offset curve, which
+/// is no ellipse, but it lies between the two: where the normal makes the angle `t` with the
+/// first axis the tangent is `|(rx cos t, ry sin t)|` from the centre, and growing both radii
+/// by `g` adds between `g·min(rx, ry)/max(rx, ry)` and, by the triangle inequality, `g`.
+///
+/// Ends that moved otherwise give a close neighbour of that, so it is checked the way a
 /// moved cubic is. `None` unless every probe along it moved outward, by no more than twice
 /// the reach, and the arc still sweeps the same way -- an arc whose ends went off the
-/// offset circle can swing its centre and cut into the lower face.
+/// grown ellipse can swing its centre and cut into the lower face.
 fn move_arc(
     a: Point,
     seg: &Segment,
@@ -411,9 +416,6 @@ fn move_arc(
     else {
         return None;
     };
-    if !seg.is_circular() {
-        return None;
-    }
     let f = arc_ellipse_center(a, rx, ry, phi, large_arc, sweep, end);
     if f.delta == 0.0 {
         return None;
@@ -421,20 +423,20 @@ fn move_arc(
     let (mid, t) = midpoint(a, seg)?;
     let away = dot(sub(mid, f.c), normal(t)) > 0.0;
     let grow = 0.5 * (ds.x.det_hypot(ds.y) + de.x.det_hypot(de.y));
-    let rad = if away { f.rx + grow } else { f.rx - grow };
-    if rad <= 2.0 * grow {
+    let [rx, ry] = [f.rx, f.ry].map(|r| if away { r + grow } else { r - grow });
+    if rx.min(ry) <= 2.0 * grow {
         return None;
     }
     let (a2, e2) = (add(a, ds), add(end, de));
     let moved = Segment::Arc {
-        rx: rad,
-        ry: rad,
+        rx,
+        ry,
         phi,
         large_arc,
         sweep,
         end: e2,
     };
-    let g = arc_ellipse_center(a2, rad, rad, phi, large_arc, sweep, e2);
+    let g = arc_ellipse_center(a2, rx, ry, phi, large_arc, sweep, e2);
     if g.delta == 0.0 || g.delta.signum() != f.delta.signum() {
         return None;
     }
@@ -469,8 +471,8 @@ fn move_segment(
 }
 
 /// A segment whose two ends stay put, bowed out by `r` at its middle: a cubic's inner
-/// control points moved together, a circular arc through the same ends with a sagitta `r`
-/// larger or smaller. Neither adds a number to the path. `None` for a line, which cannot bow
+/// control points moved together, an arc through the same ends with a sagitta `r` larger or
+/// smaller. Neither adds a number to the path. `None` for a line, which cannot bow
 /// without one, or where the bow would not point outward all along.
 ///
 /// For the cubic: moving both inner control points by a vector `k` moves the curve by
@@ -482,6 +484,9 @@ fn move_segment(
 /// (the middle's distance from the chord) becomes `s ± r`; the radius through both ends
 /// with that sagitta is `R = (c²/4 + s²) / (2s)`. Refused when the new sagitta is under
 /// 0.05 px or reaches half the chord, where the short arc would stop being the short arc.
+/// An ellipse's arc is the same thing after stretching its second axis until it is a circle.
+/// There the middle still moves straight away from the chord, which is no longer along the
+/// normal once stretched back, so it moves further by what that loses.
 fn bulge(a: Point, seg: &Segment, r: f64, normal: &dyn Fn(Point) -> Point) -> Option<Segment> {
     match *seg {
         Segment::Line(_) => None,
@@ -507,7 +512,7 @@ fn bulge(a: Point, seg: &Segment, r: f64, normal: &dyn Fn(Point) -> Point) -> Op
             sweep,
             end,
         } => {
-            if !seg.is_circular() || large_arc {
+            if large_arc {
                 return None;
             }
             let f = arc_ellipse_center(a, rx, ry, phi, large_arc, sweep, end);
@@ -515,8 +520,25 @@ fn bulge(a: Point, seg: &Segment, r: f64, normal: &dyn Fn(Point) -> Point) -> Op
                 return None;
             }
             let (mid, t) = midpoint(a, seg)?;
-            let chord = a.dist(end);
-            let sag = mid.dist(scale(add(a, end), 0.5));
+            let circular = seg.is_circular();
+            // The frame in which the ellipse is a circle, and back.
+            let ((sp, cp), flat) = (f.phi.det_sin_cos(), f.ry / f.rx);
+            let round = |p: Point| match circular {
+                true => p,
+                false => Point::new(cp * p.x + sp * p.y, (cp * p.y - sp * p.x) / flat),
+            };
+            let back = |p: Point| {
+                let y = p.y * flat;
+                Point::new(cp * p.x - sp * y, sp * p.x + cp * y)
+            };
+            let (ra, re, rm) = (round(a), round(end), round(mid));
+            let chord = ra.dist(re);
+            let foot = scale(add(ra, re), 0.5);
+            let sag = rm.dist(foot);
+            let r = match circular {
+                true => r,
+                false => r / dot(back(unit(sub(rm, foot))?), normal(t)).abs().max(0.1),
+            };
             // Outward away from the centre deepens the bow; towards it flattens it. The
             // short arc with the same sweep flag stays on the same side of the chord.
             let s2 = if dot(sub(mid, f.c), normal(t)) > 0.0 {
@@ -530,7 +552,7 @@ fn bulge(a: Point, seg: &Segment, r: f64, normal: &dyn Fn(Point) -> Point) -> Op
             let rad = (0.25 * chord * chord + s2 * s2) / (2.0 * s2);
             Some(Segment::Arc {
                 rx: rad,
-                ry: rad,
+                ry: if circular { rad } else { rad * flat },
                 phi,
                 large_arc: false,
                 sweep,
@@ -938,6 +960,91 @@ mod tests {
         // Pinned, the join stays where it was.
         let pinned = displace_run(&[run_copy], 1.0, 0.5, &inside_u, &inside_v, false).unwrap();
         assert_eq!(pinned[0].segments[0].end(), Point::new(0.0, 10.0));
+    }
+
+    /// The part of the ellipse with radii 30 and 12, its first axis turned by `phi`, from the
+    /// angle `from` to `to`: where it starts, and the arc.
+    fn elliptic(phi: f64, from: f64, to: f64) -> (Point, Segment) {
+        let f = inkvec_fit::curves::ArcFrame {
+            c: Point::new(0.0, 0.0),
+            rx: 30.0,
+            ry: 12.0,
+            phi,
+            theta1: from,
+            delta: to - from,
+        };
+        let arc = Segment::Arc {
+            rx: 30.0,
+            ry: 12.0,
+            phi,
+            large_arc: false,
+            sweep: true,
+            end: f.at(to),
+        };
+        (f.at(from), arc)
+    }
+
+    /// How far outside the ellipse of [`elliptic`] a point is, along the ellipse's normal
+    /// near it; negative inside.
+    fn outside(phi: f64, p: Point) -> f64 {
+        let on = |i: i32| {
+            let (s, c) = (f64::from(i) * 1e-4).sin_cos();
+            let (sp, cp) = phi.sin_cos();
+            let (x, y) = (30.0 * c, 12.0 * s);
+            Point::new(cp * x - sp * y, sp * x + cp * y)
+        };
+        let d = (0..62_832).map(|i| p.dist(on(i))).fold(f64::MAX, f64::min);
+        let (sp, cp) = phi.sin_cos();
+        let (x, y) = ((cp * p.x + sp * p.y) / 30.0, (cp * p.y - sp * p.x) / 12.0);
+        d.copysign(x * x + y * y - 1.0)
+    }
+
+    /// An ellipse's arc between two junctions bows by the reach at its middle, outward and,
+    /// where the upper face is the inner one, inward.
+    #[test]
+    fn an_elliptic_arc_bows_by_the_reach() {
+        for (phi, from, to) in [(0.0, 0.3, 1.4), (0.6, 0.2, 1.9), (-1.1, 2.0, 4.1)] {
+            let (a, arc) = elliptic(phi, from, to);
+            for side in [1.0, -1.0] {
+                let normal = |t: Point| scale(Point::new(t.y, -t.x), side);
+                let b = bulge(a, &arc, 0.5, &normal).expect("bows");
+                assert_eq!(b.end(), arc.end());
+                let ((m0, t), (m1, _)) = (midpoint(a, &arc).unwrap(), midpoint(a, &b).unwrap());
+                assert!((dot(sub(m1, m0), normal(t)) - 0.5).abs() < 1e-9);
+                for i in 1..16 {
+                    let d = side * outside(phi, eval_segment(&b, a, f64::from(i) / 16.0));
+                    assert!(d > 0.0 && d < 0.75, "{phi} {side} {i}: {d}");
+                }
+            }
+        }
+    }
+
+    /// A run holding an ellipse's arc moves whole. It used to stay where it was from end to
+    /// end, and the ground showed along all of it: `simple-icons/osano` at 512 px on white.
+    #[test]
+    fn an_elliptic_arc_moves_with_its_run() {
+        for phi in [0.0, 0.6, -1.1] {
+            let (a, first) = elliptic(phi, 0.3, 1.2);
+            let (_, second) = elliptic(phi, 1.2, 2.3);
+            let run = FittedPath {
+                start: a,
+                segments: vec![first, second],
+                closed: false,
+            };
+            let inside_v = |q: Point| outside(phi, q) < 0.0;
+            let inside_u = |q: Point| (0.0..8.0).contains(&outside(phi, q));
+            let moved = displace_run(&[run], 1.0, 0.5, &inside_u, &inside_v, true).unwrap();
+            let mut at = moved[0].start;
+            assert_eq!(moved[0].segments.len(), 2);
+            for (n, s) in moved[0].segments.iter().enumerate() {
+                for i in 1..8 {
+                    let d = outside(phi, eval_segment(s, at, f64::from(i) / 8.0));
+                    assert!(d > 0.0 && d < 0.6, "{phi}, arc {n} at {i}/8: {d}");
+                }
+                at = s.end();
+            }
+            assert!((outside(phi, moved[0].segments[0].end()) - 0.5).abs() < 1e-6);
+        }
     }
 
     /// A cubic pinned at both ends bows by moving its two inner control points: its middle

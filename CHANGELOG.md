@@ -11,6 +11,10 @@ API in particular should be treated as unstable release to release).
 
 - **The finished drawing is refitted to the pixels** (Quality). Every stage fitted the one before it, and nothing compared the finished curves with the image. Now all of a drawing's numbers move together to where its exact rendering is closest to the pixels: same segments, same joins, same count. A move is kept part by part, only where the picture as written got closer and nothing newly crosses. On the gate's 246 icons: colour error 25 % lower at 128 px (175 icons better, 4 worse) and 10 % lower at 512 px (169 better, 18 worse), outlines 13 % and 7 % closer to the artist's, for 2.0 to 2.6 % more time. It does not run on JPEGs, where the codec's error pulled some correct sides off by a few hundredths of a pixel. `INKVEC_REFIT=0` turns it off. See `docs/algorithm/16-refit.md`.
 
+### Fixed
+
+- **No hairline of the page along an ellipse's arc.** Where two faces lie side by side, the lower one reaches a little way under the upper one so that the anti-aliased edge does not show the ground. That did not know elliptical arcs, and one of them left its whole run of edges as it was. They now move like circular ones.
+
 ### Performance
 
 - **Curve fitting no longer finishes sums that cannot matter.** The fitter's search stops at the first run of 8 spans that are all too costly, and to know that, it went on summing the residual of cubics already proven unable to win: 52 % of all points projected, on 30 icons at 512 px. Such a sum is now dropped at once and the question asked again only if the stop depends on it. Paired CPU timing, Quality: 3-7 % less on 35-41 icons at 512 px, 3 % less on 200 at 128 px; Fast unchanged. All 1968 gate traces are byte-identical.

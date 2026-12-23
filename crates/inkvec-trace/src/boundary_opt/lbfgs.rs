@@ -257,6 +257,11 @@ fn solve_parts(
     let rest: u64 = sorted[wide..].iter().sum();
     let apart = comps.len() > wide + 1 && share::worth(1, rest);
     let in_turn = if apart { wide } else { comps.len() };
+    if !apart {
+        // One after another there is nothing to balance: the order of `comps`, which says
+        // what a time budget leaves unsolved.
+        order.sort_unstable();
+    }
 
     let mut comps: Vec<Option<Active>> = comps.into_iter().map(Some).collect();
     let mut solved = vec![(0.0, 0.0, 0); comps.len()];

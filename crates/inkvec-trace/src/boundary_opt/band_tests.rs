@@ -527,7 +527,11 @@ fn large_spirals_give_the_same_bits_on_any_number_of_threads() {
             // The whole picture is little more than the large part, and is worth cutting on
             // several threads.
             let segments: usize = vars.var.iter().map(Vec::len).sum();
-            assert!(pieces::worth_sharing(segments * 9 / 10), "{segments}");
+            let pool = rayon::ThreadPoolBuilder::new().num_threads(2).build();
+            let shared = pool
+                .expect("a pool")
+                .install(|| pieces::worth_sharing(segments * 9 / 10));
+            assert!(shared, "{segments} segments");
         }
         let solve = |threads: usize| {
             let pool = rayon::ThreadPoolBuilder::new()

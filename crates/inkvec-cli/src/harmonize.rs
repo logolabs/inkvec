@@ -27,7 +27,7 @@ use inkvec_fit::{
     primitives::PrimitiveFit,
     FittedPath,
 };
-use rayon::prelude::*;
+use inkvec_trace::share;
 
 use crate::faces::FaceRings;
 use crate::pathdata::{fmt_segments, ring_to_segments};
@@ -317,6 +317,9 @@ fn run_samples(start: Point, segs: &[Segment]) -> Vec<Point> {
     out
 }
 
+/// What the distance from a point to one segment takes, ns.
+const SEGMENT_NS: u64 = 7;
+
 /// Points [`shape_deviation`] measures between two looks at its limit.
 const POINTS_PER_BATCH: usize = 256;
 
@@ -341,11 +344,13 @@ fn shape_deviation(a: &[Vec<Point>], b: &[Vec<Point>], limit: f64) -> f64 {
                 })
                 .fold(f64::INFINITY, f64::min)
         };
-        // A batch of points at a time on every core, so the early exit still saves most of
-        // a refused shape's work.
+        let aim: usize = to.iter().map(Vec::len).sum();
+        // A batch of points at a time, so the early exit still saves most of a refused
+        // shape's work.
         let mut worst: f64 = 0.0;
         for batch in from.iter().flat_map(|r| r.chunks(POINTS_PER_BATCH)) {
-            worst = worst.max(batch.par_iter().map(near).reduce(|| 0.0, f64::max));
+            let far = share::map(batch.len(), aim as u64 * SEGMENT_NS, |i| near(&batch[i]));
+            worst = far.into_iter().fold(worst, f64::max);
             if worst > limit {
                 break;
             }
@@ -398,8 +403,10 @@ mod tests {
                 .build()
                 .expect("a pool");
             pool.install(|| {
-                assert_eq!(shape_deviation(&a, &b, 10.0).to_bits(), want.to_bits());
-                assert!(shape_deviation(&a, &b, 0.5 * want) > 0.5 * want);
+                share::always(|| {
+                    assert_eq!(shape_deviation(&a, &b, 10.0).to_bits(), want.to_bits());
+                    assert!(shape_deviation(&a, &b, 0.5 * want) > 0.5 * want);
+                });
             });
         }
     }

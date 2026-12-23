@@ -258,8 +258,8 @@ fn residual_mask(
     // Whether there is a flat colour still gates: a region with too few pure
     // interior pixels to take a median of has no reliable notion of its own colour, and
     // its pixels are skipped rather than carved.
-    // One pixel's answer reads the image and the labels only, so the rows are shared between
-    // threads.
+    // One pixel's answer reads the image and the labels only, so the pixels may be shared
+    // between threads.
     let stands_out = |p: usize| -> bool {
         let l = labels[p] as usize;
         if !has_colour.get(l).copied().unwrap_or(false) {
@@ -291,12 +291,7 @@ fn residual_mask(
             .unwrap_or(thr);
         r_fit > interior_thr
     };
-    use rayon::prelude::*;
-    (0..n)
-        .into_par_iter()
-        .with_min_len(w.max(4096))
-        .map(stands_out)
-        .collect()
+    share::map(n, 19, stands_out)
 }
 
 /// Per label, whether it has at least eight pure interior pixels: enough to say what its own
@@ -654,7 +649,8 @@ mod residual_mask_tests {
                     .num_threads(threads)
                     .build()
                     .expect("a pool");
-                let got = pool.install(|| residual_mask(&img, &labels, &fills, detail));
+                let got =
+                    pool.install(|| share::always(|| residual_mask(&img, &labels, &fills, detail)));
                 assert!(got == want, "band {codec_band}, {threads} threads");
             }
         }

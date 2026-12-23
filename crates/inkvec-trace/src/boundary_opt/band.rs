@@ -60,6 +60,7 @@
 //! it) every time.
 
 use super::{scatter, Problem};
+use crate::share;
 use inkvec_core::Point;
 
 /// The outside of the image, as a face id.
@@ -146,9 +147,8 @@ struct RunScratch {
     kap: Vec<f64>,
 }
 
-/// Below this many band pixels, or when there is one thread, the runs are evaluated by a
-/// plain loop (the result is the same either way).
-const PARALLEL_CELLS: usize = 4096;
+/// What evaluating one band pixel takes, ns.
+pub(super) const CELL_NS: u64 = 55;
 
 /// The slot of face `f` among a run's faces. A face with no slot cannot occur (the run's
 /// faces are every face within reach of it at the start); it maps to slot 0 rather than
@@ -196,7 +196,7 @@ impl Problem<'_> {
             bs.piece_g.clear();
             bs.piece_g.resize(self.pieces.len(), [0.0; 4]);
         }
-        if cells < PARALLEL_CELLS || rayon::current_num_threads() == 1 {
+        if !(self.shares && share::worth(cells, CELL_NS)) {
             let mut rs = RunScratch::default();
             for (k, &r) in run_ids.iter().enumerate() {
                 let (e, pg) = self.band_run(band, &band.runs[r as usize], &mut rs, with_grad);
@@ -209,11 +209,10 @@ impl Problem<'_> {
         } else {
             let chunk = runs.div_ceil(64).max(1);
             type Part = (usize, Vec<(f64, f64)>, Vec<(u32, [f64; 4])>);
-            // Detached: this may wait inside one part of the parallel solve (`lbfgs`), and a
-            // job stolen while it waits must not see this trace's cancellation.
-            let shared = run_ids.par_chunks(chunk).enumerate();
-            let parts: Vec<Part> = inkvec_core::progress::detached(|| {
-                let evaluated = shared.map_init(RunScratch::default, |rs, (c, part)| {
+            let parts: Vec<Part> = run_ids
+                .par_chunks(chunk)
+                .enumerate()
+                .map_init(RunScratch::default, |rs, (c, part)| {
                     let mut es = Vec::with_capacity(part.len());
                     let mut pgs = Vec::new();
                     for &r in part {
@@ -222,9 +221,8 @@ impl Problem<'_> {
                         es.push((e, rs.cut));
                     }
                     (c * chunk, es, pgs)
-                });
-                evaluated.collect()
-            });
+                })
+                .collect();
             for (start, es, pgs) in parts {
                 for (k, (e, c)) in es.into_iter().enumerate() {
                     bs.run_e[start + k] = e;

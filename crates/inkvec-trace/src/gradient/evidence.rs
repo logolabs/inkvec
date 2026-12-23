@@ -4,6 +4,8 @@
 //! carver (`carve.rs`, which needs only the pure/blend verdict). Input: the sRGB image
 //! (0..1), the label map and one ink colour per label; output: one verdict per pixel.
 
+use crate::share;
+
 /// Which pixels are evidence for their region's *fill*, as opposed to blends of that
 /// region's ink with a neighbouring one.
 ///
@@ -72,7 +74,7 @@ pub(crate) fn blend_partners(
     let n = w * h;
     let tol = (3.0 * sigma_noise * 3f64.sqrt()).max(2.0 / 255.0) as f32;
     let tol2 = tol * tol;
-    // One pixel's partners read the image and the labels only, so the pixels are shared
+    // One pixel's partners read the image and the labels only, so the pixels may be shared
     // between threads.
     let partners = |p: usize| -> [u32; PARTNERS] {
         let l = labels[p] as usize;
@@ -131,12 +133,7 @@ pub(crate) fn blend_partners(
         }
         blend
     };
-    use rayon::prelude::*;
-    let pure: Vec<[u32; PARTNERS]> = (0..n)
-        .into_par_iter()
-        .with_min_len(w.max(4096))
-        .map(partners)
-        .collect();
+    let pure = share::map(n, 12, partners);
     if inkvec_core::env::flag("INKVEC_EVDBG") {
         let mut per: std::collections::BTreeMap<usize, (usize, usize)> = Default::default();
         for p in 0..n {
@@ -272,7 +269,9 @@ mod tests {
                     .num_threads(threads)
                     .build()
                     .expect("a pool");
-                let got = pool.install(|| blend_partners(&rgb, w, h, &labels, &ink, 0.002, all));
+                let got = pool.install(|| {
+                    share::always(|| blend_partners(&rgb, w, h, &labels, &ink, 0.002, all))
+                });
                 assert!(got == want, "all {all}, {threads} threads");
             }
         }

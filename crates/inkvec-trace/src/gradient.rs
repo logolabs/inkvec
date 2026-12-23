@@ -73,6 +73,7 @@ use inkvec_core::math::DetMath;
 use std::collections::HashMap;
 
 use crate::color::{linear_to_srgb, srgb_to_linear};
+use crate::share;
 
 /// Description length of a flat fill, in editable numbers: one colour.
 pub const PARAMS_FLAT: f64 = 3.0;
@@ -615,7 +616,14 @@ fn sample_pixels(
             && member(p - w)
             && member(p + w)
     };
+    let shared = share::worth(parts[0].len() + parts[1].len(), SAMPLE_NS);
     match raster_marks(parts, w * h) {
+        Some(marks) if !shared => marks
+            .iter()
+            .enumerate()
+            .flat_map(|(k, &word)| set_bits(word).map(move |b| 64 * k + b))
+            .filter(|&p| sampled(p))
+            .collect(),
         Some(marks) => marks
             .par_chunks(MARKS_PER_TASK)
             .enumerate()
@@ -631,10 +639,18 @@ fn sample_pixels(
         None => {
             let mut px = parts.concat();
             px.sort_unstable();
-            px.into_par_iter().filter(|&p| sampled(p)).collect()
+            if shared {
+                px.into_par_iter().filter(|&p| sampled(p)).collect()
+            } else {
+                px.retain(|&p| sampled(p));
+                px
+            }
         }
     }
 }
+
+/// What [`sample_pixels`] takes per pixel listed, ns.
+const SAMPLE_NS: u64 = 27;
 
 /// Words of [`raster_marks`] (64 pixels each) a thread takes at a time.
 const MARKS_PER_TASK: usize = 256;

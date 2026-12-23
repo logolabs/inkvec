@@ -83,6 +83,7 @@ pub use score::Score;
 
 use std::collections::HashMap;
 
+use crate::share;
 use inkvec_core::{Point, Polyline};
 use inkvec_fit::curves::Segment;
 use inkvec_fit::primitives::{fit_primitive_or_arcs, PrimitiveFit};
@@ -427,6 +428,9 @@ const MITER_TRIGGER: f64 = 0.25;
 /// draws either way) must lie within the half-width plus half a pixel of a centreline.
 const MAX_UNCOVERED: f64 = 0.002;
 
+/// What asking one pixel for the nearest boundary takes, ns.
+const NEAREST_NS: u64 = 350;
+
 /// Interior pixels of the face (centres at least 1 px inside its measured boundary) that
 /// the strokes leave unpainted: farther than `h + 0.5` px from every centreline under
 /// `join`. At most every second pixel in each direction is tested on faces of over 20000
@@ -442,19 +446,24 @@ fn uncovered(
     let stride = if mask.area() > 20_000 { 2 } else { 1 };
     // Each pixel is asked on its own, so the rows are shared between threads; `collect` keeps
     // the points in raster order.
-    let pts: Vec<Point> = (0..mask.h)
-        .into_par_iter()
-        .step_by(stride)
-        .flat_map_iter(|y| {
-            (0..mask.w).step_by(stride).filter_map(move |x| {
-                if !mask.on[y * mask.w + x] {
-                    return None;
-                }
-                let p = mask.point_of(y * mask.w + x);
-                b.grid.nearest(p, 1.0).is_none().then_some(p)
-            })
+    let row = |y: usize| {
+        (0..mask.w).step_by(stride).filter_map(move |x| {
+            if !mask.on[y * mask.w + x] {
+                return None;
+            }
+            let p = mask.point_of(y * mask.w + x);
+            b.grid.nearest(p, 1.0).is_none().then_some(p)
         })
-        .collect();
+    };
+    let rows = 0..mask.h;
+    let pts: Vec<Point> = if share::worth(mask.area() / (stride * stride), NEAREST_NS) {
+        rows.into_par_iter()
+            .step_by(stride)
+            .flat_map_iter(row)
+            .collect()
+    } else {
+        rows.step_by(stride).flat_map(row).collect()
+    };
     let d = refine::point_distances(lines, &pts, h, h + 0.5, style);
     d.iter().filter(|&&x| x > h + 0.5).count() as f64 * (stride * stride) as f64
 }
@@ -916,12 +925,13 @@ mod tests {
                     .num_threads(threads)
                     .build()
                     .expect("a pool");
-                let (p, u) = pool.install(|| {
+                let both = || {
                     (
                         b.pair(3.0 * h),
                         uncovered(&b, &mask, &lines, half, Style::from(Join::Round)),
                     )
-                });
+                };
+                let (p, u) = pool.install(|| share::always(both));
                 assert_eq!(p, pairs, "{threads} threads");
                 assert_eq!(u, left as f64, "{threads} threads");
             }

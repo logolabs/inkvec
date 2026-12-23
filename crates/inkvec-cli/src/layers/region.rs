@@ -423,22 +423,13 @@ impl Region {
 /// One line's spans, sorted and disjoint.
 type Spans = Vec<(f64, f64)>;
 
-/// Fewest lines a thread takes at a time in [`by_line`]: a line is a few allocations'
-/// worth of work, so an icon's region (four lines a pixel) stays on the thread that asked.
-const LINES_PER_TASK: usize = 256;
+/// What one line of a region takes, ns: a few allocations.
+const LINE_NS: u64 = 70;
 
 /// `f` of every line of `lines`, in order. A line's result depends on that line alone, so
 /// the lines of a large region are shared between threads.
 fn by_line(lines: std::ops::Range<i32>, f: impl Fn(i32) -> Spans + Sync) -> Vec<Spans> {
-    use rayon::prelude::*;
-    if lines.len() < 2 * LINES_PER_TASK {
-        return lines.map(f).collect();
-    }
-    lines
-        .into_par_iter()
-        .with_min_len(LINES_PER_TASK)
-        .map(&f)
-        .collect()
+    inkvec_trace::share::map(lines.len(), LINE_NS, |i| f(lines.start + i as i32))
 }
 
 /// Appends `[a, b)` to sorted, disjoint spans, merging with the last when they touch.
@@ -646,14 +637,14 @@ mod tests {
             Rule::EvenOdd,
         );
         let b = Region::from_polygons(&[ring(280.0, 260.0, 150.0)], Rule::EvenOdd);
-        assert!(a.rows.len() >= 2 * LINES_PER_TASK && b.rows.len() >= 2 * LINES_PER_TASK);
+        assert!(a.rows.len() >= 500 && b.rows.len() >= 500);
         type Bits = (i32, Vec<Vec<(u64, u64)>>);
         let all = |threads: usize| -> Vec<Bits> {
             let pool = rayon::ThreadPoolBuilder::new()
                 .num_threads(threads)
                 .build()
                 .expect("a pool");
-            let out = pool.install(|| {
+            let every = || {
                 [
                     a.union(&b),
                     a.intersect(&b),
@@ -663,7 +654,8 @@ mod tests {
                     a.dilate(0.5),
                     a.erode(1.75),
                 ]
-            });
+            };
+            let out = pool.install(|| inkvec_trace::share::always(every));
             let row = |v: &Spans| v.iter().map(|&(x, y)| (x.to_bits(), y.to_bits())).collect();
             out.iter()
                 .map(|r| (r.k0, r.rows.iter().map(row).collect()))

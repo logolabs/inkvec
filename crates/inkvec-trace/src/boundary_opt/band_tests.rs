@@ -22,6 +22,8 @@ pub(in crate::boundary_opt) fn band_problem<'a>(
         h,
         pieces: Vec::new(),
         head: vec![0; w * h],
+        rows: 0..h,
+        shares: true,
         vhead: vec![0; h],
         scratch: Scratch::default(),
         alpha: None,
@@ -57,6 +59,8 @@ fn bare_problem<'a>(
         h,
         pieces: Vec::new(),
         head: vec![0; w * h],
+        rows: 0..h,
+        shares: true,
         vhead: vec![0; h],
         scratch: Scratch::default(),
         alpha,
@@ -456,7 +460,7 @@ fn parts_solved_apart_equal_the_parts_solved_in_turn() {
         // As `optimise_for` starts: `descend` scales the weights by the priors at weight one.
         (prob.w_kink, prob.w_anchor) = (1.0, 0.0);
         let (rep, pos) = pool
-            .install(|| lbfgs::descend(&mut prob, &vars, None, None, false))
+            .install(|| crate::share::always(|| lbfgs::descend(prob, &vars, None, None, false)))
             .expect("something to solve");
         let bits: Vec<(u64, u64)> = pos.iter().map(|p| (p.x.to_bits(), p.y.to_bits())).collect();
         (rep.before.to_bits(), rep.after.to_bits(), rep.iters, bits)
@@ -466,4 +470,108 @@ fn parts_solved_apart_equal_the_parts_solved_in_turn() {
     for threads in [2, 16] {
         assert_eq!(solve(threads), in_turn, "{threads} threads");
     }
+}
+
+/// Discs whose outlines wind as spirals: one ring of many segments each, which together fill
+/// most of the picture. Per spiral: its centre, its outer radius and its arms' pitch, px.
+fn spirals(
+    w: usize,
+    h: usize,
+    at: &[(f64, f64, f64, f64)],
+) -> (Vec<u16>, Vec<[f32; 3]>, Vec<FillModel>) {
+    let coverage = |i: usize| -> f64 {
+        let (x, y) = ((i % w) as f64, (i / w) as f64);
+        let arm = |&(cx, cy, r, pitch): &(f64, f64, f64, f64)| {
+            let (dx, dy) = (x - cx, y - cy);
+            let (d, turn) = (dx.hypot(dy), dy.atan2(dx) / std::f64::consts::TAU);
+            let across = (d / pitch - turn).rem_euclid(1.0) * pitch;
+            let arm = (0.25 * pitch - (across - 0.5 * pitch).abs()).min(r - d);
+            (arm + 0.5).clamp(0.0, 1.0)
+        };
+        at.iter().map(arm).fold(0.0, f64::max)
+    };
+    let share: Vec<f64> = (0..w * h).map(coverage).collect();
+    let labels = share.iter().map(|&c| u16::from(c >= 0.5)).collect();
+    let rgb = share.iter().map(|&c| [0.95 - 0.8 * c as f32; 3]).collect();
+    let face = vec![FillModel::Flat([0.95; 3]), FillModel::Flat([0.15; 3])];
+    (labels, rgb, face)
+}
+
+/// Large parts take both roads: evaluations cut and integrated by several threads for the
+/// part that dominates, and parts of thousands of segments solved side by side. On either,
+/// two and sixteen threads give the bits of the one-after-another loop.
+#[test]
+fn large_spirals_give_the_same_bits_on_any_number_of_threads() {
+    let large = [(210.0, 210.0, 204.0, 5.0)];
+    let small = [60.0, 160.0, 260.0, 360.0].map(|y| (460.0, y, 36.0, 5.0));
+    let alike = [(90.0, 90.0), (270.0, 90.0), (90.0, 270.0), (270.0, 270.0)];
+    let alike = alike.map(|(x, y)| (x, y, 82.0, 5.0));
+    let one_dominates = [&large[..], &small[..]].concat();
+    for (w, h, at, in_turn) in [(500, 420, &one_dominates[..], 1), (360, 360, &alike[..], 0)] {
+        let (labels, rgb, face) = spirals(w, h, at);
+        let (map, vars) = labelled(&labels, w, h, 2);
+        let mut prob = band_problem(&map, &vars, &rgb, &face);
+        prob.bucket_band(&vars.start);
+        assert!(
+            !prob.fork().shares,
+            "a fork's evaluations stay on its thread"
+        );
+        let mut costs: Vec<u64> = super::components(&prob)
+            .iter()
+            .map(|p| lbfgs::cost(prob.band.as_ref().expect("a band"), p))
+            .collect();
+        costs.sort_by_key(|&c| std::cmp::Reverse(c));
+        assert!(costs.len() >= at.len(), "{} parts", costs.len());
+        assert_eq!(lbfgs::dominant(&costs, 16), in_turn);
+        if in_turn > 0 {
+            // The whole picture is little more than the large part, and is worth cutting on
+            // several threads.
+            let segments: usize = vars.var.iter().map(Vec::len).sum();
+            assert!(pieces::worth_sharing(segments * 9 / 10), "{segments}");
+        }
+        let solve = |threads: usize| {
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .expect("a pool");
+            let mut prob = band_problem(&map, &vars, &rgb, &face);
+            (prob.w_kink, prob.w_anchor) = (1.0, 0.0);
+            let (rep, pos) = pool
+                .install(|| lbfgs::descend(prob, &vars, None, Some(6), false))
+                .expect("something to solve");
+            let bits: Vec<_> = pos.iter().map(|p| (p.x.to_bits(), p.y.to_bits())).collect();
+            (rep.before.to_bits(), rep.after.to_bits(), rep.iters, bits)
+        };
+        let alone = solve(1);
+        assert!(f64::from_bits(alone.1) < f64::from_bits(alone.0));
+        for threads in [2, 16] {
+            assert!(
+                solve(threads) == alone,
+                "{threads} threads, {in_turn} in turn"
+            );
+        }
+    }
+}
+
+/// How many parts are solved in turn, every evaluation shared, before the rest are solved
+/// side by side.
+#[test]
+fn the_parts_that_would_keep_the_others_waiting_are_solved_first() {
+    // Costs in hundredths of a second of one thread's time.
+    let dominant = |costs: &[u64], threads: usize| {
+        let ns: Vec<u64> = costs.iter().map(|c| c * 10_000_000).collect();
+        lbfgs::dominant(&ns, threads)
+    };
+    assert_eq!(dominant(&[], 16), 0);
+    // A part alone gains from its evaluations being shared, when they are long enough; on
+    // one thread nothing does.
+    assert_eq!(dominant(&[100], 16), 1);
+    assert_eq!(dominant(&[10, 1], 16), 0);
+    assert_eq!(dominant(&[100, 50, 1], 1), 0);
+    // Parts alike keep every thread busy side by side.
+    assert_eq!(dominant(&[100; 16], 16), 0);
+    assert_eq!(dominant(&[100; 400], 16), 0);
+    // One or two much larger than the rest go first.
+    assert_eq!(dominant(&[1000, 10, 10, 10], 16), 1);
+    assert_eq!(dominant(&[1000, 900, 10, 10], 16), 2);
 }

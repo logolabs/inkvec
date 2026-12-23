@@ -51,6 +51,8 @@ fn problem_alpha<'a>(
         h,
         pieces: Vec::new(),
         head: vec![0; w * h],
+        rows: 0..h,
+        shares: true,
         vhead: vec![0; h],
         scratch: Scratch::default(),
         alpha,

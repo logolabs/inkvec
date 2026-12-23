@@ -175,6 +175,9 @@ impl MergeBudget {
     }
 }
 
+/// What pricing a pair on common pixels takes per pixel of the two regions, ns.
+const PRICE_PIXEL_NS: u64 = 35;
+
 /// The merge gain on common observations: for a smooth pair under region recovery (the
 /// default), and for every pair in a research build (`INKVEC_MERGE_COMMON_PIXELS`), which
 /// would need rendered-image validation to be the default (the split is not a render).
@@ -562,15 +565,20 @@ fn component_adjacency(
     // Most pixels are on no seam, so the pairs across one are found on every core and
     // counted in turn.
     use rayon::prelude::*;
-    let seams: Vec<(usize, usize)> = (0..n)
-        .into_par_iter()
-        .with_min_len(w.max(4096))
-        .flat_map_iter(|p| {
-            let right = (p % w + 1 < w && comp[p] != comp[p + 1]).then_some((p, p + 1));
-            let below = (p / w + 1 < h && comp[p] != comp[p + w]).then_some((p, p + w));
-            right.into_iter().chain(below)
-        })
-        .collect();
+    let across = |p: usize| {
+        let right = (p % w + 1 < w && comp[p] != comp[p + 1]).then_some((p, p + 1));
+        let below = (p / w + 1 < h && comp[p] != comp[p + w]).then_some((p, p + w));
+        right.into_iter().chain(below)
+    };
+    let seams: Vec<(usize, usize)> = if share::worth(n, 14) {
+        (0..n)
+            .into_par_iter()
+            .with_min_len(w.max(4096))
+            .flat_map_iter(across)
+            .collect()
+    } else {
+        (0..n).flat_map(across).collect()
+    };
     for (p, q) in seams {
         let (a, b) = (comp[p], comp[q]);
         if same_class.is_none_or(|f| f(comp_label[a as usize], comp_label[b as usize])) {
@@ -1028,9 +1036,9 @@ impl Agglomeration<'_> {
     /// cached; the caller stops the loop. Without a deadline nothing is skipped and the
     /// clock is never read.
     fn fit_wave(&mut self, missing: &[(u32, u32)], live: &inkvec_core::progress::Handle) -> bool {
-        use rayon::prelude::*;
         let this = &*self;
         let deadline = this.budget.deadline;
+        use rayon::prelude::*;
         let computed: Vec<Option<CachedUnion>> = missing
             .par_iter()
             .map(|&(a, b)| {
@@ -1147,13 +1155,14 @@ impl Agglomeration<'_> {
     /// A gain reads only the pair's own members and fits and the image, so the pairs are
     /// priced on every core and each number is the one a lone thread would get.
     fn price(&mut self, pending: &[(u32, u32)]) {
-        use rayon::prelude::*;
         let this = &*self;
-        let priced: Vec<((u32, u32), f64)> = pending
-            .par_iter()
-            .map(|&(a, b)| ((a, b), this.common_gain(a, b)))
-            .collect();
-        self.gains.extend(priced);
+        let pixels = |r: u32| this.members[r as usize].len();
+        let total: usize = pending.iter().map(|&(a, b)| pixels(a) + pixels(b)).sum();
+        let pair_ns = total as u64 * PRICE_PIXEL_NS / pending.len().max(1) as u64;
+        let gains = share::map(pending.len(), pair_ns, |i| {
+            this.common_gain(pending[i].0, pending[i].1)
+        });
+        self.gains.extend(pending.iter().copied().zip(gains));
     }
 
     /// [`common_pixel_gain`] of the cached union of `a` and `b`; negative infinity when the

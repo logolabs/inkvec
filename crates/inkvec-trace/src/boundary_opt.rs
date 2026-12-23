@@ -416,8 +416,16 @@ struct Problem<'a> {
     pieces: Vec<Piece>,
     /// Per pixel, one more than the index of the first of its pieces (0 for none, so a fresh
     /// table is zeroed memory the system hands out page by page as it is touched: every
-    /// thread of the parallel solve has one); the rest follow through `Piece::next`.
+    /// thread of the parallel solve has one); the rest follow through `Piece::next`. Holds the
+    /// rows `rows` only.
     head: Vec<i32>,
+    /// The rows of the picture `head` covers; a piece outside them is not kept. All of them,
+    /// but for a [`Problem::fork`], which holds the rows of the part it solves.
+    rows: std::ops::Range<usize>,
+    /// Whether one evaluation may be shared between threads. Not in a fork: its thread is
+    /// one of several solving parts, and one that waited for others would start on another
+    /// part meanwhile, with yet another fork.
+    shares: bool,
     /// Per row, the same for the pieces lying left of the image.
     vhead: Vec<i32>,
     scratch: Scratch,
@@ -441,11 +449,14 @@ struct Problem<'a> {
 
 impl<'a> Problem<'a> {
     /// The same problem -- map, image, band, weights -- with evaluation scratch of its own,
-    /// so another thread can evaluate it. Restricted to nothing (`active` is `None`).
+    /// so another thread can evaluate it, all of it on that thread. Covers no rows until
+    /// [`Problem::cover`] and is restricted to nothing (`active` is `None`).
     fn fork(&self) -> Problem<'a> {
         Problem {
             pieces: Vec::new(),
-            head: vec![0; self.head.len()],
+            head: Vec::new(),
+            rows: 0..0,
+            shares: false,
             vhead: vec![0; self.vhead.len()],
             scratch: Scratch::default(),
             bscratch: band::BandScratch::default(),
@@ -699,6 +710,8 @@ pub fn optimise_alpha_capped(
             h,
             pieces: Vec::with_capacity(4096),
             head: vec![0; w * h],
+            rows: 0..h,
+            shares: true,
             vhead: vec![0; h],
             scratch: Scratch::default(),
             alpha,
@@ -715,7 +728,7 @@ pub fn optimise_alpha_capped(
             return None;
         }
         let deadline = budget_ms.map(|ms| (Instant::now(), u128::from(ms)));
-        lbfgs::descend(&mut prob, &vars, deadline, max_iters, dbg)?
+        lbfgs::descend(prob, &vars, deadline, max_iters, dbg)?
     };
     let (scaled, scale) = fold_guard_local(map, &vars, &pos, dbg);
     let moved = write_back(map, &vars, &scaled);

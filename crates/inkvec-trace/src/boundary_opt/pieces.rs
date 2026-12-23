@@ -6,11 +6,16 @@
 //! index plus one, so that zeroed memory is an empty table.
 
 use super::{Piece, Problem, Prov};
+use crate::share;
 use inkvec_core::Point;
 
-/// Below this many segments the boundary is cut into pieces and laid out on one thread (the
-/// result is the same either way).
-const PARALLEL_SEGMENTS: usize = 2048;
+/// What cutting one segment and laying its pieces out takes, ns.
+const SEGMENT_NS: u64 = 75;
+
+/// Whether cutting `segments` of them and laying their pieces out is shared between threads.
+pub(super) fn worth_sharing(segments: usize) -> bool {
+    share::worth(segments, SEGMENT_NS)
+}
 
 /// Segments of one edge cut in one go.
 const CUT_SEGMENTS: usize = 256;
@@ -121,13 +126,42 @@ impl Problem<'_> {
     /// The first piece filed under pixel `cell`, -1 for none.
     #[inline(always)]
     pub(super) fn first_piece(&self, cell: usize) -> i32 {
-        self.head[cell] - 1
+        self.head[cell - self.rows.start * self.w] - 1
     }
 
     /// The first of the pieces left of the image in row `y`, -1 for none.
     #[inline(always)]
     pub(super) fn first_left(&self, y: usize) -> i32 {
         self.vhead[y] - 1
+    }
+
+    /// Forget where the last pieces were.
+    fn clear_head(&mut self) {
+        let first = self.rows.start * self.w;
+        for band in &mut self.scratch.bands {
+            for cell in band.touched.drain(..) {
+                self.head[cell - first] = 0;
+            }
+        }
+    }
+
+    /// Make `head` cover the rows of the picture that part `part`'s runs lie in. Its energy
+    /// reads the pieces of no other row, and has none there: a piece stays within a pixel
+    /// of one at the start, so in a run that belongs to the part
+    /// ([`super::band::components`]).
+    pub(super) fn cover(&mut self, part: &super::lbfgs::Active) {
+        self.clear_head();
+        let band = self.band.as_ref().expect("band mode");
+        let row = |r: &u32| band.runs[*r as usize].y as usize;
+        let (first, last) = (
+            part.runs.iter().map(row).min(),
+            part.runs.iter().map(row).max(),
+        );
+        self.rows = first.unwrap_or(0)..last.map_or(0, |y| y + 1);
+        let need = self.rows.len() * self.w;
+        if self.head.len() < need {
+            self.head = vec![0; need];
+        }
     }
 
     /// Cut every segment of every edge at its gridline crossings and file each piece
@@ -142,16 +176,13 @@ impl Problem<'_> {
     /// walked.
     ///
     /// A segment's pieces depend on its two ends alone and a pixel's list on its own pieces
-    /// alone, so from [`PARALLEL_SEGMENTS`] segments up both halves are shared between
+    /// alone, so from a size on ([`worth_sharing`]) both halves are shared between
     /// threads: shares of the segments are cut, then bands of rows are laid out, each at the
     /// place in the list that the sizes of the bands above give it.
     pub(super) fn bucket_band(&mut self, pos: &[Point]) {
         use rayon::prelude::*;
+        self.clear_head();
         let mut scratch = std::mem::take(&mut self.scratch);
-        for &cell in scratch.bands.iter().flat_map(|b| &b.touched) {
-            self.head[cell] = 0;
-        }
-        scratch.bands.iter_mut().for_each(|b| b.touched.clear());
         self.vhead.fill(0);
 
         let spans: Vec<(usize, std::ops::Range<usize>)> = {
@@ -167,7 +198,7 @@ impl Problem<'_> {
             }
         };
         let total: usize = spans.iter().map(|(_, r)| r.len()).sum();
-        let shared = total >= PARALLEL_SEGMENTS && rayon::current_num_threads() > 1;
+        let shared = self.shares && worth_sharing(total);
         let shares = if shared { MOST_SHARES } else { 1 };
         let row_starts = self.row_bands((total / SEGMENTS_PER_ROWS).clamp(1, MOST_SHARES));
         let bands = row_starts.len() - 1;
@@ -192,13 +223,10 @@ impl Problem<'_> {
             }
         };
         let cuts = &mut scratch.cuts[..used];
-        // Detached for the reason given in `band_data`.
         if shared {
-            inkvec_core::progress::detached(|| {
-                cuts.par_iter_mut()
-                    .zip(spans.par_chunks(share))
-                    .for_each(cut);
-            });
+            cuts.par_iter_mut()
+                .zip(spans.par_chunks(share))
+                .for_each(cut);
         } else {
             cuts.iter_mut().zip(spans.chunks(share)).for_each(cut);
         }
@@ -258,8 +286,7 @@ impl Problem<'_> {
             base += size(lists);
         }
         if shared {
-            // Detached for the reason given in `band_data`.
-            inkvec_core::progress::detached(|| jobs.into_par_iter().for_each(RowJob::run));
+            jobs.into_par_iter().for_each(RowJob::run);
         } else {
             jobs.into_iter().for_each(RowJob::run);
         }
@@ -270,11 +297,11 @@ impl Problem<'_> {
         self.scratch.bands.iter().flat_map(|b| &b.touched).copied()
     }
 
-    /// The image's rows cut into at most `bands` bands holding about as many runs of the
-    /// solved part each: the first row of every band, then `h`. The bands only share the
-    /// work out; what is laid out does not depend on them.
+    /// The rows `head` covers cut into at most `bands` bands holding about as many runs of
+    /// the solved part each: the first row of every band, then the last one's end. The bands
+    /// only share the work out; what is laid out does not depend on them.
     fn row_bands(&self, bands: usize) -> Vec<usize> {
-        let mut starts = vec![0];
+        let mut starts = vec![self.rows.start];
         if let (Some(band), true) = (&self.band, bands > 1) {
             let n = self
                 .active
@@ -291,7 +318,7 @@ impl Problem<'_> {
                 }
             }
         }
-        starts.push(self.h);
+        starts.push(self.rows.end);
         starts
     }
 
@@ -342,7 +369,7 @@ impl Problem<'_> {
                 };
                 if px < 0.0 {
                     left.push((y as u32, piece));
-                } else {
+                } else if self.rows.contains(&y) {
                     let x = px as usize;
                     let x = inb.map_or(x, |inb| nearest_in_band(inb, w, y, x));
                     rows[band_of[y] as usize].push(((y * w + x) as u32, piece));

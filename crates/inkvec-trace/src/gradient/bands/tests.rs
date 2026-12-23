@@ -213,7 +213,7 @@ fn the_merge_stops_at_the_cap_and_otherwise_is_unchanged() {
             .num_threads(threads)
             .build()
             .expect("a pool");
-        let (got, left) = pool.install(|| spend(capped(u64::MAX)));
+        let (got, left) = pool.install(|| share::always(|| spend(capped(u64::MAX))));
         assert_eq!(got, unbounded, "{threads} threads");
         assert_eq!(left.spent, all.spent, "{threads} threads");
     }
@@ -422,9 +422,11 @@ fn seams_found_in_parallel_equal_the_loop() {
         let want = (adj, smooth, sharp);
         for threads in [1, 2, 16] {
             let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build();
-            let got = pool
-                .expect("a pool")
-                .install(|| component_adjacency(&comp, &comp_label, &rgb, w, h, same_class, inner));
+            let got = pool.expect("a pool").install(|| {
+                share::always(|| {
+                    component_adjacency(&comp, &comp_label, &rgb, w, h, same_class, inner)
+                })
+            });
             assert!(got == want, "{threads} threads");
         }
     }

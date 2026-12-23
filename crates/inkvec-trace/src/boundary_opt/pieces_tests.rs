@@ -120,9 +120,8 @@ fn pieces_laid_out_in_shares_equal_the_linked_lists() {
         for active in [None, Some(part)] {
             prob.active = active;
             for pos in &trials {
-                pool.install(|| prob.bucket_band(pos));
+                pool.install(|| crate::share::always(|| prob.bucket_band(pos)));
                 let (pieces, head, vhead) = laid_out_by_lists(&prob, pos);
-                assert!(prob.active.is_some() || pieces.len() > super::PARALLEL_SEGMENTS);
                 assert!(prob.pieces == pieces, "{threads} threads: the pieces");
                 assert!(prob.head == head, "{threads} threads: the pixels' links");
                 assert_eq!(prob.vhead, vhead, "{threads} threads");

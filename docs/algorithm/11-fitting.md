@@ -6,7 +6,7 @@
 
 **Source:** `crates/inkvec-fit/src/` — `lib.rs` (the objective, corners, the line-only
 program), `multimodel.rs` and `multimodel/scan.rs` (the dynamic program), `candidates.rs`
-(the per-span fitters), `tangents.rs`, `decimate.rs`, `cost.rs`, `primitives.rs`,
+(the per-span fitters), `tangents.rs`, `decimate.rs`, `cost.rs`, `node_placer.rs`, `primitives.rs`,
 `curves.rs`, `merge.rs` with `merge/residual.rs`, `merge/grid.rs` and `merge/snap.rs` (the
 post-fit passes), `choice.rs` (curve or primitive), `simple.rs` (self-crossing test).
 **Entry point:** `optimal_multimodel()` (`crates/inkvec-fit/src/multimodel.rs:205`), called
@@ -785,6 +785,46 @@ writer instead (`13-emit.md`).
   handles are within 20 degrees of smooth (an inline literal, `:344`, a filter rather than
   the decision), by a four-coordinate `compass_search` (`:354`).
 
+### Nodes from a trained network: `node_placer.rs` (`--node-placer`, off by default)
+
+With `--node-placer`, and only in a build with ONNX Runtime (`restore-model`), a network
+trained on artists' files proposes where a boundary's nodes go. It runs after the dynamic
+program and before the choice below, on boundaries whose fit has a curve; those that are
+short, mirror-symmetric or on the image frame are left out (`inkvec-cli`'s
+`node_placer::Placer::improve`).
+
+1. **Input** (`node_placer/features.rs`): the boundary resampled one pixel of a 512 px canvas
+   apart, 36 numbers a point, in the layout the network was trained on.
+2. **Nodes** (`decode.rs`): local peaks of the node probability above `threshold`, moved to
+   the measured point nearby, with the network's kind and directions; a direction within 2
+   degrees of an axis is made exact.
+3. **Curves** (`refit.rs`): each span between two nodes is a line, one cubic, or two cubics
+   where one is too far off. The handle lengths come from squared distance minimisation (Wang,
+   Pottmann & Liu 2006).
+4. **Checks** (`guard.rs`), against the dynamic program's fit: no self-crossing cubic, at most
+   12 parameters more, control polygon turning at most 30 % more, both deviations at most
+   0.3 px worse, chi-square at most 3 times plus 4, and the fitter's own objective no
+   worse after a bonus of 12 parameters. A proposal that fails one is dropped.
+
+The stage line says how many proposals were accepted and which check refused the others.
+
+On the 246 screen icons (Quality, model `node_placer_v2`; the settings were chosen on half of
+them at 512 px, so half of each row is not held out), node F1 is the share of nodes within
+1.5 px of one of the artist's, averaged over the seven families:
+
+| 512 px (`quality-512ssop`) | nodes | node F1 | colour error | turning gap | parameter ratio |
+|---|---|---|---|---|---|
+| neither flag | 23667 | 0.4929 | 0.03860 | 1.894 | 1.318 |
+| `--node-placer` | 23364 | 0.5027 | 0.03836 | 1.887 | 1.313 |
+| `--editability` | 24824 | 0.5010 | 0.03827 | 1.910 | 1.341 |
+| both | 24396 | 0.5100 | 0.03775 | 1.909 | 1.339 |
+
+It accepts 27 % of its proposals (806 of 3009) and changes 103 icons. One six-node triangle
+gives 0.004 of the 0.010 gain in F1. At 128 px F1 goes from 0.5905 to 0.5967, on the
+downscaled web input from 0.4334 to 0.4343. `--editability` fails the gate's 2 % turning
+margin at 512 px with or without the placer. In a sample of 20 icons on one thread
+it took about twice as long at 512 px and four times as long at 128 px.
+
 ### Curve or primitive: `inkvec_fit::choice`
 
 Every boundary gets two candidate descriptions (`choice.rs:4-16`): the **curve**, the
@@ -998,6 +1038,7 @@ Since the settings cleanup (CHANGELOG, 0.2.0, *Changed*) the engine reads its en
 | `INKVEC_STRUCTURAL` (*research build*) | enables the structural simplifier after the merge passes | off |
 | `INKVEC_G1DBG` (*research build*) | prints per-join accept/reject diagnostics for `snap_smooth_joins` | off |
 | `INKVEC_DPDBG` | prints the dynamic program's decisions (`multimodel.rs:133-136`) | off |
+| `INKVEC_NODE_PLACER_CFG` | settings of `--node-placer`'s checks, to measure with (`node_placer.rs`, `Options`) | none |
 | `INKVEC_NO_ARCS` (*removed*) | disabled per-span arcs | arcs on |
 | `INKVEC_MERGE_BREAK` (*removed*) | overrode `BREAK_PARAMS` | `2.0` |
 | `INKVEC_PARAMS_CUBIC`, `INKVEC_G1_BREAK` (*removed*) | the cubic price and the corner angle, now `--bezier-cost` and `--corner-angle` (`cost.rs:15-21`) | 6, 10° |

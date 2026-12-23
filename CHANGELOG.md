@@ -7,6 +7,10 @@ API in particular should be treated as unstable release to release).
 
 ## [Unreleased]
 
+### Added
+
+- **`--node-placer`, experimental and off by default.** A trained network proposes where each boundary's nodes go; the curve through them replaces the fit where it follows the measured edge about as well for a similar number of parameters. Quality mode only, in a build with `restore-model` (ONNX Runtime), with the weights as a separate file (`--node-placer-weights`, `INKVEC_NODE_PLACER_ONNX`, or `node_placer_v2.onnx` beside the program). A build or machine that cannot run it stops with an error, and the report counts the boundaries proposed, accepted and refused. Without the flag the output is byte-identical.
+
 ## [0.3.5] - 2026-12-19
 
 ### Performance

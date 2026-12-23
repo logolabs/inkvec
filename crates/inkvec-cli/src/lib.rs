@@ -58,6 +58,7 @@ mod layers;
 mod mirror_fit;
 mod mono;
 mod naming;
+mod node_placer;
 mod pathdata;
 pub mod pipeline;
 mod post;
@@ -130,7 +131,7 @@ fn run_cli(args: &Args) -> ExitCode {
                 eprintln!("error: {e}");
                 ExitCode::from(3)
             }
-            None => {
+            Some(Stop::NodePlacer(_)) | None => {
                 eprintln!("error: {e}");
                 ExitCode::FAILURE
             }
@@ -530,6 +531,8 @@ fn price_in_raster_units(img: &inkvec_trace::Rgba, args: &Args) -> Args {
 /// The tracer, from the restorer pre-pass onward, on a raster [`intake`] has already
 /// prepared. The second half of [`trace_image_sized`].
 pub fn trace_prepared(prepared: Intake) -> Result<Traced, Box<dyn std::error::Error>> {
+    // Before any work: a placer that cannot run should not cost a whole trace.
+    node_placer::check(&prepared.args)?;
     // The curve prices are asked for in the settings and held for the whole trace, restorer
     // retrace and all, so every stage that compares a line with a curve compares at the
     // same price. A trace that asks for nothing is not affected.
@@ -878,6 +881,9 @@ fn trace_matted(
     } else {
         None
     };
+    if stroked.is_some() {
+        node_placer::warn_unused(args, "--strokes on line art");
+    }
     let (svg, stats) = if let Some(r) = stroked {
         r
     } else if args.bilevel {

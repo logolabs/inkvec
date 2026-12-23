@@ -26,6 +26,7 @@ use crate::faces::FaceRings;
 use crate::fast;
 use crate::mirror_fit;
 use crate::mono;
+use crate::node_placer::{self, Placer};
 use crate::rings::repair_ring_crossings;
 use crate::uncertainty;
 use crate::units::{content_scale, in_content_units};
@@ -312,6 +313,8 @@ pub enum Stop {
     MapDumped(std::path::PathBuf),
     /// `INKVEC_DUMP_MAP` asked for the planar map, and writing it failed.
     MapDumpFailed(String),
+    /// `--node-placer` asked for a network this build or machine cannot run.
+    NodePlacer(String),
 }
 
 impl std::fmt::Display for Stop {
@@ -325,6 +328,7 @@ impl std::fmt::Display for Stop {
             }
             Stop::MapDumped(p) => write!(f, "planar map written to {}", p.display()),
             Stop::MapDumpFailed(e) => write!(f, "could not write the planar map dump: {e}"),
+            Stop::NodePlacer(e) => f.write_str(e),
         }
     }
 }
@@ -381,7 +385,7 @@ fn finish_color(
     let measured: usize = map.edges.iter().map(|e| e.points.len()).sum();
     let fast = fast::on(args);
     let (order, fits, repaired) =
-        fit_and_repair(img, args, cfg, &map, &face_fill, &symmetry, fast, &mut sw);
+        fit_and_repair(img, args, cfg, &map, &face_fill, &symmetry, fast, &mut sw)?;
     let Fits {
         polys,
         lambda_scales,
@@ -489,8 +493,21 @@ fn fit_and_repair(
     symmetry: &inkvec_trace::symmetry::Symmetry,
     fast: bool,
     sw: &mut inkvec_trace::Stopwatch,
-) -> (Vec<FaceRings>, Fits, usize) {
-    let mut fits = fit_boundaries(img, args, cfg, map, face_fill, symmetry, fast);
+) -> Result<(Vec<FaceRings>, Fits, usize), Stop> {
+    let placer = node_placer::load(args).map_err(Stop::NodePlacer)?;
+    let mut fits = fit_boundaries(
+        img,
+        args,
+        cfg,
+        map,
+        face_fill,
+        symmetry,
+        fast,
+        placer.as_ref(),
+    );
+    if let Some(placer) = &placer {
+        placer.report(args.quiet);
+    }
     sw.mark("fit_dp");
     inkvec_core::progress::begin("repair");
     report_ring_times(fits.ring_times.as_deref());
@@ -501,7 +518,7 @@ fn fit_and_repair(
     let order = planar::face_edge_order(map);
     let repaired = repair_fits(&order, &mut fits, args, cfg, fast);
     sw.mark("repair");
-    (order, fits, repaired)
+    Ok((order, fits, repaired))
 }
 
 /// The colour pipeline's report: fast or balanced mode's line first when the Fast engine
@@ -656,6 +673,10 @@ fn scaled(cfg: &FitConfig, scale: f64) -> FitConfig {
 /// two raster passes under `--content-units`, which Fast ignores. The fitted paths do not
 /// depend on either, so the output is unchanged. Not from the literature: this only skips
 /// work nothing in Fast reads.
+///
+/// With `--node-placer`, `placer` may replace a boundary's fit before the primitive
+/// competes with it (`crate::node_placer`).
+#[allow(clippy::too_many_arguments)]
 fn fit_boundaries(
     img: &inkvec_trace::Rgba,
     args: &Args,
@@ -664,6 +685,7 @@ fn fit_boundaries(
     face_fill: &[gradient::FillFit],
     symmetry: &inkvec_trace::symmetry::Symmetry,
     fast: bool,
+    placer: Option<&Placer>,
 ) -> Fits {
     let structural = cfg!(feature = "research") && inkvec_core::env::flag("INKVEC_STRUCTURAL");
     let need_polys = !fast || args.editability || structural;
@@ -733,6 +755,10 @@ fn fit_boundaries(
                         plain(&poly)
                     } else {
                         mirror_fit::choose(&poly, &mirrors, &cfg_k, &plain)
+                    };
+                    let curve = match placer {
+                        Some(p) => p.improve(&poly, curve, &cfg_k, !mirrors.is_empty(), map),
+                        None => curve,
                     };
                     if ring_timing {
                         ring_times

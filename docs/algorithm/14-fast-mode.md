@@ -91,7 +91,8 @@ fitter; one SVG document out of the emitter. Two differences in what comes out:
   by every option the caller moved off its default that only steers a skipped stage
   (`fast_ignored`, `fast.rs:136-182`): `--tau`, `--content-units`, `--bezier-cost`,
   `--corner-angle`, `--time-budget`, `--simplify-faint`, `--harmonize-threshold`,
-  `--use-symbols`, `--no-repair` and `--harmonize` / `--no-harmonize`, in that order. Not
+  `--use-symbols`, `--no-repair`, `--node-placer` and `--harmonize` / `--no-harmonize`, in
+  that order. Not
   `--no-gradients`, because Fast still merges ramps, and not `--precision` or
   `--lambda-scale`, which the intake rescales on an oversampled raster, so a changed value
   is no evidence the caller set them. So a tuned setting that did nothing is not silent.

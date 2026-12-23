@@ -170,6 +170,7 @@ pub fn fast_ignored(args: &Args) -> Vec<&'static str> {
     // front end still merges smooth ramps into one gradient fill on an opaque image, and the
     // flag turns that off.
     check(args.no_repair, "--no-repair");
+    check(args.node_placer, "--node-placer");
     check(
         args.harmonize != d.harmonize,
         if args.harmonize {

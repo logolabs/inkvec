@@ -208,6 +208,7 @@ inkvec <input> [-o <output.svg>] [OPTIONS]
 | `--margin <f>` | 0 | Transparent margin around the output, as a fraction of the larger side; the viewBox grows, the geometry does not move. |
 | `--uncertainty <file>` | off | Also write each boundary's confidence band, k sigma either side (`--uncertainty-k`, default 2), as an SVG that overlays the trace. |
 | `--editability` | off | Post-fit passes for editing by hand: smooth joins, axis-aligned handles, nodes sharing coordinates, exact mirrors, each held to the fit's tolerance. |
+| `--node-placer` | off | Experimental. A trained network proposes where each boundary's nodes go, and a proposal is kept where it follows the edge about as well as the fit it replaces. Quality mode, in a `restore-model` build, with the weights given by `--node-placer-weights <file>`, `INKVEC_NODE_PLACER_ONNX` or `node_placer_v2.onnx` beside the program; an error without them. |
 | `--bezier-cost <f>` | 6 | What one Bézier segment costs the fit, in parameters (a line costs 2), 2 to 12. Lower draws more curves and fewer straight segments. |
 | `--corner-angle <deg>` | 10 | The turn at a join charged as a full corner, 1 to 60. Higher keeps gentler bends smooth. |
 | `--simplify-faint` | off | Fewer coordinates where the two inks at a boundary are close in colour, since a position error there is barely visible. |
@@ -234,7 +235,7 @@ The clustering compares 48×48 masks, where a line a pixel out of place barely c
 
 | Feature | What it adds | Cost |
 |---|---|---|
-| `restore-model` | Trained restorer (`--restore`) via ONNX Runtime, CPU | Downloads prebuilt ONNX Runtime at build time |
+| `restore-model` | Trained restorer (`--restore`) and node placer (`--node-placer`) via ONNX Runtime, CPU | Downloads prebuilt ONNX Runtime at build time |
 | `restore-burn` | Same network via Burn, pure Rust, no native library | ~4× slower than `restore-model` |
 | `restore-wgpu` | Restorer via Burn on GPU (Vulkan/DX12/Metal) | No CUDA needed |
 

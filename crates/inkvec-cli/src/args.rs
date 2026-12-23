@@ -126,6 +126,14 @@ pub struct Args {
     /// self-symmetric rings locked into exact mirrors. Fidelity stays within the
     /// same tolerance; only structure and parameters move.
     pub editability: bool,
+    /// Let a trained network propose where each boundary's nodes go, and keep a proposal
+    /// where it passes the checks of `inkvec_fit::node_placer` (`crate::node_placer`).
+    /// Quality mode only; an error in a build without ONNX Runtime (feature
+    /// `restore-model`) or without the weights.
+    pub node_placer: bool,
+    /// The node placer's network, an `.onnx` export. Falls back to
+    /// `INKVEC_NODE_PLACER_ONNX`, then to `node_placer_v2.onnx` beside the program.
+    pub node_placer_weights: Option<PathBuf>,
     /// Two-tone output (the Potrace-comparable mode).
     pub bilevel: bool,
     /// Paint every ink that is not the ground black, on a white ground -- or on
@@ -290,6 +298,8 @@ impl Default for Args {
             native_alpha: inkvec_core::env::switch("INKVEC_NATIVE_ALPHA", true),
             minify: false,
             editability: false,
+            node_placer: false,
+            node_placer_weights: None,
             bilevel: false,
             monochrome: false,
             no_gradients: false,
@@ -461,6 +471,14 @@ OPTIONS:
                             and equal-length handles, aligned nodes, and self-symmetric
                             rings locked into exact mirrors. Every pass is guarded to the
                             same fidelity tolerance; parameters move so structure can too
+        --node-placer       A trained network proposes where each boundary's nodes go; a
+                            proposal is kept where it follows the edge about as well as
+                            the fit it replaces. Quality mode only, and only in a build
+                            with ONNX Runtime (the restore-model archives); an error
+                            without it or without the weights
+        --node-placer-weights <file>  The node placer's network, an .onnx export; else
+                            INKVEC_NODE_PLACER_ONNX, else node_placer_v2.onnx beside
+                            the program
         --content-units     Scale the fit tolerances (sigma, precision, lambda) with the
                             raster so a 512-px logo gets the parameter count of a 128-px
                             one, by its measured pixels per unit of detail. Off by
@@ -710,12 +728,30 @@ pub(crate) fn parse_args_from(mut it: impl Iterator<Item = String>) -> Result<Ar
             "--colors" => a.max_colors = parse_value(&mut it, "--colors")?,
             "--merge" => a.merge_distance = parse_value(&mut it, "--merge")?,
             "--merge-colors" => a.merge_colors = color_groups_value(&mut it)?,
+            other if node_placer_flag(other, &mut a, &mut it)? => {}
             other if other.starts_with('-') => return Err(format!("unknown option {other}")),
             other => input = Some(PathBuf::from(other)),
         }
     }
     a.input = input.ok_or("no input file")?;
     Ok(a)
+}
+
+/// Read `flag` into `a` if it is one of the node placer's; whether it was.
+fn node_placer_flag(
+    flag: &str,
+    a: &mut Args,
+    it: &mut impl Iterator<Item = String>,
+) -> Result<bool, String> {
+    match flag {
+        "--node-placer" => a.node_placer = true,
+        "--node-placer-weights" => {
+            let file = it.next().ok_or("--node-placer-weights needs a file")?;
+            a.node_placer_weights = Some(file.into());
+        }
+        _ => return Ok(false),
+    }
+    Ok(true)
 }
 
 /// `#a,#b;#c>#d,#e=@2`: groups separated by `;`, members within a group by `,`. A member is
@@ -984,6 +1020,8 @@ mod tests {
             --layers \
             --minify \
             --editability \
+            --node-placer \
+            --node-placer-weights np.onnx \
             --bilevel \
             --lossy auto \
             --sr auto \
@@ -1021,6 +1059,8 @@ mod tests {
         assert_eq!(a.uncertainty_k, 2.5);
         assert!(a.no_background && a.no_unblock && a.no_soft_intake && a.simplify_faint);
         assert!(a.layers && a.minify && a.editability && a.bilevel);
+        assert!(a.node_placer);
+        assert_eq!(a.node_placer_weights, Some(PathBuf::from("np.onnx")));
         assert!(matches!(a.lossy, inkvec_sr::Mode::Auto));
         assert!(matches!(a.sr, inkvec_sr::Mode::Auto));
         assert_eq!(a.sr_threshold, 0.05);

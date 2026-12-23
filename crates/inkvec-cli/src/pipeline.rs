@@ -341,9 +341,11 @@ impl std::error::Error for Stop {}
 /// 3. [`repair_fits`] -- refit boundaries whose assembled rings cross themselves.
 /// 4. [`apply_mirrors`] -- mirrored boundary pairs made to agree exactly.
 /// 5. [`final_fills`] -- each face's fill model, imperceptible gradients demoted to flat.
-/// 6. [`face_transparency`] -- what the emitter needs to know about alpha, per face.
-/// 7. `--editability` passes and `--monochrome`, when asked for.
-/// 8. [`write_colour`] -- the document, flat or with translucent layers.
+/// 6. [`refit_to_pixels`] -- the drawing's numbers moved to where it renders closest to the
+///    image (Quality).
+/// 7. [`face_transparency`] -- what the emitter needs to know about alpha, per face.
+/// 8. `--editability` passes and `--monochrome`, when asked for.
+/// 9. [`write_colour`] -- the document, flat or with translucent layers.
 ///
 /// `img` is the raster that was traced (already matted when it had transparency, with the
 /// true alphas in `alpha_src`); `cfg` the fit configuration from [`crate::units::fit_config`].
@@ -359,12 +361,7 @@ fn finish_color(
     if let Some(stop) = dump_map(&traced, w, h) {
         return Err(stop);
     }
-    if traced.palette.len() <= 1 {
-        diag::warn(|| "warning: nothing to trace -- the image is a single flat colour".into());
-        if args.strict {
-            return Err(Stop::FlatInput);
-        }
-    }
+    refuse_flat(args, &traced)?;
     let mut sw = inkvec_trace::Stopwatch::start();
     inkvec_core::progress::begin("fit_dp");
     // Moved out, not cloned: nothing reads `traced.labels` again (the trace is taken apart
@@ -394,6 +391,11 @@ fn finish_color(
     let mirrored_fits = apply_mirrors(&symmetry, &mut fitted, &mut prims);
     let fills = final_fills(face_fill, &face_color, &pal, args.no_gradients);
     sw.mark("fills");
+    let known = alpha_src.zip(traced.face_alpha.as_deref());
+    let scene = (&map, &symmetry, &fills[..]);
+    let as_fitted = traced
+        .refit
+        .then(|| refit_to_pixels(img, args, known, scene, (&mut fitted, &mut prims), &mut sw));
     inkvec_core::progress::begin("emit");
 
     let layers = alpha::recover_layers(args, &map, &face_color, &fills, &pal, &traced_labels);
@@ -431,17 +433,12 @@ fn finish_color(
         evidence: crate::harmonize::Evidence::kept(&polys, &lambda_scales, cfg),
     };
     // Stroke detection (on by default, `--no-detect-strokes` off): stroke-drawn faces written as strokes.
-    let ribbons = crate::ribbons::stage(args, cfg, fast, &doc, &map, &traced_labels);
+    // They are weighed against the outlines on the measured points, which both were fitted to:
+    // so against the outlines as they were fitted, not as the refit left them.
+    let outlines = doc.with_outlines(as_fitted.as_ref());
+    let ribbons = crate::ribbons::stage(args, cfg, fast, &outlines, &map, &traced_labels);
     let doc = doc.with_ribbons(&ribbons);
-    // Monochrome: the ink faces as one black shape, from the same fitted edges. It replaces
-    // the colour document, and with it the layer form, which only ever repaints colours.
-    let (svg, mono_line) = if args.monochrome {
-        let (svg, line) = monochrome(&doc, &map, &traced_labels, args);
-        (svg, Some(line))
-    } else {
-        let opts = emit_options(args, fast);
-        (write_colour(&doc, &opts, &map, layers, args.quiet), None)
-    };
+    let (svg, mono_line) = write_document(&doc, &map, &traced_labels, layers, args, fast);
     sw.mark("emit");
     write_uncertainty(args, &svg, &map);
 
@@ -466,6 +463,38 @@ fn finish_color(
         },
     );
     Ok((svg, report))
+}
+
+/// The document's SVG, and what `--monochrome` has to report.
+///
+/// Monochrome: the ink faces as one black shape, from the same fitted edges. It replaces the
+/// colour document, and with it the layer form, which only ever repaints colours.
+fn write_document(
+    doc: &ColorDoc,
+    map: &planar::PlanarMap,
+    labels: &[u16],
+    layers: Option<inkvec_trace::alpha::AlphaAnalysis>,
+    args: &Args,
+    fast: bool,
+) -> (String, Option<String>) {
+    if args.monochrome {
+        let (svg, line) = monochrome(doc, map, labels, args);
+        (svg, Some(line))
+    } else {
+        let opts = emit_options(args, fast);
+        (write_colour(doc, &opts, map, layers, args.quiet), None)
+    }
+}
+
+/// Warn about an image of one flat colour, or stop there under `--strict`.
+fn refuse_flat(args: &Args, traced: &inkvec_trace::ColorTrace) -> Result<(), Stop> {
+    if traced.palette.len() <= 1 {
+        diag::warn(|| "warning: nothing to trace -- the image is a single flat colour".into());
+        if args.strict {
+            return Err(Stop::FlatInput);
+        }
+    }
+    Ok(())
 }
 
 /// How many faces are filled with a gradient rather than a flat colour.
@@ -877,7 +906,9 @@ fn repair_fits(
     // program cannot tell a gently curving boundary from a chain of chords using the
     // extracted points alone, because the extraction error is *correlated along* the
     // boundary. The answer to that is to put the question to the image - which is now
-    // what the boundary solve does, for every point at once rather than per run.
+    // what the boundary solve does, for every point at once rather than per run, and what
+    // `refit_to_pixels` does for the finished curves: all of them together, against the
+    // exact rendering, kept only where the picture got closer.
 
     // Removed: a joint image-evidence solve for shared junctions, off by default and
     // deleted with its two modules (`inkvec_fit::junctions`, `inkvec_trace::render`).
@@ -1015,6 +1046,49 @@ fn final_fills(
             }
         })
         .collect()
+}
+
+/// Move the finished drawing's numbers to where it renders closest to the image
+/// ([`inkvec_trace::boundary_opt::refit`]): same segments, same joins, same count. Returns
+/// the drawing as it was.
+fn refit_to_pixels(
+    img: &inkvec_trace::Rgba,
+    args: &Args,
+    alpha: Option<(&AlphaSource, &[f32])>,
+    (map, symmetry, fills): (
+        &planar::PlanarMap,
+        &inkvec_trace::symmetry::Symmetry,
+        &[gradient::FillFit],
+    ),
+    (fitted, prims): (&mut Vec<FittedPath>, &mut Vec<Option<PrimitiveFit>>),
+    sw: &mut inkvec_trace::Stopwatch,
+) -> inkvec_trace::boundary_opt::refit::Drawing {
+    use inkvec_trace::boundary_opt::refit;
+    inkvec_core::progress::begin("refit");
+    let as_fitted = (fitted.clone(), prims.clone());
+    // The image as the trace saw it.
+    let rgb = img.composited([1.0, 1.0, 1.0]);
+    let models: Vec<gradient::FillModel> = fills.iter().map(|f| f.model.clone()).collect();
+    let target = refit::Target {
+        rgb: &rgb,
+        alpha: alpha.map(|(a, f)| (a.alpha.as_slice(), f)),
+        fills: &models,
+        symmetry,
+        decimals: crate::pathdata::emit_decimals(args.precision),
+    };
+    let report = refit::refit(map, &target, fitted, prims, &|f, p| {
+        apply_mirrors(symmetry, f, p);
+    });
+    if let Some(r) = report {
+        diag::stage(args.quiet, || {
+            format!(
+                "refit         {} of {} parts, pixel error {:.4} -> {:.4}",
+                r.kept, r.parts, r.before, r.after
+            )
+        });
+    }
+    sw.mark("refit");
+    as_fitted
 }
 
 /// Per face, what the emitter needs to know about transparency: [`face_transparency`].

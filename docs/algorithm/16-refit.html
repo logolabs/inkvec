@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Refit — inkvec</title>
+<link rel="stylesheet" href="assets/doc.css">
+</head>
+<body>
+<div class="wrap">
+  <header class="masthead">
+    <p class="eyebrow">Stage 16 of 16</p>
+    <h1>Checking the finished drawing against the picture</h1>
+    <p class="standfirst">Every earlier stage perfects its own step. This one looks at the
+      result: it draws the finished curves, compares them with the original pixels, and
+      moves them to where the two agree best. It keeps a change only if the picture got
+      closer.</p>
+    <p class="pairlink">Technical reference: <a href="16-refit.md">16-refit.md</a></p>
+  </header>
+  <main>
+
+    <section>
+      <h2>A chain of good copies is still a copy of a copy</h2>
+      <p>By now the drawing has been through several hands. One stage read points off the
+        pixels. The next drew smooth curves close to those points. Each did its job well, but
+        each compared its work only with the step before it, and the small differences add
+        up. Nobody had laid the finished curves back over the picture.</p>
+      <figure>
+        <svg viewBox="0 0 640 170" role="img" aria-label="Pixels become points, points become curves, and the new step compares the curves with the pixels again">
+          <g transform="translate(20,40)">
+            <rect x="0" y="0" width="140" height="50" rx="6" fill="none" stroke="var(--ink-faint)"/>
+            <text x="70" y="30" text-anchor="middle" class="fig-label-strong">pixels</text>
+            <rect x="230" y="0" width="140" height="50" rx="6" fill="none" stroke="var(--ink-faint)"/>
+            <text x="300" y="30" text-anchor="middle" class="fig-label-strong">points</text>
+            <rect x="460" y="0" width="140" height="50" rx="6" fill="none" stroke="var(--ink-faint)"/>
+            <text x="530" y="30" text-anchor="middle" class="fig-label-strong">curves</text>
+            <path d="M 145,25 H 225 M 375,25 H 455" fill="none" stroke="var(--ink-soft)" stroke-width="1.5"/>
+            <text x="185" y="15" text-anchor="middle" class="fig-label">compared</text>
+            <text x="415" y="15" text-anchor="middle" class="fig-label">compared</text>
+            <path d="M 530,55 V 85 H 70 V 55" fill="none" class="fig-accent-stroke" stroke-width="2"/>
+            <text x="300" y="105" text-anchor="middle" class="fig-label">compared here, for the first time</text>
+          </g>
+        </svg>
+        <figcaption>Each step was checked against the one before it. This stage closes the
+          circle.</figcaption>
+      </figure>
+    </section>
+
+    <section>
+      <h2>Everything moves together</h2>
+      <p>The stage adds nothing and removes nothing: the same curves, the same number of
+        points, only slightly different positions. It works out how every pixel would change
+        if any number in the drawing changed a little, and then moves all of them at once
+        toward the best match.</p>
+      <p>What the earlier stages decided stays decided. A circle stays a circle, a smooth
+        join stays smooth, a level line stays level, and two shapes that share a corner keep
+        sharing it. A very short piece of outline is held to roughly its own direction, since
+        half a pixel of line says almost nothing about where it was meant to point.</p>
+    </section>
+
+    <section>
+      <h2>A change has to earn its place</h2>
+      <p>The new drawing is rendered exactly as it would be saved and compared with the old
+        one, piece by piece. If a piece did not get closer to the picture, it goes back: half
+        way first, then further, then to where it was. If two outlines that did not touch
+        would now cross, those two go back in the same way. A piece that already matches to
+        within three quarters of one grey level out of 255 is left alone.</p>
+      <div class="aside">An earlier version of this idea adjusted one curve at a time and never
+        looked at the whole picture. It made most drawings worse and was removed. The
+        difference here is that all curves move together, and the picture has the last
+        word.</div>
+    </section>
+
+    <section>
+      <h2>When the picture itself cannot be trusted</h2>
+      <p>A PNG stores its pixels exactly. A JPEG does not: it saves space by getting every
+        pixel slightly wrong. Matching wrong pixels more closely is not always an improvement,
+        so this was tested against the artists' original files.</p>
+      <p>On PNGs the drawings came out about a quarter closer to the originals at 128 pixels,
+        and almost none came out worse. That held for resized and blurred PNGs, and even for
+        PNGs that had once been JPEGs, because a curve rests on hundreds of pixels and most of
+        their errors cancel. On real JPEGs, though, one drawing in four came out worse: lines
+        that were already in the right place were pulled off it by a few hundredths of a
+        pixel. So on JPEGs this stage does not run.</p>
+    </section>
+
+  </main>
+  <nav class="stages">
+    <a href="00-overview.html">Overview</a>
+    <a href="01-intake.html">1 Intake</a>
+    <a href="02-coverage.html">2 Coverage</a>
+    <a href="03-palette.html">3 Palette</a>
+    <a href="04-regions.html">4 Regions</a>
+    <a href="05-gradients.html">5 Gradients</a>
+    <a href="06-planar-map.html">6 Planar map</a>
+    <a href="07-subpixel.html">7 Sub-pixel</a>
+    <a href="08-boundary-solve.html">8 Boundary solve</a>
+    <a href="09-decode.html">9 Decode</a>
+    <a href="10-symmetry.html">10 Symmetry</a>
+    <a href="11-fitting.html">11 Curve fitting</a>
+    <a href="12-repair.html">12 Repair</a>
+    <a href="13-emit.html">13 Emit</a>
+    <a href="14-fast-mode.html">14 Fast mode</a>
+    <a href="15-strokes.html">15 Strokes</a>
+    <a href="16-refit.html" aria-current="page">16 Refit</a>
+    <a href="constants.md">Constants</a>
+  </nav>
+</div>
+</body>
+</html>

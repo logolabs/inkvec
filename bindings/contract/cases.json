@@ -15,10 +15,6 @@
         "x86_64-linux-gnu": {
           "bytes": 8349,
           "sha256": "521b657e6c4d74c87096f21c111332dce71b799148eba273a52c71a9bd766e01"
-        },
-        "x86_64-windows-msvc": {
-          "bytes": 8349,
-          "sha256": "521b657e6c4d74c87096f21c111332dce71b799148eba273a52c71a9bd766e01"
         }
       }
     },
@@ -36,10 +32,6 @@
       },
       "svg": {
         "x86_64-linux-gnu": {
-          "bytes": 8349,
-          "sha256": "521b657e6c4d74c87096f21c111332dce71b799148eba273a52c71a9bd766e01"
-        },
-        "x86_64-windows-msvc": {
           "bytes": 8349,
           "sha256": "521b657e6c4d74c87096f21c111332dce71b799148eba273a52c71a9bd766e01"
         }
@@ -63,10 +55,6 @@
         "x86_64-linux-gnu": {
           "bytes": 5646,
           "sha256": "3229d9626e8865df4a00905182c9a135f8628684fff8d0c571ab372a969dc3d5"
-        },
-        "x86_64-windows-msvc": {
-          "bytes": 5646,
-          "sha256": "3229d9626e8865df4a00905182c9a135f8628684fff8d0c571ab372a969dc3d5"
         }
       }
     },
@@ -85,10 +73,6 @@
         "x86_64-linux-gnu": {
           "bytes": 8369,
           "sha256": "92e2e7efe1bddffa28280684db5ef4068f5488909909e15b07741ba6f786e7ab"
-        },
-        "x86_64-windows-msvc": {
-          "bytes": 8369,
-          "sha256": "92e2e7efe1bddffa28280684db5ef4068f5488909909e15b07741ba6f786e7ab"
         }
       }
     },
@@ -105,12 +89,8 @@
       },
       "svg": {
         "x86_64-linux-gnu": {
-          "bytes": 2964,
-          "sha256": "1d5f979e93c79403826917254c6e002e3c37c702a6ea18bbdf96245f0d337e2f"
-        },
-        "x86_64-windows-msvc": {
-          "bytes": 2964,
-          "sha256": "1d5f979e93c79403826917254c6e002e3c37c702a6ea18bbdf96245f0d337e2f"
+          "bytes": 2976,
+          "sha256": "df044ac6b30f9bbb68825787b9a188ffeb986fb45f71bfe7dd9876f97c6d82ec"
         }
       }
     },
@@ -130,12 +110,8 @@
       },
       "svg": {
         "x86_64-linux-gnu": {
-          "bytes": 2964,
-          "sha256": "1d5f979e93c79403826917254c6e002e3c37c702a6ea18bbdf96245f0d337e2f"
-        },
-        "x86_64-windows-msvc": {
-          "bytes": 2964,
-          "sha256": "1d5f979e93c79403826917254c6e002e3c37c702a6ea18bbdf96245f0d337e2f"
+          "bytes": 2976,
+          "sha256": "df044ac6b30f9bbb68825787b9a188ffeb986fb45f71bfe7dd9876f97c6d82ec"
         }
       }
     },
@@ -153,12 +129,8 @@
       },
       "svg": {
         "x86_64-linux-gnu": {
-          "bytes": 2980,
-          "sha256": "5d4dca5e1681065073956232cc927e0493e5a082d3f660bd2cdd1d94442ba0a9"
-        },
-        "x86_64-windows-msvc": {
-          "bytes": 2980,
-          "sha256": "5d4dca5e1681065073956232cc927e0493e5a082d3f660bd2cdd1d94442ba0a9"
+          "bytes": 2992,
+          "sha256": "bba224dd7c66de91c8547067d8a5de935f18d2e1a5d7ab5dce3646f68077c8e3"
         }
       }
     },
@@ -174,11 +146,7 @@
       "svg": {
         "x86_64-linux-gnu": {
           "bytes": 682,
-          "sha256": "76fe770f9a7610175a9ecf953c02f918e8d22e75617d8b77674efcefe85d0f58"
-        },
-        "x86_64-windows-msvc": {
-          "bytes": 682,
-          "sha256": "76fe770f9a7610175a9ecf953c02f918e8d22e75617d8b77674efcefe85d0f58"
+          "sha256": "4e0f64e738bbf579ed73fae51046e879d215011e83ea35068e758a3590645924"
         }
       }
     },
@@ -197,11 +165,7 @@
       "svg": {
         "x86_64-linux-gnu": {
           "bytes": 682,
-          "sha256": "76fe770f9a7610175a9ecf953c02f918e8d22e75617d8b77674efcefe85d0f58"
-        },
-        "x86_64-windows-msvc": {
-          "bytes": 682,
-          "sha256": "76fe770f9a7610175a9ecf953c02f918e8d22e75617d8b77674efcefe85d0f58"
+          "sha256": "4e0f64e738bbf579ed73fae51046e879d215011e83ea35068e758a3590645924"
         }
       }
     },
@@ -219,11 +183,7 @@
       "svg": {
         "x86_64-linux-gnu": {
           "bytes": 682,
-          "sha256": "9fee7810aadc6f32ede16fc0f5c32ceeb1b6ef63cda375d40d9e34673eec713e"
-        },
-        "x86_64-windows-msvc": {
-          "bytes": 682,
-          "sha256": "9fee7810aadc6f32ede16fc0f5c32ceeb1b6ef63cda375d40d9e34673eec713e"
+          "sha256": "1df5fd395626bfba5646e187abde77d3e4fa3396201ada8de02c1da83da6efe6"
         }
       }
     },
@@ -242,11 +202,7 @@
       "svg": {
         "x86_64-linux-gnu": {
           "bytes": 682,
-          "sha256": "9fee7810aadc6f32ede16fc0f5c32ceeb1b6ef63cda375d40d9e34673eec713e"
-        },
-        "x86_64-windows-msvc": {
-          "bytes": 682,
-          "sha256": "9fee7810aadc6f32ede16fc0f5c32ceeb1b6ef63cda375d40d9e34673eec713e"
+          "sha256": "1df5fd395626bfba5646e187abde77d3e4fa3396201ada8de02c1da83da6efe6"
         }
       }
     },
@@ -268,11 +224,7 @@
       "svg": {
         "x86_64-linux-gnu": {
           "bytes": 682,
-          "sha256": "9fee7810aadc6f32ede16fc0f5c32ceeb1b6ef63cda375d40d9e34673eec713e"
-        },
-        "x86_64-windows-msvc": {
-          "bytes": 682,
-          "sha256": "9fee7810aadc6f32ede16fc0f5c32ceeb1b6ef63cda375d40d9e34673eec713e"
+          "sha256": "1df5fd395626bfba5646e187abde77d3e4fa3396201ada8de02c1da83da6efe6"
         }
       }
     },

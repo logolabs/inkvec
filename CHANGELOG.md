@@ -7,13 +7,17 @@ API in particular should be treated as unstable release to release).
 
 ## [Unreleased]
 
+### Added
+
+- **The finished drawing is refitted to the pixels** (Quality). Every stage fitted the one before it, and nothing compared the finished curves with the image. Now all of a drawing's numbers move together to where its exact rendering is closest to the pixels: same segments, same joins, same count. A move is kept part by part, only where the picture as written got closer and nothing newly crosses. On the gate's 246 icons: colour error 25 % lower at 128 px (175 icons better, 4 worse) and 10 % lower at 512 px (169 better, 18 worse), outlines 13 % and 7 % closer to the artist's, for 2.0 to 2.6 % more time. It does not run on JPEGs, where the codec's error pulled some correct sides off by a few hundredths of a pixel. `INKVEC_REFIT=0` turns it off. See `docs/algorithm/16-refit.md`.
+
 ### Performance
 
 - **Curve fitting no longer finishes sums that cannot matter.** The fitter's search stops at the first run of 8 spans that are all too costly, and to know that, it went on summing the residual of cubics already proven unable to win: 52 % of all points projected, on 30 icons at 512 px. Such a sum is now dropped at once and the question asked again only if the stop depends on it. Paired CPU timing, Quality: 3-7 % less on 35-41 icons at 512 px, 3 % less on 200 at 128 px; Fast unchanged. All 1968 gate traces are byte-identical.
 
 ### Development
 
-- **The search has proofs too.** `formal/InkvecTheory` gains `Search.CutOff` (deferring that question never moves the stop and asks each span at most once; and any always-right method can be made to ask about 8 of every 9 spans, so a cheaper worst case needs another stopping rule) and `Search.Cyclic` (one solve of a closed outline can prove itself optimal over every starting point; not used by the engine yet). The stop rule in the code is checked against the proved statements on all 4^10 short answer streams.
+- **The search has proofs too.** `formal/InkvecTheory` gains `Search.CutOff` (deferring that question never moves the stop and asks each span at most once; and any always-right method can be made to ask about 8 of every 9 spans, so a cheaper worst case needs another stopping rule) and `Search.TakeBack` (the pixel refit's loop always ends, with no new crossing and no part further from its pixels, for any drawing, image and renderer; proving it found two ways the first version could add a crossing, both fixed and tested). The stop rule in the code is checked against the proved statements on all 4^10 short answer streams.
 
 ## [0.3.5] - 2026-12-19
 

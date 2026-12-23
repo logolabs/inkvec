@@ -112,6 +112,7 @@ each timed by the `Stopwatch` (`crates/inkvec-trace/src/lib.rs:1228`, `mark` at 
 | — | `crates/inkvec-cli/src/pipeline.rs:494` (`fit_dp`) | curve fit | one global DP per boundary over lines, cubics and arcs, MDL cost; a whole-boundary primitive is offered beside it and taken when it costs less (`inkvec_fit::choice`) |
 | — | `crates/inkvec-cli/src/pipeline.rs:503` (`repair`) | repair | close self-crossing rings the independent per-edge fits can produce |
 | — | `crates/inkvec-cli/src/pipeline.rs:396` (`fills`) | fills | per-face fill model already chosen upstream; a gradient whose every stop lies within a just-noticeable difference of every other is painted flat (`pipeline/demote.rs`) |
+| — | `crates/inkvec-cli/src/pipeline.rs` (`refit`) | refit | move the finished drawing's numbers, all together, to where its exact rendering is closest to the pixels; kept part by part only where the error fell ([16-refit.md](16-refit.md)) |
 | — | `crates/inkvec-cli/src/pipeline.rs:445` (`emit`) | emit | fitted geometry to SVG text, each ring wound by nesting depth so no `fill-rule` is needed; layers vs. flat form costed against each other |
 | — | `crates/inkvec-cli/src/post.rs` | post | viewBox retarget, background knock-out, margin, minify |
 
@@ -174,7 +175,8 @@ per the pipeline table above) go module by module through `inkvec-trace` and `in
 `14-fast-mode.md` then covers Fast mode: which of those stages it replaces, which it shares,
 and how each of its own stages works. `15-strokes.md` covers the optional stroke stage
 (on by default in Quality mode, `--no-detect-strokes` to switch it off), which writes faces
-drawn as strokes as stroked paths.
+drawn as strokes as stroked paths. `16-refit.md` covers the last look at the pixels: the
+finished drawing moved, all at once, to where it renders closest to the image (Quality).
 `constants.md` collects every named constant across the tree in one table.
 
 ## `docs/DESIGN.md` against the code as it stands
@@ -239,6 +241,9 @@ disagreements are where the real design lives:
   local per-cubic refinement afterwards partly undoes a better global answer. This is a
   genuine, measured reversal of DESIGN.md's S5, not an oversight — but DESIGN.md itself
   still describes the removed stages as the specified design.
+  Since then `boundary_opt::refit` ([16-refit.md](16-refit.md)) refines the fitted drawing
+  again, with topology frozen, but jointly and against the exact rendering, which is what
+  polish lacked.
 * **Symmetry as a first-class constraint.** DESIGN.md's region graph (§4) models symmetry as
   a constraint enforced *during* optimisation. The code detects symmetry once, early
   (`symmetry::detect` at `trace/lib.rs:1150-1154`, on the exact label lattice, before any

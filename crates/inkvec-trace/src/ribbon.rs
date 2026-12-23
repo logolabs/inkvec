@@ -76,7 +76,7 @@ mod grid;
 mod join;
 mod refine;
 mod score;
-mod skyline;
+pub(crate) mod skyline;
 
 pub use join::{Cap, Join, Style};
 pub use score::Score;

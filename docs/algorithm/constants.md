@@ -493,3 +493,20 @@ those say so, and none of them can change the output. The fitter round of 2026-0
 | `TOL` (prims) | 0.3 px | `inkvec-trace/src/fast/prims.rs:20` | largest distance from any point to an accepted circle or ellipse; `2 * TOL` is the screen for the Kasa circle and Taubin's conic | none |
 | `ROUGHLY_ROUND` / `MIN_POINTS` / `MIN_RADIUS` / `MIN_AREA_SHARE` | 0.6 / 12 / 1.5 px / 0.8 | `inkvec-trace/src/fast/prims.rs:23, 25, 27, 30` | gates of the primitive cascade | motivated (`MIN_AREA_SHARE` rejects a sliver along an arc) / none |
 | point weight (prims) | sigma 0.5 px | `inkvec-trace/src/fast/prims.rs:164` | the per-point sigma every circle and ellipse fit in the primitive test uses | none |
+
+## 16 — Refit ([16-refit.md](16-refit.md))
+
+All in `inkvec-trace/src/boundary_opt/refit/`, but `LEAST` in `refit.rs`.
+
+| name | value | file | controls | basis |
+|---|---|---|---|---|
+| `MAX_STEPS` | 12 | `solve.rs` | most Levenberg–Marquardt steps per part | motivated (most parts settle in 2 to 8) |
+| `TOL` (solve) | 2e-3 | `solve.rs` | relative decrease below which a part is done | motivated |
+| `SETTLED` | 0.75/255 | `solve.rs` | residual below which a part is left alone | derived (rounding to 0.01 px moves a black and white edge's pixels by 0.74 levels) |
+| `PRICE` | 8.5 nats | `solve.rs` | what a full corner, and a change of a leg by its own length, costs | derived (the fit's `λ` at the default precision); the leg's unit length measured (123 icons at 128 px: 0.5, 1 and 2 give 0.764, 0.759 and 0.768 of the error) |
+| anchor | 1 nat per px | `solve.rs` | decides what the pixels leave open | motivated |
+| `LEAST` | 1/8 | `refit.rs` | smallest share of a boundary's move tried before it is given up | motivated |
+| `TOL` (sample) | 0.02 px | `sample.rs` | chord to curve, before the offset | motivated (the offset takes 15 to 22 times off the squared pixel error) |
+| `MAX_CHORD` | 5 px | `sample.rs` | longest chord | derived (the fold guard skips segments over 64 cells) |
+| `SMOOTH` / `STUCK` / `AXIS` / `LEVEL` | 1e-4 rad / 1e-6 px / 1e-6 px / 0.005 px | `params.rs` | when a join, a handle, a direction or a line counts as exactly smooth, zero, axial or level | derived (`LEVEL` is half a written digit) |
+| `EQUAL` | 5e-4 px | `params.rs` | two handle lengths that are one number | derived (`fmt_fitted`'s `S` test) |

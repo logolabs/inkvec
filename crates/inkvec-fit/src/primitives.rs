@@ -34,7 +34,7 @@
 //! and the entry point.
 
 use crate::curves::{self, Segment};
-use crate::{optimal_polygon, FitConfig};
+use crate::{optimal_polygon, FitConfig, FittedPath};
 use inkvec_core::math::DetMath;
 use inkvec_core::{Point, Polyline};
 use std::f64::consts::{PI, TAU};
@@ -667,6 +667,58 @@ fn round_rect_segments(rr: &RoundRectFit, start: Point, sign: f64, end: Point) -
         }
     }
     out
+}
+
+/// The path form of a whole primitive, as the fits above write it, from the point of its
+/// outline nearest `near`: with the angle about its centre increasing when `forward`,
+/// decreasing otherwise.
+///
+/// This is how a primitive whose numbers were changed after the fit gets a path that agrees
+/// with them again.
+pub fn primitive_outline(kind: &PrimitiveKind, near: Point, forward: bool) -> FittedPath {
+    let sign = if forward { 1.0 } else { -1.0 };
+    let (start, segments) = match *kind {
+        PrimitiveKind::Circle { c, r } => {
+            let a0 = (near - c).angle();
+            let start = Point::new(c.x + r * a0.det_cos(), c.y + r * a0.det_sin());
+            (start, arc_segments(c, r, a0, sign * TAU, start))
+        }
+        PrimitiveKind::Ellipse { c, rx, ry, angle } => {
+            let e = EllipseFit {
+                c,
+                rx,
+                ry,
+                angle,
+                chi2: 0.0,
+            };
+            let start = e.at(e.contact(near).1);
+            (start, ellipse_cubics(&e, start, sign, start))
+        }
+        PrimitiveKind::RoundRect { x, y, w, h, rx } => {
+            let rr = RoundRectFit {
+                x,
+                y,
+                w,
+                h,
+                rx,
+                chi2: 0.0,
+            };
+            let start = round_rect_pieces(&rr)
+                .iter()
+                .map(|p| {
+                    let (u, d) = p.nearest(near);
+                    (p.segment(0.0, u, None).end(), d)
+                })
+                .min_by(|a, b| a.1.total_cmp(&b.1))
+                .map_or(near, |(p, _)| p);
+            (start, round_rect_segments(&rr, start, sign, start))
+        }
+    };
+    FittedPath {
+        start,
+        segments,
+        closed: true,
+    }
 }
 
 /// Signed area of the closed polygon; positive when the angle about the interior increases.

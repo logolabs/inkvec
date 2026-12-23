@@ -107,6 +107,7 @@ mod band;
 mod folds;
 mod lbfgs;
 mod linesearch;
+pub mod refit;
 
 /// How far one point may move in a single step, in pixels.
 const MAX_STEP: f64 = 0.35;
@@ -424,7 +425,39 @@ struct Problem<'a> {
     active: Option<lbfgs::Active>,
 }
 
-impl Problem<'_> {
+impl<'a> Problem<'a> {
+    /// The energy over `map`, before its band is set up ([`band::setup`]).
+    fn new(
+        map: &'a PlanarMap,
+        vars: &'a Vars,
+        rgb: &'a [[f32; 3]],
+        face: &'a [FillModel],
+        alpha: Option<(&'a [f32], &'a [f32])>,
+    ) -> Problem<'a> {
+        let (w, h) = (map.width, map.height);
+        Problem {
+            map,
+            vars,
+            rgb,
+            face,
+            w,
+            h,
+            pieces: Vec::with_capacity(4096),
+            head: vec![-1; w * h],
+            vhead: vec![-1; h],
+            touched: Vec::new(),
+            spare: Vec::new(),
+            scratch: Scratch::default(),
+            alpha,
+            w_kink: 1.0,
+            w_anchor: 0.0,
+            band: None,
+            bscratch: band::BandScratch::default(),
+            band_norm: (0.0, 0.0),
+            active: None,
+        }
+    }
+
     /// Kink and anchor terms, and their gradient when asked for.
     ///
     /// ```text
@@ -661,27 +694,7 @@ pub fn optimise_alpha_capped(
     }
     let dbg = inkvec_core::env::flag("INKVEC_BOPTDBG");
     let (report, pos) = {
-        let mut prob = Problem {
-            map: &*map,
-            vars: &vars,
-            rgb,
-            face,
-            w,
-            h,
-            pieces: Vec::with_capacity(4096),
-            head: vec![-1; w * h],
-            vhead: vec![-1; h],
-            touched: Vec::new(),
-            spare: Vec::new(),
-            scratch: Scratch::default(),
-            alpha,
-            w_kink: 1.0,
-            w_anchor: 0.0,
-            band: None,
-            bscratch: band::BandScratch::default(),
-            band_norm: (0.0, 0.0),
-            active: None,
-        };
+        let mut prob = Problem::new(&*map, &vars, rgb, face, alpha);
         // A band whose tables would pass `band::table_budget` is not solved at all: the map
         // keeps the measured boundary, as when the solve gains nothing.
         if !band::setup(&mut prob) {

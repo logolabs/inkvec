@@ -492,6 +492,84 @@ impl Problem<'_> {
         wgt * e
     }
 
+    /// Visit every pixel of the active runs that a boundary cuts (after
+    /// [`Problem::bucket_band`]): its residual per channel (red, green, blue, and the
+    /// opacity where that is a channel), and for each piece in it the change of colour from
+    /// its right side to its left in the same channels.
+    ///
+    /// That is the whole linearisation of the data term. A piece from `A` to `B` moving with
+    /// velocity `v` (linear along it) sweeps area out of its right face into its left at the
+    /// rate `∫ n·v ds = |AB|·n·v(middle)`, exactly, with `n` the unit normal towards the
+    /// right face (Reynolds' transport theorem); the pixel's colour changes by that times
+    /// the colour difference and by nothing else.
+    pub(super) fn visit_cut(
+        &self,
+        band: &Band,
+        mut f: impl FnMut([f64; 4], &mut dyn Iterator<Item = (&Piece, [f64; 4])>),
+    ) {
+        let mut rs = RunScratch::default();
+        let all: Vec<u32>;
+        let ids: &[u32] = match &self.active {
+            Some(a) => &a.runs,
+            None => {
+                all = (0..band.runs.len() as u32).collect();
+                &all
+            }
+        };
+        for &r in ids {
+            let run = &band.runs[r as usize];
+            let nf = run.nf as usize;
+            let faces = &band.faces[run.fstart as usize..run.fstart as usize + nf];
+            self.start_run(run, faces, &mut rs);
+            let row = run.y as usize * self.w + run.x0 as usize;
+            for i in 0..(run.x1 - run.x0 + 1) as usize {
+                let cell = row + i;
+                if self.head[cell] < 0 {
+                    continue;
+                }
+                self.deposit(faces, cell, (run.x0 as usize + i) as f64 + 0.5, &mut rs);
+                let bi = run.first as usize + i;
+                if band.weight[bi] == 0.0 {
+                    continue;
+                }
+                let at = run.cstart as usize + i * nf;
+                let t = self.rgb[cell];
+                let alpha = self.alpha.map(|(a, _)| a).filter(|_| band.alpha[bi]);
+                let colour = |s: usize| {
+                    let c = band.colour[at + s];
+                    let o = if alpha.is_some() {
+                        band.opacity[at + s]
+                    } else {
+                        0.0
+                    };
+                    [c[0], c[1], c[2], o]
+                };
+                let mut res = [
+                    -f64::from(t[0]),
+                    -f64::from(t[1]),
+                    -f64::from(t[2]),
+                    -alpha.map_or(0.0, |a| f64::from(a[cell])),
+                ];
+                for (s, cv) in rs.cov[..nf].iter().enumerate() {
+                    for (r, c) in res.iter_mut().zip(colour(s)) {
+                        *r += cv * c;
+                    }
+                }
+                let mut id = self.head[cell];
+                let mut pieces = std::iter::from_fn(|| {
+                    if id < 0 {
+                        return None;
+                    }
+                    let pc = &self.pieces[id as usize];
+                    id = pc.next;
+                    let (l, r) = (colour(slot(faces, pc.l)), colour(slot(faces, pc.r)));
+                    Some((pc, [l[0] - r[0], l[1] - r[1], l[2] - r[2], l[3] - r[3]]))
+                });
+                f(res, &mut pieces);
+            }
+        }
+    }
+
     /// The gradient at both ends of each piece of pixel `cell`: its area moves the energy by
     /// `da = g_L − g_R` here and its height by `ds`, the same difference summed over the
     /// pixels after it (`suf`). `A = s·off` gives `∂A/∂x = −s/2` at either end and

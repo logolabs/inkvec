@@ -267,6 +267,11 @@ pub struct ColorTrace {
     pub face_fade: Vec<Option<native::Fade>>,
     /// The intake's noise at its edges, on a soft colour-path intake (`evidence::with_noise`).
     pub noise: inkvec_core::noise::NoiseModel,
+    /// Whether the fitted drawing is to be refitted to the pixels
+    /// ([`boundary_opt::refit`]): Quality, on an intake whose pixels can be believed.
+    pub refit: bool,
+    /// Each face's opacity, when transparency was traced natively.
+    pub face_alpha: Option<Vec<f32>>,
 }
 
 /// Full colour front end, with alpha assumed opaque. See [`trace_color_full_with_alpha`].
@@ -773,6 +778,8 @@ pub(crate) fn finish_color_trace_alpha(
         sigma_noise,
         face_fade: Vec::new(),
         noise: inkvec_core::noise::NoiseModel::clean(),
+        refit: boundary_opt::refit::wanted(opts),
+        face_alpha,
     }
 }
 

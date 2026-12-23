@@ -7,6 +7,14 @@ API in particular should be treated as unstable release to release).
 
 ## [Unreleased]
 
+### Performance
+
+- **Curve fitting no longer finishes sums that cannot matter.** The fitter's search stops at the first run of 8 spans that are all too costly, and to know that, it went on summing the residual of cubics already proven unable to win: 52 % of all points projected, on 30 icons at 512 px. Such a sum is now dropped at once and the question asked again only if the stop depends on it. Paired CPU timing, Quality: 3-7 % less on 35-41 icons at 512 px, 3 % less on 200 at 128 px; Fast unchanged. All 1968 gate traces are byte-identical.
+
+### Development
+
+- **The search has proofs too.** `formal/InkvecTheory` gains `Search.CutOff` (deferring that question never moves the stop and asks each span at most once; and any always-right method can be made to ask about 8 of every 9 spans, so a cheaper worst case needs another stopping rule) and `Search.Cyclic` (one solve of a closed outline can prove itself optimal over every starting point; not used by the engine yet). The stop rule in the code is checked against the proved statements on all 4^10 short answer streams.
+
 ## [0.3.5] - 2026-12-19
 
 ### Performance

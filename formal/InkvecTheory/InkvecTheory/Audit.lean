@@ -87,3 +87,9 @@ open Inkvec
 #print axioms Inkvec.Gen.fourthDiff_cubic
 #print axioms Inkvec.Gen.fourthDiff_side
 #print axioms Inkvec.Gen.cornerExcessK_eq
+#print axioms Inkvec.CutOff.run_exact
+#print axioms Inkvec.CutOff.run_asks
+#print axioms Inkvec.CutOff.pending_fits
+#print axioms Inkvec.CutOff.asks_forced
+#print axioms Inkvec.Cyclic.certificate
+#print axioms Inkvec.Cyclic.better_cycle_jumps

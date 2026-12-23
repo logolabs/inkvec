@@ -21,6 +21,8 @@ import InkvecTheory.Design.Noise
 import InkvecTheory.Gen.Design
 import InkvecTheory.Windows
 import InkvecTheory.Gen.Evidence
+import InkvecTheory.Search.CutOff
+import InkvecTheory.Search.Cyclic
 
 /-!
 # Inkvec theory: inverting box-filter rasterisation

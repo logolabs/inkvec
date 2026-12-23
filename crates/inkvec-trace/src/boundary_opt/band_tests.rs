@@ -6,7 +6,7 @@ use super::super::*;
 use crate::planar::{self, PlanarMap};
 
 /// A problem over `map` in band mode, set up as the solve sets it up.
-fn band_problem<'a>(
+pub(in crate::boundary_opt) fn band_problem<'a>(
     map: &'a PlanarMap,
     vars: &'a Vars,
     rgb: &'a [[f32; 3]],
@@ -21,10 +21,8 @@ fn band_problem<'a>(
         w,
         h,
         pieces: Vec::new(),
-        head: vec![-1; w * h],
-        vhead: vec![-1; h],
-        touched: Vec::new(),
-        spare: Vec::new(),
+        head: vec![0; w * h],
+        vhead: vec![0; h],
         scratch: Scratch::default(),
         alpha: None,
         w_kink: 0.0,
@@ -58,10 +56,8 @@ fn bare_problem<'a>(
         w,
         h,
         pieces: Vec::new(),
-        head: vec![-1; w * h],
-        vhead: vec![-1; h],
-        touched: Vec::new(),
-        spare: Vec::new(),
+        head: vec![0; w * h],
+        vhead: vec![0; h],
         scratch: Scratch::default(),
         alpha,
         w_kink: 0.0,
@@ -180,7 +176,12 @@ fn an_ordinary_large_map_is_far_inside_the_production_budget() {
 }
 
 /// The planar map of a label image, its unknowns (frame pinned), and the image.
-fn labelled(labels: &[u16], w: usize, h: usize, n: usize) -> (PlanarMap, Vars) {
+pub(in crate::boundary_opt) fn labelled(
+    labels: &[u16],
+    w: usize,
+    h: usize,
+    n: usize,
+) -> (PlanarMap, Vars) {
     let map = planar::build(labels, w, h, n);
     let mut vars = build_vars(&map);
     super::pin_frame(&map, &mut vars);
@@ -228,9 +229,9 @@ fn a_straight_edge_renders_exactly_also_on_a_gridline() {
 }
 
 /// A small deterministic generator.
-struct Lcg(u64);
+pub(in crate::boundary_opt) struct Lcg(pub(in crate::boundary_opt) u64);
 impl Lcg {
-    fn next(&mut self) -> f64 {
+    pub(in crate::boundary_opt) fn next(&mut self) -> f64 {
         self.0 = self
             .0
             .wrapping_mul(6364136223846793005)
@@ -410,5 +411,59 @@ fn stretches_summed_at_once_equal_the_pixel_by_pixel_sum() {
                 "{a:?} vs {b:?}"
             );
         }
+    }
+}
+
+/// The parts of the problem solved on two and on sixteen threads give the bits of the
+/// one-after-another loop a single thread runs: every point, both energies, the iterations.
+#[test]
+fn parts_solved_apart_equal_the_parts_solved_in_turn() {
+    // Twenty-four discs a tile apart on two grounds, each off the pixel grid by its own
+    // amount, so nearly every disc is a part of its own.
+    let (w, h) = (150usize, 100usize);
+    let coverage = |i: usize| {
+        let (x, y) = ((i % w) as f64, (i / w) as f64);
+        let tile = |v: f64| (v / 25.0).floor() * 25.0;
+        let (tx, ty) = (tile(x), tile(y));
+        let off = 0.13 * (tx / 25.0) - 0.17 * (ty / 25.0);
+        let r = 7.0 + 0.11 * (tx / 25.0 + ty / 25.0);
+        let d = ((x - tx - 12.0 - off).powi(2) + (y - ty - 12.0 + off).powi(2)).sqrt();
+        (r - d + 0.5).clamp(0.0, 1.0)
+    };
+    let labels: Vec<u16> = (0..w * h)
+        .map(|i| u16::from(coverage(i) >= 0.5) + 2 * u16::from(i % w >= 75))
+        .collect();
+    let (map, vars) = labelled(&labels, w, h, 4);
+    let ink = |l: u16| [[0.95f32, 0.2, 0.6, 0.1][l as usize]; 3];
+    let rgb: Vec<[f32; 3]> = (0..w * h)
+        .map(|i| {
+            let (c, side) = (coverage(i) as f32, 2 * u16::from(i % w >= 75));
+            let (g, d) = (ink(side), ink(side + 1));
+            std::array::from_fn(|k| g[k] * (1.0 - c) + d[k] * c)
+        })
+        .collect();
+    let face: Vec<FillModel> = (0..4).map(|l| FillModel::Flat(ink(l))).collect();
+    let mut prob = band_problem(&map, &vars, &rgb, &face);
+    prob.bucket_band(&vars.start);
+    let parts = super::components(&prob).len();
+    assert!(parts >= 20, "only {parts} parts");
+    let solve = |threads: usize| {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .expect("a pool");
+        let mut prob = band_problem(&map, &vars, &rgb, &face);
+        // As `optimise_for` starts: `descend` scales the weights by the priors at weight one.
+        (prob.w_kink, prob.w_anchor) = (1.0, 0.0);
+        let (rep, pos) = pool
+            .install(|| lbfgs::descend(&mut prob, &vars, None, None, false))
+            .expect("something to solve");
+        let bits: Vec<(u64, u64)> = pos.iter().map(|p| (p.x.to_bits(), p.y.to_bits())).collect();
+        (rep.before.to_bits(), rep.after.to_bits(), rep.iters, bits)
+    };
+    let in_turn = solve(1);
+    assert!(f64::from_bits(in_turn.1) < f64::from_bits(in_turn.0));
+    for threads in [2, 16] {
+        assert_eq!(solve(threads), in_turn, "{threads} threads");
     }
 }

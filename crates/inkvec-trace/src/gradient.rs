@@ -549,38 +549,8 @@ fn collect_samples(
     evidence: impl Fn(usize) -> bool + Sync,
     strict: bool,
 ) -> Samples {
-    // The filter and the gather are the per-pixel cost of every fill fit and every
-    // merge refit; rayon's ordered collect keeps `px` in the same order as before.
     use rayon::prelude::*;
-    let mut px: Vec<usize> = pixels
-        .par_iter()
-        .copied()
-        .filter(|&p| {
-            if !evidence(p) {
-                return false;
-            }
-            if !strict {
-                return true;
-            }
-            // Interior: all four in-image neighbours belong to the region, and the pixel
-            // is not on the picture edge. The edge is a boundary - a pixel on it is
-            // half-covered by whatever the icon does off-canvas and testifies to nothing
-            // about the fill; treated as interior, 64 border pixels of luminance 0.50
-            // on a solid black shape (luanti) outweighed 550 pure ones and bought a
-            // radial that lightens at the rim. (Eight neighbours was tried and measured
-            // worse: it starves genuine gradients of samples, dev objective +0.007.)
-            let (x, y) = (p % w, p / w);
-            x > 0
-                && x + 1 < w
-                && y > 0
-                && y + 1 < h
-                && member(p - 1)
-                && member(p + 1)
-                && member(p - w)
-                && member(p + w)
-        })
-        .collect();
-    px.par_sort_unstable();
+    let px = sample_pixels(w, h, [pixels, &[]], member, evidence, strict);
     let x: Vec<f64> = px.par_iter().map(|&p| (p % w) as f64).collect();
     let y: Vec<f64> = px.par_iter().map(|&p| (p / w) as f64).collect();
     let srgb: Vec<[f32; 3]> = px.par_iter().map(|&p| rgb[p]).collect();
@@ -601,6 +571,100 @@ fn collect_samples(
         srgb,
         lin,
     }
+}
+
+/// The pixels [`collect_samples`] samples of the two lists `parts` taken together, in raster
+/// order, without their colours.
+///
+/// The lists are put in raster order *before* they are filtered: a region's list is in flood
+/// order, and testing its pixels in that order reads five arrays as large as the image at
+/// random. Unless they are short for the image, the lists are sorted by marking each index in
+/// a bitmap and reading the marks back (a bitmap sort: J. Bentley (1986), *Programming
+/// Pearls*, Addison-Wesley, column 1), O(|px| + n/64) instead of O(|px| log |px|). The
+/// result is the sorted list of the pixels that pass, either way.
+fn sample_pixels(
+    w: usize,
+    h: usize,
+    parts: [&[usize]; 2],
+    member: impl Fn(usize) -> bool + Sync,
+    evidence: impl Fn(usize) -> bool + Sync,
+    strict: bool,
+) -> Vec<usize> {
+    use rayon::prelude::*;
+    let sampled = |p: usize| -> bool {
+        if !evidence(p) {
+            return false;
+        }
+        if !strict {
+            return true;
+        }
+        // Interior: all four in-image neighbours belong to the region, and the pixel
+        // is not on the picture edge. The edge is a boundary - a pixel on it is
+        // half-covered by whatever the icon does off-canvas and testifies to nothing
+        // about the fill; treated as interior, 64 border pixels of luminance 0.50
+        // on a solid black shape (luanti) outweighed 550 pure ones and bought a
+        // radial that lightens at the rim. (Eight neighbours was tried and measured
+        // worse: it starves genuine gradients of samples, dev objective +0.007.)
+        let (x, y) = (p % w, p / w);
+        x > 0
+            && x + 1 < w
+            && y > 0
+            && y + 1 < h
+            && member(p - 1)
+            && member(p + 1)
+            && member(p - w)
+            && member(p + w)
+    };
+    match raster_marks(parts, w * h) {
+        Some(marks) => marks
+            .par_chunks(MARKS_PER_TASK)
+            .enumerate()
+            .flat_map_iter(|(c, words)| {
+                let first = 64 * MARKS_PER_TASK * c;
+                words
+                    .iter()
+                    .enumerate()
+                    .flat_map(move |(k, &word)| set_bits(word).map(move |b| first + 64 * k + b))
+                    .filter(|&p| sampled(p))
+            })
+            .collect(),
+        None => {
+            let mut px = parts.concat();
+            px.sort_unstable();
+            px.into_par_iter().filter(|&p| sampled(p)).collect()
+        }
+    }
+}
+
+/// Words of [`raster_marks`] (64 pixels each) a thread takes at a time.
+const MARKS_PER_TASK: usize = 256;
+
+/// One bit per pixel of `0..n`, set for the pixels in `parts`; `None` when the lists are
+/// short enough beside the bitmap that sorting them is cheaper, or hold a pixel twice, which
+/// a mark cannot say.
+fn raster_marks(parts: [&[usize]; 2], n: usize) -> Option<Vec<u64>> {
+    let len = parts[0].len() + parts[1].len();
+    if len < 64 || len < n / 512 {
+        return None;
+    }
+    let mut marks = vec![0u64; n.div_ceil(64)];
+    for &p in parts[0].iter().chain(parts[1]) {
+        let bit = 1u64 << (p % 64);
+        if marks[p / 64] & bit != 0 {
+            return None;
+        }
+        marks[p / 64] |= bit;
+    }
+    Some(marks)
+}
+
+/// The positions of the set bits of `word`, lowest first.
+fn set_bits(mut word: u64) -> impl Iterator<Item = usize> {
+    std::iter::from_fn(move || {
+        let b = (word != 0).then(|| word.trailing_zeros() as usize)?;
+        word &= word - 1;
+        Some(b)
+    })
 }
 
 /// The pair of colours to unmix a boundary pixel at `(x, y)` between fills `a` and `b`

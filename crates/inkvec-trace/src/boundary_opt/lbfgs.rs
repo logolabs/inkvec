@@ -191,12 +191,21 @@ pub(super) fn descend(
             .fold(0.0f64, f64::max),
     };
     let (mut before, mut after, mut iters) = (0.0, 0.0, 0usize);
-    for comp in comps {
+    let run = |prob: &mut Problem, comp, pos: &mut [Point], gfull: &mut [Point]| {
         prob.active = Some(comp);
-        let (e0, e1, it) = solve(
-            prob, vars, &mut pos, &mut gfull, deadline, scales, max_iters, dbg,
-        );
+        let out = solve(prob, vars, pos, gfull, deadline, scales, max_iters, dbg);
         prob.active = None;
+        out
+    };
+    let solved: Vec<(f64, f64, usize)> = if comps.len() > 1 && rayon::current_num_threads() > 1 {
+        solve_apart(prob, comps, &mut pos, &gfull, &run)
+    } else {
+        comps
+            .into_iter()
+            .map(|c| run(prob, c, &mut pos, &mut gfull))
+            .collect()
+    };
+    for (e0, e1, it) in solved {
         before += e0;
         after += e1;
         iters = iters.max(it);
@@ -214,6 +223,64 @@ pub(super) fn descend(
         },
         pos,
     ))
+}
+
+/// Solve the independent parts `comps` on every core, writing each part's unknowns into `pos`
+/// and returning what `run` returned for each, in the order of `comps`.
+///
+/// The answers are those of the one-after-another loop, bit for bit, on any number of
+/// threads. A part's solve reads and writes only its own unknowns: `Problem::energy`, with
+/// `active` set, cuts only the part's edges, sums only its runs and its priors, and
+/// clears, fills and pins the gradient at its unknowns alone, and no two parts share an
+/// unknown ([`super::band::components`]). So a part gives the same numbers from the start
+/// positions as from the positions the parts before it left, and what the threads share
+/// (the map, the image, the band) is never written. Each thread at work holds one
+/// [`Problem::fork`] and its own copy of the positions and gradient, handed on through
+/// `spare` from part to part.
+///
+/// Not from the literature: a schedule for the block-separable minimisation of the module
+/// docs.
+fn solve_apart(
+    prob: &Problem,
+    comps: Vec<Active>,
+    pos: &mut [Point],
+    gfull: &[Point],
+    run: &(impl Fn(&mut Problem, Active, &mut [Point], &mut [Point]) -> (f64, f64, usize) + Sync),
+) -> Vec<(f64, f64, usize)> {
+    use rayon::prelude::*;
+    type Bench<'a> = (Problem<'a>, Vec<Point>, Vec<Point>);
+    let spare: std::sync::Mutex<Vec<Bench>> = std::sync::Mutex::new(Vec::new());
+    let lock = || {
+        spare
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    };
+    let live = inkvec_core::progress::handle();
+    let start = &*pos;
+    let solved: Vec<_> = comps
+        .into_par_iter()
+        .with_max_len(1)
+        .map(|comp| {
+            live.check();
+            let kept = lock().pop();
+            let (mut p, mut at, mut g) =
+                kept.unwrap_or_else(|| (prob.fork(), start.to_vec(), gfull.to_vec()));
+            let ids = comp.vars.clone();
+            let out = live.scoped(|| run(&mut p, comp, &mut at, &mut g));
+            let moved: Vec<Point> = ids.iter().map(|&v| at[v as usize]).collect();
+            lock().push((p, at, g));
+            (out, ids, moved)
+        })
+        .collect();
+    solved
+        .into_iter()
+        .map(|(out, ids, moved)| {
+            for (&v, p) in ids.iter().zip(moved) {
+                pos[v as usize] = p;
+            }
+            out
+        })
+        .collect()
 }
 
 /// L-BFGS on the active component, updating its unknowns in `pos`, for at most `max_iters`

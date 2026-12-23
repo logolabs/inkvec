@@ -261,7 +261,9 @@ impl Boundary {
     /// The width read at every measured point by [`Boundary::across`] along its own
     /// inward normal, `None` where no anti-parallel side lies within `t_max` px.
     pub(crate) fn pair(&self, t_max: f64) -> Vec<Option<f64>> {
+        use rayon::prelude::*;
         (0..self.len())
+            .into_par_iter()
             .map(|i| {
                 self.across(self.pts[i], self.pt_n[i], i, t_max)
                     .map(|h| h.0)

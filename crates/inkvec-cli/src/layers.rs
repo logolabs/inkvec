@@ -62,6 +62,7 @@ use inkvec_core::Point;
 use inkvec_fit::curves::Segment;
 use inkvec_fit::primitives::{PrimitiveFit, PrimitiveKind};
 use inkvec_fit::FittedPath;
+use rayon::prelude::*;
 
 use crate::faces::FaceRings;
 use crate::pathdata::{fmt_segments, ring_to_segments};
@@ -130,7 +131,7 @@ pub(crate) struct Input<'a> {
     /// punched out of it).
     pub(crate) candidate: &'a [bool],
     /// Per face, the gate's count of the element it is written as now.
-    pub(crate) cost_now: &'a dyn Fn(usize) -> f64,
+    pub(crate) cost_now: &'a (dyn Fn(usize) -> f64 + Sync),
     /// Strokes painted over every face.
     pub(crate) strokes: &'a [StrokeShape],
     /// The faces those strokes are written for: their regions in the map lie above every
@@ -321,8 +322,11 @@ pub(crate) fn complete_report(inp: &Input) -> (HashMap<usize, Completion>, Vec<u
     }
     // From the top down, with the running union of everything above.
     painted.sort_by_key(|&f| std::cmp::Reverse(inp.rank[f]));
-    let regions: HashMap<usize, Region> =
-        painted.iter().map(|&f| (f, face_region(inp, f))).collect();
+    // A face's regions depend on its own rings, so they are built on every core.
+    let regions: HashMap<usize, Region> = painted
+        .par_iter()
+        .map(|&f| (f, face_region(inp, f)))
+        .collect();
     let mut above = stroke_cover(inp.strokes);
     // What the faces above cover in the map, as against what they paint (`above`): where
     // the two differ next to a face, its underlap painted the gap, and so must its completion.
@@ -332,8 +336,14 @@ pub(crate) fn complete_report(inp: &Input) -> (HashMap<usize, Completion>, Vec<u
         .fold(Region::empty(), |acc, &s| acc.union(&map_region(inp, s)));
     // Every painted face's region in the map, to tell a seam only one face borders from one
     // at a junction.
-    let maps: HashMap<usize, Region> = painted.iter().map(|&f| (f, map_region(inp, f))).collect();
-    let all_faces = maps.values().fold(Region::empty(), |acc, r| acc.union(r));
+    let maps: HashMap<usize, Region> = painted
+        .par_iter()
+        .map(|&f| (f, map_region(inp, f)))
+        .collect();
+    let mut all_faces = Region::empty();
+    for &f in &painted {
+        all_faces.absorb(&maps[&f]);
+    }
     let mut i = 0;
     while i < painted.len() {
         let r = inp.rank[painted[i]];
@@ -355,8 +365,8 @@ pub(crate) fn complete_report(inp: &Input) -> (HashMap<usize, Completion>, Vec<u
         }
         for &f in &painted[i..j] {
             if inp.covers.get(f).copied().unwrap_or(false) {
-                above = above.union(&regions[&f]);
-                map_above = map_above.union(&maps[&f]);
+                above.absorb(&regions[&f]);
+                map_above.absorb(&maps[&f]);
             }
         }
         i = j;

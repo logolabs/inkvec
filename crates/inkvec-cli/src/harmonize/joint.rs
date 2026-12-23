@@ -49,6 +49,7 @@ use inkvec_fit::{
     harmonize::{closest_point_on_closed_polyline, compute_polygon_moments},
     multimodel, FitConfig, FittedPath,
 };
+use rayon::prelude::*;
 
 use super::refine::refine;
 use super::{run_samples, shape_deviation, Faces};
@@ -365,13 +366,14 @@ impl Own {
 /// The farthest point of the drawing `p` (sampled by [`run_samples`]) from the measured
 /// boundary `evidence`, px.
 fn back_deviation(evidence: &Polyline, p: &FittedPath) -> f64 {
+    // Each sample's distance is its own, and a maximum is the same in any order.
     run_samples(p.start, &p.segments)
-        .into_iter()
+        .into_par_iter()
         .map(|q| {
             let c = closest_point_on_closed_polyline(q, &evidence.points);
             (q.x - c.x).det_hypot(q.y - c.y)
         })
-        .fold(0.0, f64::max)
+        .reduce(|| 0.0, f64::max)
 }
 
 /// What `candidate` costs member `m` by the fitting objective, when it is admissible
@@ -478,6 +480,32 @@ mod tests {
             points,
             sigma,
             closed: true,
+        }
+    }
+
+    #[test]
+    fn the_way_back_measured_in_parallel_is_the_loops() {
+        let [ring, line] = super::super::tests::waves(700, 0.4);
+        let evidence = Polyline::with_uniform_sigma(ring, 0.1, true);
+        let path = FittedPath {
+            start: line[0],
+            segments: line[1..].iter().map(|&p| Segment::Line(p)).collect(),
+            closed: true,
+        };
+        let want = run_samples(path.start, &path.segments)
+            .into_iter()
+            .map(|q| {
+                let c = closest_point_on_closed_polyline(q, &evidence.points);
+                (q.x - c.x).det_hypot(q.y - c.y)
+            })
+            .fold(0.0f64, f64::max);
+        for threads in [1, 2, 16] {
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .expect("a pool");
+            let got = pool.install(|| back_deviation(&evidence, &path));
+            assert_eq!(got.to_bits(), want.to_bits(), "{threads} threads");
         }
     }
 

@@ -19,67 +19,122 @@ use super::{median, LevelSet, RegionGrid, CAP_FRACTION};
 /// `p2·p6·p8 = 0`). Deletions of a subiteration are applied together; repeats until
 /// nothing changes. Border pixels are never deleted, and a mask under 3x3 is returned as
 /// it is.
+///
+/// Whether a subiteration deletes a pixel depends on nothing but the pixel's own 3x3
+/// neighbourhood. So a pixel it looked at and kept is kept by the same subiteration of
+/// every later round until one of the eight neighbours goes, and only the pixels next to a
+/// deletion are looked at again: each subiteration has a worklist, which starts as the
+/// pixels with at least two neighbours off (`B <= 6`) and is refilled by the deletions. The
+/// deletions of every subiteration are the ones the full rescan makes, so the skeleton is
+/// too. Cost O(area) once plus O(1) per deleted pixel, instead of O(area) per round: a round
+/// takes one pixel off each side of a stroke, so a 2048 px drawing with 160 px strokes
+/// rescanned its four million pixels a hundred and sixty times.
+///
+/// Inspired by: L. Vincent (1991), "Efficient computation of various types of skeletons",
+/// Proc. SPIE 1445, <https://doi.org/10.1117/12.45227>, which thins from a queue of the
+/// pixels that can still change instead of rescanning the picture.
 pub(crate) fn zhang_suen(mask: &[bool], w: usize, h: usize) -> Vec<bool> {
     let mut m = mask.to_vec();
     if w < 3 || h < 3 {
         return m;
     }
+    // Off, or on the border: never deleted, so never queued.
+    let inner = |p: usize| {
+        let (x, y) = (p % w, p / w);
+        x > 0 && x + 1 < w && y > 0 && y + 1 < h
+    };
+    let mut todo: [Vec<usize>; 2] = [Vec::new(), Vec::new()];
+    // Bit `k`: the pixel waits in `todo[k]`.
+    let mut queued = vec![0u8; m.len()];
+    for y in 1..h - 1 {
+        for p in y * w + 1..y * w + w - 1 {
+            if m[p] && ring(&m, w, p).iter().filter(|&&v| v).count() <= 6 {
+                queued[p] = 3;
+                todo[0].push(p);
+            }
+        }
+    }
+    todo[1] = todo[0].clone();
     let mut doomed: Vec<usize> = Vec::new();
-    loop {
-        let mut changed = false;
+    let mut looking: Vec<usize> = Vec::new();
+    while !(todo[0].is_empty() && todo[1].is_empty()) {
         for pass in 0..2 {
+            std::mem::swap(&mut looking, &mut todo[pass]);
             doomed.clear();
-            for y in 1..h - 1 {
-                for x in 1..w - 1 {
-                    let p = y * w + x;
-                    if !m[p] {
-                        continue;
-                    }
-                    // p2..p9 clockwise from north.
-                    let n = [
-                        m[p - w],
-                        m[p - w + 1],
-                        m[p + 1],
-                        m[p + w + 1],
-                        m[p + w],
-                        m[p + w - 1],
-                        m[p - 1],
-                        m[p - w - 1],
-                    ];
-                    let b = n.iter().filter(|&&v| v).count();
-                    if !(2..=6).contains(&b) {
-                        continue;
-                    }
-                    let mut a = 0;
-                    for k in 0..8 {
-                        if !n[k] && n[(k + 1) % 8] {
-                            a += 1;
-                        }
-                    }
-                    if a != 1 {
-                        continue;
-                    }
-                    let (p2, p4, p6, p8) = (n[0], n[2], n[4], n[6]);
-                    let ok = if pass == 0 {
-                        !(p2 && p4 && p6) && !(p4 && p6 && p8)
-                    } else {
-                        !(p2 && p4 && p8) && !(p2 && p6 && p8)
-                    };
-                    if ok {
-                        doomed.push(p);
-                    }
+            for p in looking.drain(..) {
+                queued[p] &= !(1 << pass);
+                if m[p] && deletable(ring(&m, w, p), pass) {
+                    doomed.push(p);
                 }
             }
             for &p in &doomed {
                 m[p] = false;
-                changed = true;
             }
-        }
-        if !changed {
-            break;
+            for &p in &doomed {
+                for q in [
+                    p - w - 1,
+                    p - w,
+                    p - w + 1,
+                    p - 1,
+                    p + 1,
+                    p + w - 1,
+                    p + w,
+                    p + w + 1,
+                ] {
+                    if !m[q] || queued[q] == 3 || !inner(q) {
+                        continue;
+                    }
+                    for (k, list) in todo.iter_mut().enumerate() {
+                        if queued[q] & (1 << k) == 0 {
+                            list.push(q);
+                        }
+                    }
+                    queued[q] = 3;
+                }
+            }
         }
     }
     m
+}
+
+/// The eight neighbours `p2..p9` of pixel `p` (not on the border), clockwise from north.
+#[inline]
+fn ring(m: &[bool], w: usize, p: usize) -> [bool; 8] {
+    [
+        m[p - w],
+        m[p - w + 1],
+        m[p + 1],
+        m[p + w + 1],
+        m[p + w],
+        m[p + w - 1],
+        m[p - 1],
+        m[p - w - 1],
+    ]
+}
+
+/// Whether subiteration `pass` (0 or 1) of [`zhang_suen`] deletes a set pixel with
+/// neighbours `n`.
+#[inline]
+fn deletable(n: [bool; 8], pass: usize) -> bool {
+    let b = n.iter().filter(|&&v| v).count();
+    if !(2..=6).contains(&b) {
+        return false;
+    }
+    let mut a = 0;
+    for k in 0..8 {
+        if !n[k] && n[(k + 1) % 8] {
+            a += 1;
+        }
+    }
+    if a != 1 {
+        return false;
+    }
+    let (p2, p4, p6, p8) = (n[0], n[2], n[4], n[6]);
+    if pass == 0 {
+        !(p2 && p4 && p6) && !(p4 && p6 && p8)
+    } else {
+        !(p2 && p4 && p8) && !(p2 && p6 && p8)
+    }
 }
 
 /// The skeleton as a graph over its own pixels.
@@ -395,6 +450,115 @@ pub(crate) fn geometric_chains(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The thinning as it was: every subiteration rescans the whole picture.
+    fn rescanned(mask: &[bool], w: usize, h: usize) -> Vec<bool> {
+        let mut m = mask.to_vec();
+        if w < 3 || h < 3 {
+            return m;
+        }
+        let mut doomed: Vec<usize> = Vec::new();
+        loop {
+            let mut changed = false;
+            for pass in 0..2 {
+                doomed.clear();
+                for y in 1..h - 1 {
+                    for x in 1..w - 1 {
+                        let p = y * w + x;
+                        if !m[p] {
+                            continue;
+                        }
+                        // p2..p9 clockwise from north.
+                        let n = [
+                            m[p - w],
+                            m[p - w + 1],
+                            m[p + 1],
+                            m[p + w + 1],
+                            m[p + w],
+                            m[p + w - 1],
+                            m[p - 1],
+                            m[p - w - 1],
+                        ];
+                        let b = n.iter().filter(|&&v| v).count();
+                        if !(2..=6).contains(&b) {
+                            continue;
+                        }
+                        let mut a = 0;
+                        for k in 0..8 {
+                            if !n[k] && n[(k + 1) % 8] {
+                                a += 1;
+                            }
+                        }
+                        if a != 1 {
+                            continue;
+                        }
+                        let (p2, p4, p6, p8) = (n[0], n[2], n[4], n[6]);
+                        let ok = if pass == 0 {
+                            !(p2 && p4 && p6) && !(p4 && p6 && p8)
+                        } else {
+                            !(p2 && p4 && p8) && !(p2 && p6 && p8)
+                        };
+                        if ok {
+                            doomed.push(p);
+                        }
+                    }
+                }
+                for &p in &doomed {
+                    m[p] = false;
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        m
+    }
+
+    #[test]
+    fn the_worklist_thins_to_the_rescanned_skeleton() {
+        let mut state = 7u64;
+        let mut rnd = move || {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (state >> 33) as usize
+        };
+        let mut thinned = 0usize;
+        for case in 0..400 {
+            let (w, h) = (1 + rnd() % 60, 1 + rnd() % 60);
+            let mut mask = vec![false; w * h];
+            if case % 4 == 0 {
+                // Noise at every density.
+                let density = rnd() % 100;
+                mask.iter_mut().for_each(|m| *m = rnd() % 100 < density);
+            } else {
+                // Overlapping boxes and discs, some reaching the border, some cut out.
+                for _ in 0..1 + rnd() % 8 {
+                    let (cx, cy) = ((rnd() % w) as i64, (rnd() % h) as i64);
+                    let (rx, ry) = ((rnd() % 20) as i64, (rnd() % 20) as i64);
+                    let (disc, on) = (rnd() % 2 == 0, rnd() % 4 != 0);
+                    for y in 0..h as i64 {
+                        for x in 0..w as i64 {
+                            let (dx, dy) = (x - cx, y - cy);
+                            let inside = if disc {
+                                dx * dx + dy * dy <= rx * rx
+                            } else {
+                                dx.abs() <= rx && dy.abs() <= ry
+                            };
+                            if inside {
+                                mask[y as usize * w + x as usize] = on;
+                            }
+                        }
+                    }
+                }
+            }
+            let want = rescanned(&mask, w, h);
+            assert_eq!(zhang_suen(&mask, w, h), want, "case {case}: {w}x{h}");
+            thinned += usize::from(want != mask);
+        }
+        assert!(thinned > 200, "only {thinned} masks had anything to thin");
+    }
 
     #[test]
     fn test_zhang_suen_horizontal_bar() {

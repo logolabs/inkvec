@@ -61,12 +61,16 @@
 //! rather than whatever the table held when their start came round ("push").
 //!
 //! The cut-off is the one reader these papers do not have. *Not from the literature:*
-//! a span whose cubic is dead but whose line is over leaves its "over" answer unknown
-//! ([`Over::Unknown`]), and [`CutOff`] asks for it only when the last [`PRUNE_PATIENCE`]
-//! spans hold no known "not over", latest first — the same stop, at the same span, as
-//! counting every answer, because the stop is the first span ending such a window of
-//! "over"s. Simulated on the gate set, the answers it has to look up cost 2% (push order)
-//! to 8% (pull order) of the residual work the bounds save.
+//! a span whose line is over and whose cubic is dead, by its price alone or by the partial
+//! sum of its residual, leaves its "over" answer unknown ([`Over::Unknown`]), and
+//! [`CutOff`] asks for it only when the last [`PRUNE_PATIENCE`] spans hold no known "not
+//! over", latest first — the same stop, at the same span, as counting every answer, because
+//! the stop is the first span ending such a window of "over"s. Proved in
+//! `formal/InkvecTheory/InkvecTheory/Search/CutOff.lean`, with the price: each deferred span
+//! is asked about at most once, and no order of asking could promise many fewer questions,
+//! so what this saves depends on the input. Measured on 30 corpus icons at 512 px, waiting
+//! for the answers was most of the program's residual work: 52% of the points projected were
+//! projected onto cubics already dead, and deferring took the total down 40%.
 
 use super::*;
 use crate::candidates::{
@@ -198,8 +202,9 @@ enum Over {
     No,
     /// Both fidelity terms exceed the floor.
     Yes,
-    /// The line is over and the cubic, which cannot be offered, was not scored: answered
-    /// on demand by [`SpanScorer::cubic_over`].
+    /// The line is over and the cubic, which cannot be offered, was not scored or was
+    /// dropped before its residual reached the floor: answered on demand by
+    /// [`SpanScorer::cubic_over`].
     Unknown,
 }
 
@@ -729,8 +734,12 @@ impl<'a> SpanScorer<'a> {
             // Admissible arms, none of which the table can take: only the cut-off's
             // answer is kept.
             G1Fit::Dead { over } => {
-                if line_over && over {
-                    out.over = Over::Yes;
+                if line_over {
+                    out.over = match over {
+                        Some(true) => Over::Yes,
+                        Some(false) => Over::No,
+                        None => Over::Unknown,
+                    };
                 }
             }
         }
@@ -772,7 +781,10 @@ impl<'a> SpanScorer<'a> {
         ) {
             G1Fit::Untried => false,
             G1Fit::Exact(chi2, _, _) => 0.5 * chi2 > floor,
-            G1Fit::Dead { over } => over,
+            G1Fit::Dead { over } => {
+                debug_assert!(over.is_some(), "a sum asked only this ran until it knew");
+                over.unwrap_or(true)
+            }
         }
     }
 
@@ -1339,37 +1351,67 @@ mod tests {
             let p_over = [0.5, 0.8, 0.95][case % 3];
             let truth: Vec<bool> = (0..len).map(|_| r() < p_over).collect();
             let hidden: Vec<bool> = (0..len).map(|_| r() < 0.6).collect();
-            let i = 3usize;
-            // The counter.
-            let mut run = 0usize;
-            let mut want = len;
-            for (k, &o) in truth.iter().enumerate() {
-                run = if o { run + 1 } else { 0 };
-                if run >= PRUNE_PATIENCE {
-                    want = k + 1;
-                    break;
-                }
-            }
-            // The lazy cut-off.
-            let mut cut = CutOff::new(i);
-            let mut got = len;
-            for k in 0..len {
-                let j = i + 1 + k;
-                let answer = if hidden[k] && truth[k] {
-                    Over::Unknown
-                } else if truth[k] {
-                    Over::Yes
-                } else if hidden[k] {
-                    Over::Unknown
-                } else {
-                    Over::No
-                };
-                if cut.push(j, answer, |q| truth[q - i - 1]) {
-                    got = k + 1;
-                    break;
-                }
-            }
-            assert_eq!(got, want, "case {case}");
+            check_cutoff(&truth, &hidden);
         }
+    }
+
+    /// The same on every stream of `PRUNE_PATIENCE + 2` answers, known or hidden: the code
+    /// against the statements `run_exact` and `run_asks` of `Search/CutOff.lean`, which are
+    /// proved of a model of it.
+    #[test]
+    fn cutoff_matches_the_counter_on_every_short_stream() {
+        const LEN: usize = PRUNE_PATIENCE + 2;
+        for bits in 0..1usize << (2 * LEN) {
+            let at = |k: usize| bits >> k & 1 == 1;
+            let truth: [bool; LEN] = std::array::from_fn(at);
+            let hidden: [bool; LEN] = std::array::from_fn(|k| at(LEN + k));
+            check_cutoff(&truth, &hidden);
+        }
+    }
+
+    /// Feed one answer stream to the cut-off: it stops where the plain counter does, and asks
+    /// only about hidden answers, each at most once.
+    fn check_cutoff(truth: &[bool], hidden: &[bool]) {
+        let (len, i) = (truth.len(), 3usize);
+        // The counter.
+        let mut run = 0usize;
+        let mut want = len;
+        for (k, &o) in truth.iter().enumerate() {
+            run = if o { run + 1 } else { 0 };
+            if run >= PRUNE_PATIENCE {
+                want = k + 1;
+                break;
+            }
+        }
+        // The lazy cut-off.
+        let mut cut = CutOff::new(i);
+        let mut got = len;
+        let mut asked = 0u64;
+        for k in 0..len {
+            let j = i + 1 + k;
+            let answer = if hidden[k] && truth[k] {
+                Over::Unknown
+            } else if truth[k] {
+                Over::Yes
+            } else if hidden[k] {
+                Over::Unknown
+            } else {
+                Over::No
+            };
+            let resolve = |q: usize| {
+                let q = q - i - 1;
+                assert!(
+                    hidden[q] && asked >> q & 1 == 0,
+                    "asked twice, or needlessly"
+                );
+                asked |= 1 << q;
+                truth[q]
+            };
+            if cut.push(j, answer, resolve) {
+                got = k + 1;
+                break;
+            }
+        }
+        assert_eq!(got, want, "{truth:?} {hidden:?}");
     }
 }

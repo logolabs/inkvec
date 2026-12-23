@@ -294,7 +294,10 @@ These bounds keep it tractable:
    value 8 itself is not derived.
 2. **Bounds inside the table** (`multimodel/scan.rs:32-68`): a candidate whose price floor
    already reaches the best value at its end needs no residual, and a residual being summed
-   stops once the partial sum settles the three questions the program asks of it. The
+   stops once the partial sum shows the cubic can neither be accepted nor decide the
+   ellipse's price gate. Whether the span is "over" may then still be open; the cut-off asks
+   again only if its stop depends on it, which never moves the stop (proved, with what it
+   can cost: `formal/InkvecTheory/InkvecTheory/Search/CutOff.lean`). The
    module cites Morin & Marsten 1976 (branch and bound in a DP), Killick, Fearnhead & Eckley
    2012 (PELT's per-candidate test, without its permanent pruning, whose condition these
    costs break) and Rakthanmanon et al. 2012 (early abandoning), and marks its handling of

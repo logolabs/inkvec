@@ -33,8 +33,15 @@ mod tests;
 
 pub use features::{Contour, Window, GEOM_DIM, MAX_LEN};
 
-/// Settings of the decoder and the checks. The defaults are the ones the model card
-/// (2026-11-27) recommends.
+/// Settings of the decoder and the checks.
+///
+/// The checks' defaults were chosen on half of the 246 screen icons at 512 px and confirmed
+/// on the other half: node F1 0.4773 against 0.4730 with the model card's own settings
+/// (2, 0.14, 1.3, 2, 1.03) and 0.4648 without the placer. They were not tuned at 128 px,
+/// where they fail the gate's turning limit on the second half (2.2 % worse, 3.5 % at the
+/// upper bound). Looser ones (turning 1.6, chi-square 8) gain little more and cost turning;
+/// with no checks at all F1 is best (0.5334 against 0.5132 on the first half) but the
+/// colour error is 45 % higher.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Options {
     /// A point is a node when `1 - p(no node)` is above this (and is a local peak).
@@ -60,11 +67,11 @@ impl Default for Options {
     fn default() -> Self {
         Self {
             threshold: 0.22,
-            human_bonus: 2.0,
-            max_dev_slack_px: 0.14,
-            max_chi2_ratio: 1.30,
-            max_param_delta: 2.0,
-            max_turning_ratio: 1.03,
+            human_bonus: 12.0,
+            max_dev_slack_px: 0.30,
+            max_chi2_ratio: 3.0,
+            max_param_delta: 12.0,
+            max_turning_ratio: 1.3,
             axis_snap_deg: 2.0,
             min_points: 16,
         }

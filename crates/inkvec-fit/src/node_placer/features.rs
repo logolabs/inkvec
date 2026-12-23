@@ -100,7 +100,7 @@ impl Contour {
         })
     }
 
-    /// The contour as the network reads it: whole, with [`WRAP`] points of context at each
+    /// The contour as the network reads it: whole, with `WRAP` points of context at each
     /// end when it is closed.
     pub fn window(&self) -> Window {
         let n = self.points.len();

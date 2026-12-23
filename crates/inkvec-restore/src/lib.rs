@@ -44,6 +44,8 @@ pub use planar::MULTIPLE;
 pub mod model;
 
 #[cfg(feature = "onnxruntime")]
+pub mod node_placer_onnx;
+#[cfg(feature = "onnxruntime")]
 pub mod onnx;
 
 use inkvec_trace::Rgba;

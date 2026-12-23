@@ -48,7 +48,7 @@
 
     <section>
       <h2>Everything moves together</h2>
-      <p>The stage adds nothing and removes nothing: the same curves, the same number of
+      <p>First, nothing is added and nothing removed: the same curves, the same number of
         points, only slightly different positions. It works out how every pixel would change
         if any number in the drawing changed a little, and then moves all of them at once
         toward the best match.</p>
@@ -69,6 +69,36 @@
         looked at the whole picture. It made most drawings worse and was removed. The
         difference here is that all curves move together, and the picture has the last
         word.</div>
+    </section>
+
+    <section>
+      <h2>Then the curves themselves may change</h2>
+      <p>Moving points only helps if the right curves are there. Sometimes one long curve
+        stands where the picture shows two, and sometimes two stand where one would do. So the
+        stage looks for the places where the drawing still differs from the picture, tries a
+        finer set of curves there, and tries a simpler set where nothing is wrong.</p>
+      <figure>
+        <svg viewBox="0 0 640 150" role="img" aria-label="Two curves with a dent between them are replaced by one; one curve that misses the outline is replaced by two">
+          <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M 30,100 Q 95,10 160,100" stroke="var(--ink-faint)" stroke-width="7"/>
+            <path d="M 30,100 Q 66,42 95,60 Q 124,42 160,100" class="fig-accent-stroke" stroke-width="2"/>
+            <path d="M 190,75 H 225 M 218,69 L 225,75 L 218,81" stroke="var(--ink-soft)" stroke-width="1.5"/>
+            <path d="M 250,100 Q 315,10 380,100" class="fig-accent-stroke" stroke-width="2"/>
+            <path d="M 440,100 C 450,40 490,40 500,75 C 510,110 545,110 560,50" stroke="var(--ink-faint)" stroke-width="7"/>
+            <path d="M 440,100 C 460,20 540,140 560,50" class="fig-accent-stroke" stroke-width="2"/>
+          </g>
+          <text x="95" y="130" text-anchor="middle" class="fig-label">two curves</text>
+          <text x="315" y="130" text-anchor="middle" class="fig-label">one is closer and shorter</text>
+          <text x="500" y="130" text-anchor="middle" class="fig-label">one curve misses: try two</text>
+        </svg>
+        <figcaption>Pale: what the picture shows. Coloured: the drawing.</figcaption>
+      </figure>
+      <p>Every point costs something, because a shorter drawing is easier to edit, and so does
+        every bend. A change is kept only if the saved picture comes closer by more than it
+        costs, first on its own and then together with all the other changes. A rounded corner
+        is never cut off just to save points. On the test
+        icons this made the drawings a further tenth to fifth closer to the artists'
+        originals, with about as many points as before.</p>
     </section>
 
     <section>

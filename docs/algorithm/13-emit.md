@@ -10,8 +10,8 @@
 **Entry points:** `emit_color()` (`crates/inkvec-cli/src/emit.rs:164`); post-processing via
 `post_process()` (`crates/inkvec-cli/src/post.rs:451`).
 **Pipeline position:** after fill assignment (stage mark `"fills"`,
-`crates/inkvec-cli/src/pipeline.rs:396`), through the stage mark `"emit"`
-(`crates/inkvec-cli/src/pipeline.rs:445`); `post_process` then runs separately, outside the
+`crates/inkvec-cli/src/pipeline.rs:393`), through the stage mark `"emit"`
+(`crates/inkvec-cli/src/pipeline.rs:452`); `post_process` then runs separately, outside the
 timed pipeline, just before the file is written.
 
 Crate header, `crates/inkvec-cli/src/lib.rs:6-21`, gives the whole pipeline shape:

@@ -1,7 +1,7 @@
 # 16 — Refit to the pixels
 
 **Source:** `crates/inkvec-trace/src/boundary_opt/refit.rs` and `refit/` (`params.rs`,
-`sample.rs`, `solve.rs`); called by `refit_to_pixels` in `crates/inkvec-cli/src/pipeline.rs`.
+`sample.rs`, `solve.rs`, `pieces.rs`, `pieces/round.rs`); called by `refit_to_pixels` in `crates/inkvec-cli/src/pipeline/refit.rs`.
 Quality mode, after the fills are final and before strokes, layers and emission.
 Plain language: [16-refit.html](16-refit.html).
 
@@ -11,7 +11,9 @@ Every stage before this one fits an intermediate result: the boundary solve fits
 the image, the curve fit fits curves to those points. The curve fit is a compression, so its
 curves carry a misfit the points did not have, and nothing compared the *curves* with the
 image. This stage takes the finished drawing and moves its numbers, all of them together, to
-where its exact rendering is closest to the pixels. It adds no segment and no number.
+where its exact rendering is closest to the pixels. That adds no segment and no number.
+Then it looks at what error is left and gives single stretches of the drawing other pieces,
+where the pixels are worth it ([below](#changing-the-pieces)).
 
 ## The objective
 
@@ -101,9 +103,56 @@ to the truth, and the codec's error pulled its sides off by 0.02 to 0.06 px. The
 pixel error is not evidence of a better drawing, so the stage does not run on a lossy file
 that was not restored (`refit::wanted`), as the boundary solve does not.
 
+## Changing the pieces
+
+The refit moves the pieces the curve fit chose and cannot choose others. The fit chose
+against measured points whose error it can only guess: where it guessed too much, one curve
+stands where the image shows two, and where it guessed too little, two stand where one would
+do. `pieces::improve` starts from the refitted drawing and its own per-pixel error, and does
+three rounds of:
+
+1. **Propose.** Windows of one to three consecutive pieces. Those that miss their pixels by
+   more than a finer drawing would cost are fitted again at 0.4 or 0.12 times the price of a
+   number, the others at 4 times, with the fit's own dynamic program on the points measured
+   there and the window's ends where they are. No window is tried twice, and none that could
+   not pay even if it left no error at all.
+2. **Move.** The new pieces, and the handles of their neighbours, are solved against the
+   pixels exactly as above, on that stretch alone (four steps).
+3. **Judge.** Rendered as it will be written, the stretch has to come closer to the image by
+   more than it costs:
+
+   ```
+   ½·(Σ‖r_before‖² − Σ‖r_after‖²)  >  λ·s²·c·( Δnumbers + 5·Δturning° )      s = 4.5 grey levels
+   ```
+
+   This is the fit's objective, with the image in place of the measured points. `c` is how
+   many times the document writes the boundary: twice where two painted faces share it.
+   Turning is priced so that a wiggle is not bought with a few grey levels. The numbers a
+   change saves do not count if it makes the corners there sharper by more than 20°: a
+   rounded corner cut off turns as far as before and is five numbers shorter, so without this
+   rule one of the eight on `twemoji/271d` went and the other seven stayed.
+4. **Verify together.** All that pay are put in one drawing, mirrored pairs made exact,
+   and rendered. A change that no longer pays among the others, or is near a crossing that was
+   not there, is taken back, and the rest rendered again. The round stands only if the total,
+   squared error plus the price of the numbers, fell.
+
+So the total falls with every round that changes anything and never rises. Primitives, the
+outline of the image and mirrored copies are not touched. Last, what changed is refitted, up
+to three times, and with it the parts whose refit had stopped at the edge of the band: the
+pixels a part is solved on are fixed when it starts, and a move that leaves them is refused.
+
+`s` was set, on icons that are not the gate's, where the drawings are about as long as before. Two
+mistakes were found by asking why single icons got longer for nothing. A shared boundary was
+charged once and written twice (`simple-icons/sourcehut` on white: 107 numbers became 187).
+And the emitter did not know how to tuck a face under its neighbour along an ellipse's arc,
+so where the new pieces were such arcs a hairline of the page showed (`simple-icons/osano`:
+the drawing's error halved, the file's more than doubled); `seams.rs` now moves them too,
+which also mended seams that were there before.
+
 ## Measured
 
-The regression gate, 246 icons a condition, against the same code without the stage:
+The refit alone, by the regression gate, 246 icons a condition, against the same code without
+it:
 
 | condition | colour error (dE00) | icons better / worse | outline distance (geom) | turning gap | time |
 |---|---|---|---|---|---|
@@ -112,15 +161,26 @@ The regression gate, 246 icons a condition, against the same code without the st
 | 512 px, opaque | −9.9 % | 173 / 18 | −6.5 % | −0.1 % | +2.6 % |
 | JPEG, 400 px | the same bytes | | | | 0 % |
 
-Fast mode does not run it. What is left is still at the boundaries: on 62 icons at 128 px, 99 %
-of the squared error against the artist's file lies within one pixel of a boundary, which is
-11 % of the image. Of that error the refit leaves 66 % along smooth stretches and 86 % at
-corners and junctions (medians): it moves the pieces the fit chose, and cannot choose others.
+What it leaves is still at the boundaries: on 62 icons at 128 px, 99 % of the squared error
+against the artist's file lies within one pixel of a boundary, which is 11 % of the image. Of
+that error the refit leaves 66 % along smooth stretches and 86 % at corners and junctions
+(medians): it moves the pieces the fit chose, and cannot choose others.
+
+Changing the pieces, against the refit alone (with the emitter's seam fix):
+
+| condition | colour error (dE00) | icons better / worse | outline distance (geom) | turning gap | number gap | numbers | time |
+|---|---|---|---|---|---|---|---|
+| 128 px | −19.0 % | 153 / 4 | −7.0 % | −2.7 % | −2.7 % | +1.3 % | +17 % |
+| 512 px | −10.9 % | 150 / 17 | −7.2 % | −4.3 % | −3.7 % | +0.3 % | +13 % |
+| 512 px, opaque | −12.6 % | 167 / 13 | −8.0 % | −0.5 % | −0.7 % | +0.9 % | +13 % |
+
+The two gaps are distances from the artist's own turning and count, so lower is closer.
+Neither stage runs in Fast mode or on a JPEG.
 
 ## Switches
 
-`INKVEC_REFIT=0` turns the stage off; `INKVEC_DIAG=refit` prints each part's solve and what
-was kept.
+`INKVEC_REFIT=0` turns the refit off and `INKVEC_PIECES=0` the changing of pieces;
+`INKVEC_DIAG=refit` prints each part's solve and what was kept.
 
 ## What was tried and is not here
 
@@ -129,6 +189,17 @@ was kept.
 * Taking a whole part back when one of its boundaries crossed: most of the gain was lost on
   emoji, whose parts hold dozens of boundaries.
 * Judging crossings on the curve instead of on the chords: the same boundaries were caught.
+* Forbidding a change of pieces any turning, instead of pricing it: a fifth of the gain was
+  lost. Turning for nothing: the least error of all, and at 128 px drawings 5 % further from
+  the artist's turning than without the stage.
+* Refitting the parts that had stopped early before the changes as well as after: another 2 % less
+  error at 128 px, and all of the gain in turning lost (232 icons).
+* Merging four, five or eight pieces at a time: no better. The fit has already chosen among
+  windows of every length; what it gets wrong is local.
+* Making the lines either side of a short one meet, to restore a corner cut off: no effect on
+  the average, so not worth its code.
+* A tiny neural network to say where the drawing was wrong: no better than looking at the
+  pixels.
 * An earlier stage of this kind, "polish", moved one cubic at a time against a proxy of the
   image and was removed because it made drawings worse
   ([00-overview.md](00-overview.md), S5). What differs: all boundaries move together, against

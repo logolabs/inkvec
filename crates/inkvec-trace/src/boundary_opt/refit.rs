@@ -41,6 +41,7 @@ use crate::planar::{Edge, PlanarMap};
 use crate::symmetry::Symmetry;
 
 mod params;
+pub mod pieces;
 mod sample;
 mod solve;
 
@@ -73,10 +74,13 @@ pub struct Target<'a> {
     pub symmetry: &'a Symmetry,
     /// Decimals written per coordinate.
     pub decimals: usize,
+    /// How many times the document writes each boundary: once for every painted face that has
+    /// it on its outline.
+    pub written: &'a [u32],
 }
 
 /// What the refit did.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Report {
     /// Independent parts with anything to move.
     pub parts: usize,
@@ -90,6 +94,9 @@ pub struct Report {
     pub after: f64,
     /// Levenberg–Marquardt steps over all parts.
     pub steps: usize,
+    /// Per boundary, whether its part stopped at the edge of the band around the drawing as
+    /// it was: another refit, from where this one ended, would take it further.
+    pub stuck: Vec<bool>,
 }
 
 /// The drawing's numbers rounded as the emitter writes them.
@@ -182,7 +189,7 @@ fn chain_map(
 pub type Drawing = (Vec<FittedPath>, Vec<Option<PrimitiveFit>>);
 
 /// Makes mirrored boundaries of a drawing agree exactly, as the pipeline does after the fit.
-pub type Mirror<'a> = dyn Fn(&mut [FittedPath], &mut [Option<PrimitiveFit>]) + 'a;
+pub type Mirror<'a> = dyn Fn(&mut [FittedPath], &mut [Option<PrimitiveFit>]) + Sync + 'a;
 
 /// Smallest share of a boundary's move that is tried before it is given up.
 const LEAST: f64 = 0.125;
@@ -209,6 +216,18 @@ pub fn refit(
     prims: &mut Vec<Option<PrimitiveFit>>,
     mirror: &Mirror,
 ) -> Option<Report> {
+    refit_some(map, target, fitted, prims, mirror, |_| true)
+}
+
+/// [`refit`] of the parts that hold a boundary `of` picks, the others left as they are.
+fn refit_some(
+    map: &PlanarMap,
+    target: &Target,
+    fitted: &mut Vec<FittedPath>,
+    prims: &mut Vec<Option<PrimitiveFit>>,
+    mirror: &Mirror,
+    of: impl Fn(usize) -> bool,
+) -> Option<Report> {
     let (w, h) = (map.width, map.height);
     let ne = map.edges.len();
     if w == 0 || h == 0 || ne == 0 || fitted.len() != ne || prims.len() != ne {
@@ -225,7 +244,8 @@ pub fn refit(
     if !band::setup(&mut prob) {
         return None;
     }
-    let parts = parts(&prob, &params);
+    let mut parts = parts(&prob, &params);
+    parts.retain(|p| p.edges().any(&of));
     let trial = Trial {
         twins: Twins::new(&parts, ne, target.symmetry),
         seg_edge: folds::segment_edges(&chains, &vars),
@@ -238,7 +258,12 @@ pub fn refit(
         mirror,
     };
     let mut work = Work::new(&vars, params.start.len());
-    let (x, share, steps) = trial.propose(&mut prob, &mut work);
+    let Proposal {
+        x,
+        share,
+        steps,
+        stuck,
+    } = trial.propose(&mut prob, &mut work);
     let before = trial.errors(&old, &mut prob, &mut work);
     let was = work.pos.clone();
     let mut after = before.clone();
@@ -277,6 +302,7 @@ pub fn refit(
         before: before.iter().sum(),
         after: after.iter().sum(),
         steps,
+        stuck,
     };
     crate::diag!(
         "refit",
@@ -297,6 +323,18 @@ pub fn refit(
     Some(report)
 }
 
+/// What the solves of all the parts ask for.
+struct Proposal {
+    /// The numbers.
+    x: Vec<f64>,
+    /// The share of the move each part starts with: all of it or, where the solve gained
+    /// nothing, none.
+    share: Vec<f64>,
+    steps: usize,
+    /// [`Report::stuck`].
+    stuck: Vec<bool>,
+}
+
 /// What the solve's proposal is tried on.
 struct Trial<'a> {
     params: &'a Params<'a>,
@@ -313,16 +351,17 @@ struct Trial<'a> {
 }
 
 impl Trial<'_> {
-    /// Solve every part: the numbers it proposes, the share of the move each part starts
-    /// with (all of it or, where the solve gained nothing, none), and the steps taken.
-    fn propose(&self, prob: &mut Problem, work: &mut Work) -> (Vec<f64>, Vec<f64>, usize) {
+    /// Solve every part.
+    fn propose(&self, prob: &mut Problem, work: &mut Work) -> Proposal {
+        let mut stuck = vec![false; self.chains.edges.len()];
         let mut x = self.params.start.clone();
         let mut share: Vec<f64> = Vec::with_capacity(self.parts.len());
         let mut steps = 0;
         for part in self.parts {
             prob.active = Some(part.active.clone());
-            let out = solve::solve(prob, self.params, part, &mut x, work);
+            let out = solve::solve(prob, self.params, part, &mut x, solve::MAX_STEPS, work);
             steps += out.steps;
+            part.edges().for_each(|k| stuck[k] = out.stuck);
             share.push(if out.after < out.before { 1.0 } else { 0.0 });
             crate::diag!(
                 "refit",
@@ -342,7 +381,12 @@ impl Trial<'_> {
                 share[g] = 1.0;
             }
         }
-        (x, share, steps)
+        Proposal {
+            x,
+            share,
+            steps,
+            stuck,
+        }
     }
 
     /// The drawing with each boundary moved by its share of the way to `x`; a number several
@@ -459,17 +503,31 @@ impl Trial<'_> {
     }
 }
 
+/// What the unknowns are priced by, by boundary.
+struct Priced {
+    joins: Vec<Vec<params::Join>>,
+    legs: Vec<Vec<params::Leg>>,
+}
+
+impl Priced {
+    fn new(params: &Params, edges: usize) -> Priced {
+        let mut out = Priced {
+            joins: vec![Vec::new(); edges],
+            legs: vec![Vec::new(); edges],
+        };
+        for &j in &params.joins {
+            out.joins[j.edge as usize].push(j);
+        }
+        for &l in &params.legs {
+            out.legs[l.edge as usize].push(l);
+        }
+        out
+    }
+}
+
 /// The independent parts with something to move.
 fn parts(prob: &Problem, params: &Params) -> Vec<Part> {
-    let ne = prob.map.edges.len();
-    let mut joins_of: Vec<Vec<params::Join>> = vec![Vec::new(); ne];
-    for &j in &params.joins {
-        joins_of[j.edge as usize].push(j);
-    }
-    let mut legs_of: Vec<Vec<params::Leg>> = vec![Vec::new(); ne];
-    for &l in &params.legs {
-        legs_of[l.edge as usize].push(l);
-    }
+    let priced = Priced::new(params, prob.map.edges.len());
     let mut out: Vec<Part> = band::components(prob)
         .into_iter()
         .map(|active| {
@@ -481,8 +539,12 @@ fn parts(prob: &Problem, params: &Params) -> Vec<Part> {
             unknowns.sort_unstable();
             unknowns.dedup();
             let edges = || active.edges.iter().map(|&k| k as usize);
-            let joins = edges().flat_map(|k| joins_of[k].iter().copied()).collect();
-            let legs = edges().flat_map(|k| legs_of[k].iter().copied()).collect();
+            let joins = edges()
+                .flat_map(|k| priced.joins[k].iter().copied())
+                .collect();
+            let legs = edges()
+                .flat_map(|k| priced.legs[k].iter().copied())
+                .collect();
             Part {
                 active,
                 unknowns,

@@ -42,8 +42,8 @@ use super::super::{Problem, Prov, Vars, MAX_TOTAL};
 use super::params::{Entry, Params};
 use crate::ribbon::skyline::Skyline;
 
-/// Most Levenberg–Marquardt steps.
-const MAX_STEPS: usize = 12;
+/// Most Levenberg–Marquardt steps of a refit.
+pub(super) const MAX_STEPS: usize = 12;
 /// Relative decrease of the objective below which a part is done.
 const TOL: f64 = 2e-3;
 /// Root-mean-square residual, sRGB per channel over the pixels a part cuts, below which it
@@ -82,7 +82,13 @@ pub(super) struct Outcome {
     pub steps: usize,
     pub before: f64,
     pub after: f64,
+    /// A step was refused because it left the band: from where it stops, set up anew, the
+    /// part can go further.
+    pub stuck: bool,
 }
+
+/// In [`Work::local`]: an unknown the part being solved does not move.
+const HELD: u32 = u32::MAX;
 
 /// Buffers shared by the parts.
 pub(super) struct Work {
@@ -90,7 +96,7 @@ pub(super) struct Work {
     /// Per renderer vertex, its derivative entries' range in `rows`.
     span: Vec<(u32, u32)>,
     rows: Vec<Entry>,
-    /// Per unknown, its index in the part being solved.
+    /// Per unknown, its index in the part being solved, or [`HELD`].
     local: Vec<u32>,
     scratch: BandScratch,
     pub chain: Vec<Point>,
@@ -103,7 +109,7 @@ impl Work {
             pos: vars.start.clone(),
             span: vec![(0, 0); vars.start.len()],
             rows: Vec::new(),
-            local: vec![u32::MAX; unknowns],
+            local: vec![HELD; unknowns],
             scratch: BandScratch::default(),
             chain: Vec::new(),
             ends: Vec::new(),
@@ -239,6 +245,9 @@ fn linearise(prob: &mut Problem, params: &Params, part: &Part, x: &[f64], work: 
                 for &(i, ex, ey) in &rows[s as usize..e as usize] {
                     let q = w * (nx * ex + ny * ey);
                     let i = local[i as usize];
+                    if i == HELD {
+                        continue;
+                    }
                     let add = [q * dc[0], q * dc[1], q * dc[2], q * dc[3]];
                     if let Some(j) = out.idx[from..].iter().position(|&o| o == i) {
                         for (o, a) in out.val[from + j].iter_mut().zip(add) {
@@ -338,6 +347,7 @@ impl Prices {
             let weigh = root / inkvec_fit::cost::g1_break_radians();
             let mut row = Vec::new();
             values.push(weigh * params.turn_row(j, x, &mut row));
+            row.retain(|e| local[e.0 as usize] != HELD);
             for e in &mut row {
                 *e = (local[e.0 as usize], weigh * e.1);
             }
@@ -348,7 +358,7 @@ impl Prices {
             let d = params.leg_row(l, x, &mut row);
             let axis = |of: fn(&Entry) -> f64| -> Vec<(u32, f64)> {
                 row.iter()
-                    .filter(|e| of(e) != 0.0)
+                    .filter(|e| of(e) != 0.0 && local[e.0 as usize] != HELD)
                     .map(|e| (local[e.0 as usize], root * of(e)))
                     .collect()
             };
@@ -412,12 +422,13 @@ fn normal(rows: &Rows, prices: &Prices, unit: f64, order: &[u32]) -> (Skyline, V
     (hess, grad)
 }
 
-/// Solve one part from `x`, in place.
+/// Solve one part from `x`, in place, in at most `steps` steps.
 pub(super) fn solve(
     prob: &mut Problem,
     params: &Params,
     part: &Part,
     x: &mut [f64],
+    steps: usize,
     work: &mut Work,
 ) -> Outcome {
     let n = part.unknowns.len();
@@ -432,7 +443,7 @@ pub(super) fn solve(
     let mut mu = 1e-3;
     let mut current = 0.0;
     let mut out = Outcome::default();
-    for step in 0..MAX_STEPS {
+    for step in 0..steps {
         let rows = linearise(prob, params, part, x, work);
         let prices = Prices::new(params, part, x, &work.local);
         if step == 0 {
@@ -471,6 +482,7 @@ pub(super) fn solve(
                 }
                 objective(prob, params, part, x, unit, work)
             });
+            out.stuck |= trial == f64::INFINITY;
             if trial < current {
                 gained = Some(current - trial);
                 current = trial;
@@ -486,6 +498,15 @@ pub(super) fn solve(
         match gained {
             Some(g) if g > TOL * current => {}
             _ => break,
+        }
+    }
+    // The next part starts from clean tables: a stretch shares edges and unknowns with others.
+    for &i in &part.unknowns {
+        work.local[i as usize] = HELD;
+    }
+    for &k in &part.active.edges {
+        for &v in &prob.vars.var[k as usize] {
+            work.span[v as usize] = (0, 0);
         }
     }
     out.after = current;

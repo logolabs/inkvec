@@ -128,6 +128,24 @@ pub(super) struct Active {
     pub edges: Vec<u32>,
     pub runs: Vec<u32>,
     pub vars: Vec<u32>,
+    /// Where only a stretch of its edges moves: every chord `(edge, first vertex)` that can
+    /// lie in `runs`, moving or not. `None` for all the chords of `edges`.
+    pub chords: Option<Vec<(u32, u32)>>,
+}
+
+impl Active {
+    /// How many edges, or chords where those are listed, have to be placed in the band.
+    pub(super) fn entries(&self) -> usize {
+        self.chords.as_ref().map_or(self.edges.len(), Vec::len)
+    }
+
+    /// One of them: an edge, and which of its chords where that is not all.
+    pub(super) fn entry(&self, i: usize) -> (usize, Option<usize>) {
+        match &self.chords {
+            Some(c) => (c[i].0 as usize, Some(c[i].1 as usize)),
+            None => (self.edges[i] as usize, None),
+        }
+    }
 }
 
 /// The denominators of the two relative stopping tests, taken from the *whole* problem at

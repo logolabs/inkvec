@@ -1,0 +1,91 @@
+//! The finished drawing against the image it was traced from (Quality).
+
+use super::*;
+use crate::rings::nesting;
+
+/// How many times the document will write each boundary: once for every painted face that has
+/// it on its outline, since a face's holes are painted over and not drawn
+/// ([`crate::emit::emit_color`]).
+pub(super) fn times_written(
+    order: &[FaceRings],
+    fitted: &[FittedPath],
+    clear: &[bool],
+) -> Vec<u32> {
+    let mut written = vec![0; fitted.len()];
+    let outer = nesting(order, fitted).outer;
+    for (f, (face, outline)) in order.iter().zip(outer).enumerate() {
+        if clear.get(f) == Some(&true) {
+            continue;
+        }
+        for &(k, _) in outline.iter().flat_map(|&r| &face[r]) {
+            written[k] += 1;
+        }
+    }
+    written
+}
+
+/// What the drawing's curves are the outlines of, for [`refit_to_pixels`].
+pub(super) struct Scene<'a> {
+    pub map: &'a planar::PlanarMap,
+    pub symmetry: &'a inkvec_trace::symmetry::Symmetry,
+    pub fills: &'a [gradient::FillFit],
+    /// The image's alpha and each face's, where they are known.
+    pub alpha: Option<(&'a AlphaSource, &'a [f32])>,
+    pub order: &'a [FaceRings],
+    /// Per face, whether it is a hole.
+    pub clear: &'a [bool],
+}
+
+/// Fit the finished drawing to the image it was traced from: move its numbers to where it
+/// renders closest ([`inkvec_trace::boundary_opt::refit`]: same segments, same joins, same
+/// count), then give stretches of it other pieces where the pixels are worth the numbers
+/// (`refit::pieces`). Returns the drawing as it was.
+pub(super) fn refit_to_pixels(
+    (img, args, cfg): (&inkvec_trace::Rgba, &Args, &FitConfig),
+    scene: &Scene,
+    (fitted, prims): (&mut Vec<FittedPath>, &mut Vec<Option<PrimitiveFit>>),
+    sw: &mut inkvec_trace::Stopwatch,
+) -> inkvec_trace::boundary_opt::refit::Drawing {
+    use inkvec_trace::boundary_opt::refit;
+    inkvec_core::progress::begin("refit");
+    let as_fitted = (fitted.clone(), prims.clone());
+    // The image as the trace saw it.
+    let rgb = img.composited([1.0, 1.0, 1.0]);
+    let models: Vec<gradient::FillModel> = scene.fills.iter().map(|f| f.model.clone()).collect();
+    let target = refit::Target {
+        rgb: &rgb,
+        alpha: scene.alpha.map(|(a, f)| (a.alpha.as_slice(), f)),
+        fills: &models,
+        symmetry: scene.symmetry,
+        decimals: crate::pathdata::emit_decimals(args.precision),
+        written: &times_written(scene.order, fitted, scene.clear),
+    };
+    let mirror = |f: &mut [FittedPath], p: &mut [Option<PrimitiveFit>]| {
+        apply_mirrors(scene.symmetry, f, p);
+    };
+    let report = refit::refit(scene.map, &target, fitted, prims, &mirror);
+    if let Some(r) = &report {
+        diag::stage(args.quiet, || {
+            format!(
+                "refit         {} of {} parts, pixel error {:.4} -> {:.4}",
+                r.kept, r.parts, r.before, r.after
+            )
+        });
+    }
+    sw.mark("refit");
+    let mut drawing = (std::mem::take(fitted), std::mem::take(prims));
+    let stuck = report.map_or(Vec::new(), |r| r.stuck);
+    let cfg = scaled(cfg, args.lambda_scale);
+    let changes = refit::pieces::improve(scene.map, &target, &cfg, &mut drawing, &stuck, &mirror);
+    (*fitted, *prims) = drawing;
+    if let Some(c) = changes {
+        diag::stage(args.quiet, || {
+            format!(
+                "pieces        {} of {} changes, numbers {:+}, pixel error {:.4} -> {:.4}",
+                c.made, c.tried, c.numbers, c.before, c.after
+            )
+        });
+    }
+    sw.mark("pieces");
+    as_fitted
+}

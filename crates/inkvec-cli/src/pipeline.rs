@@ -37,7 +37,9 @@ use inkvec_fit::{
 use inkvec_trace::{gradient, planar, regroup, trace_bilevel, ColorOptions, TraceOptions};
 
 mod demote;
+mod refit;
 use demote::demote_imperceptible_gradient;
+use refit::{refit_to_pixels, Scene};
 
 /// The bilevel pipeline (`--bilevel`): the image thresholded to ink and paper, each
 /// contour fitted with straight lines only, and written as one even-odd black path.
@@ -341,9 +343,9 @@ impl std::error::Error for Stop {}
 /// 3. [`repair_fits`] -- refit boundaries whose assembled rings cross themselves.
 /// 4. [`apply_mirrors`] -- mirrored boundary pairs made to agree exactly.
 /// 5. [`final_fills`] -- each face's fill model, imperceptible gradients demoted to flat.
-/// 6. [`refit_to_pixels`] -- the drawing's numbers moved to where it renders closest to the
-///    image (Quality).
-/// 7. [`face_transparency`] -- what the emitter needs to know about alpha, per face.
+/// 6. [`face_transparency`] -- what the emitter needs to know about alpha, per face.
+/// 7. [`refit_to_pixels`] -- the drawing's numbers moved to where it renders closest to the
+///    image, and its pieces changed where the pixels are worth it (Quality).
 /// 8. `--editability` passes and `--monochrome`, when asked for.
 /// 9. [`write_colour`] -- the document, flat or with translucent layers.
 ///
@@ -367,9 +369,7 @@ fn finish_color(
     // Moved out, not cloned: nothing reads `traced.labels` again (the trace is taken apart
     // field by field below), and a 2048 px image's labels are 8 MB (1.28 ms to copy).
     let traced_labels = traced.labels;
-    let boundary_report = traced.boundary_opt;
     let symmetry = traced.symmetry;
-    let symmetrised = traced.symmetrised;
     let map = traced.map;
     let pal = traced.palette;
     let face_color = traced.face_color;
@@ -391,14 +391,6 @@ fn finish_color(
     let mirrored_fits = apply_mirrors(&symmetry, &mut fitted, &mut prims);
     let fills = final_fills(face_fill, &face_color, &pal, args.no_gradients);
     sw.mark("fills");
-    let known = alpha_src.zip(traced.face_alpha.as_deref());
-    let scene = (&map, &symmetry, &fills[..]);
-    let as_fitted = traced
-        .refit
-        .then(|| refit_to_pixels(img, args, known, scene, (&mut fitted, &mut prims), &mut sw));
-    inkvec_core::progress::begin("emit");
-
-    let layers = alpha::recover_layers(args, &map, &face_color, &fills, &pal, &traced_labels);
     let alpha = face_transparency(
         img,
         args,
@@ -408,6 +400,21 @@ fn finish_color(
         &traced_labels,
         &traced.face_fade,
     );
+    let scene = Scene {
+        map: &map,
+        symmetry: &symmetry,
+        fills: &fills,
+        alpha: alpha_src.zip(traced.face_alpha.as_deref()),
+        order: &order,
+        clear: &alpha.clear,
+    };
+    let as_fitted = traced.refit.then(|| {
+        let drawing = (&mut fitted, &mut prims);
+        refit_to_pixels((img, args, cfg), &scene, drawing, &mut sw)
+    });
+    inkvec_core::progress::begin("emit");
+
+    let layers = alpha::recover_layers(args, &map, &face_color, &fills, &pal, &traced_labels);
 
     // Editability mode: post-fit structure passes, each edit priced by MDL (editable::price).
     if args.editability {
@@ -452,9 +459,9 @@ fn finish_color(
             gradients: gradient_count(&fills),
             edges: map.edges.len(),
             primitives: prims.iter().filter(|p| p.is_some()).count(),
-            boundary: boundary_report.as_ref(),
+            boundary: traced.boundary_opt.as_ref(),
             symmetry: &symmetry,
-            symmetrised,
+            symmetrised: traced.symmetrised,
             mirrored_fits,
             repaired,
             n_line,
@@ -1046,49 +1053,6 @@ fn final_fills(
             }
         })
         .collect()
-}
-
-/// Move the finished drawing's numbers to where it renders closest to the image
-/// ([`inkvec_trace::boundary_opt::refit`]): same segments, same joins, same count. Returns
-/// the drawing as it was.
-fn refit_to_pixels(
-    img: &inkvec_trace::Rgba,
-    args: &Args,
-    alpha: Option<(&AlphaSource, &[f32])>,
-    (map, symmetry, fills): (
-        &planar::PlanarMap,
-        &inkvec_trace::symmetry::Symmetry,
-        &[gradient::FillFit],
-    ),
-    (fitted, prims): (&mut Vec<FittedPath>, &mut Vec<Option<PrimitiveFit>>),
-    sw: &mut inkvec_trace::Stopwatch,
-) -> inkvec_trace::boundary_opt::refit::Drawing {
-    use inkvec_trace::boundary_opt::refit;
-    inkvec_core::progress::begin("refit");
-    let as_fitted = (fitted.clone(), prims.clone());
-    // The image as the trace saw it.
-    let rgb = img.composited([1.0, 1.0, 1.0]);
-    let models: Vec<gradient::FillModel> = fills.iter().map(|f| f.model.clone()).collect();
-    let target = refit::Target {
-        rgb: &rgb,
-        alpha: alpha.map(|(a, f)| (a.alpha.as_slice(), f)),
-        fills: &models,
-        symmetry,
-        decimals: crate::pathdata::emit_decimals(args.precision),
-    };
-    let report = refit::refit(map, &target, fitted, prims, &|f, p| {
-        apply_mirrors(symmetry, f, p);
-    });
-    if let Some(r) = report {
-        diag::stage(args.quiet, || {
-            format!(
-                "refit         {} of {} parts, pixel error {:.4} -> {:.4}",
-                r.kept, r.parts, r.before, r.after
-            )
-        });
-    }
-    sw.mark("refit");
-    as_fitted
 }
 
 /// Per face, what the emitter needs to know about transparency: [`face_transparency`].

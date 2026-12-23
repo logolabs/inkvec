@@ -2,18 +2,19 @@
 //! optimises against.
 
 use super::*;
+use inkvec_fit::curves::arc_ellipse_center;
 use inkvec_fit::primitives::primitive_outline;
 
 const SIZE: usize = 40;
-const INK: [f32; 3] = [0.1, 0.2, 0.5];
-const PAPER: [f32; 3] = [1.0, 1.0, 1.0];
+pub(super) const INK: [f32; 3] = [0.1, 0.2, 0.5];
+pub(super) const PAPER: [f32; 3] = [1.0, 1.0, 1.0];
 
-fn pt(x: f64, y: f64) -> Point {
+pub(super) fn pt(x: f64, y: f64) -> Point {
     Point::new(x, y)
 }
 
-/// A closed shape as points close together: a disc, or lines and cubics.
-fn outline(path: &FittedPath, prim: Option<&PrimitiveFit>) -> Vec<Point> {
+/// A closed shape as points close together: a disc, or a path.
+pub(super) fn outline(path: &FittedPath, prim: Option<&PrimitiveFit>) -> Vec<Point> {
     if let Some(p) = prim {
         let PrimitiveKind::Circle { c, r } = p.kind else {
             panic!("the only primitive here is a disc");
@@ -31,7 +32,17 @@ fn outline(path: &FittedPath, prim: Option<&PrimitiveFit>) -> Vec<Point> {
             Segment::Cubic(b, c, p) => out.extend(
                 (1..=64).map(|i| inkvec_fit::curves::eval_cubic([a, b, c, p], f64::from(i) / 64.0)),
             ),
-            Segment::Arc { .. } => panic!("no arcs here"),
+            Segment::Arc {
+                rx,
+                ry,
+                phi,
+                large_arc,
+                sweep,
+                end,
+            } => {
+                let f = arc_ellipse_center(a, rx, ry, phi, large_arc, sweep, end);
+                out.extend((1..=64).map(|i| f.at(f.theta1 + f.delta * f64::from(i) / 64.0)));
+            }
         }
         a = s.end();
     }
@@ -40,7 +51,7 @@ fn outline(path: &FittedPath, prim: Option<&PrimitiveFit>) -> Vec<Point> {
 
 /// The even-odd coverage of closed outlines, 32 scan lines a pixel, each exact along itself.
 /// Pixel `(x, y)` is centred on `(x, y)`.
-fn coverage(rings: &[Vec<Point>]) -> Vec<f64> {
+pub(super) fn coverage(rings: &[Vec<Point>]) -> Vec<f64> {
     const LINES: usize = 32;
     let mut cov = vec![0.0; SIZE * SIZE];
     for line in 0..SIZE * LINES {
@@ -64,14 +75,18 @@ fn coverage(rings: &[Vec<Point>]) -> Vec<f64> {
     cov
 }
 
-fn image(cov: &[f64]) -> Vec<[f32; 3]> {
+pub(super) fn image(cov: &[f64]) -> Vec<[f32; 3]> {
     cov.iter()
         .map(|&c| std::array::from_fn(|i| PAPER[i] + c as f32 * (INK[i] - PAPER[i])))
         .collect()
 }
 
 /// The squared error of a drawing as written against an image.
-fn error(rgb: &[[f32; 3]], fitted: &[FittedPath], prims: &[Option<PrimitiveFit>]) -> f64 {
+pub(super) fn error(
+    rgb: &[[f32; 3]],
+    fitted: &[FittedPath],
+    prims: &[Option<PrimitiveFit>],
+) -> f64 {
     let rings: Vec<Vec<Point>> = fitted
         .iter()
         .zip(prims)
@@ -88,7 +103,7 @@ fn error(rgb: &[[f32; 3]], fitted: &[FittedPath], prims: &[Option<PrimitiveFit>]
 }
 
 /// A map with one ink-on-paper boundary per drawn shape.
-fn map_of(n: usize) -> PlanarMap {
+pub(super) fn map_of(n: usize) -> PlanarMap {
     let edge = Edge {
         points: Vec::new(),
         sigma: Vec::new(),
@@ -120,12 +135,13 @@ fn run_at(rgb: &[[f32; 3]], (fitted, prims): &mut Drawing, decimals: usize) -> O
         fills: &fills,
         symmetry: &crate::symmetry::detect(&map, &[], &[]),
         decimals,
+        written: &vec![1; map.edges.len()],
     };
     refit(&map, &target, fitted, prims, &|_, _| {})
 }
 
 /// A disc as a primitive, wound with its inside on the left.
-fn disc(x: f64, y: f64, r: f64) -> (FittedPath, Option<PrimitiveFit>) {
+pub(super) fn disc(x: f64, y: f64, r: f64) -> (FittedPath, Option<PrimitiveFit>) {
     let kind = PrimitiveKind::Circle { c: pt(x, y), r };
     let path = primitive_outline(&kind, pt(x + r, y), false);
     let fit = PrimitiveFit {
@@ -138,7 +154,7 @@ fn disc(x: f64, y: f64, r: f64) -> (FittedPath, Option<PrimitiveFit>) {
 
 /// A closed shape of four cubics and a line with smooth and sharp joins; `d` moves its
 /// points one after the other.
-fn leaf(d: &mut dyn FnMut() -> f64) -> FittedPath {
+pub(super) fn leaf(d: &mut dyn FnMut() -> f64) -> FittedPath {
     let mut p = |x: f64, y: f64| pt(x + d(), y + d());
     FittedPath {
         start: p(8.0, 12.0),
@@ -153,7 +169,7 @@ fn leaf(d: &mut dyn FnMut() -> f64) -> FittedPath {
 }
 
 /// Numbers in `-1..1`, always the same ones.
-fn noise(seed: u64) -> impl FnMut() -> f64 {
+pub(super) fn noise(seed: u64) -> impl FnMut() -> f64 {
     let mut s = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
     move || {
         s ^= s << 13;
@@ -287,7 +303,7 @@ fn crossings(d: &Drawing, decimals: usize) -> usize {
 }
 
 /// A polygon given clockwise as seen, wound with its inside on the left.
-fn polygon(p: &[Point]) -> FittedPath {
+pub(super) fn polygon(p: &[Point]) -> FittedPath {
     FittedPath {
         start: p[0],
         segments: p.iter().rev().map(|&q| Segment::Line(q)).collect(),

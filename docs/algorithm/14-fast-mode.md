@@ -28,7 +28,7 @@ front end; shares stages 01, 06, 07, 10 and 13; skips 08 (the boundary solve,
 `lib.rs:1141`, `boundary_opt::optimise_for` at `boundary_opt.rs:593-611`; balanced runs it,
 capped at eight iterations, §8) and 09 (decode, `lib.rs:1152`); and replaces 11 (curve fitting) with its own
 fitter, without 12 (repair) or shape harmonization (`repair_fits`,
-`crates/inkvec-cli/src/pipeline.rs:851`; `emit_options`, `pipeline.rs:526-537`).
+`crates/inkvec-cli/src/pipeline.rs:858`; `emit_options`, `pipeline.rs:526-537`).
 
 ## What problem this solves
 
@@ -117,7 +117,7 @@ figures below are not additive: the clean-up round took
 
 Measured together, `main` `55ee4e0` against the merged tip, per image, mean ms.
 `trace_total` is the stopwatch mark after the trace crate returns (stages 2–5; set in
-`run_color_impl`, `crates/inkvec-cli/src/pipeline.rs:255`); `fit_dp` is the fit (stage 6)
+`run_color_impl`, `crates/inkvec-cli/src/pipeline.rs:257`); `fit_dp` is the fit (stage 6)
 plus what `finish_color` does before it (`pipeline.rs:367-371`, the mark at `:495`):
 
 | set | `fit_dp` | `trace_total` |
@@ -827,7 +827,7 @@ and with its seeds reused (`37a4e40`), the ring denoised once (`d3ea154`), and t
 bits by shift and mask (`e183cac`). Outside the fitter's files, and inside the `fit_dp`
 mark: `finish_color` moves the traced labels instead of cloning them, and Fast builds no
 content-unit polylines or λ multipliers unless `--editability` asks for them (`9f290b6`;
-`crates/inkvec-cli/src/pipeline.rs:369-371`, `:651-669`; see `01-intake.md`). Each rewrite keeps the code it
+`crates/inkvec-cli/src/pipeline.rs:371-372`, `:651-669`; see `01-intake.md`). Each rewrite keeps the code it
 replaced as a test reference (`polygon::tests::open_ref` and `closed_ref`,
 `prims::tests::primitive_ref`, `tests::fit_edge_ref`). Identity of the exact tip against
 `main` `55ee4e0`: Fast 464/464 files, Quality 256/256, `--no-background` and `--monochrome`
@@ -966,7 +966,7 @@ the parallel pass would take it off the critical path, but needs 8 bytes per adm
 
 **What it computes.** The SVG document, from the fitted paths, the faces' fills and the
 palette: shared with Quality and documented in `13-emit.md`. Fast turns shape harmonization
-off (`emit_options`, `crates/inkvec-cli/src/pipeline.rs:525-536`). An image traced with its
+off (`emit_options`, `crates/inkvec-cli/src/pipeline.rs:532-543`). An image traced with its
 transparency keeps the native-alpha model: inks carry an opacity and the clear ground is an
 ink of its own (`fast/front.rs:14-16`).
 
@@ -1004,7 +1004,7 @@ Everything else is Fast's: the front end, flat fills (ramps only on opaque image
 DP, no ring repair, no harmonization. It reads the same options as Fast, and `fast_ignored`
 lists the same ones, `--time-budget` included: the solve's budget is a count of iterations,
 never a clock, so the output is the same on every machine (`color_options` hands the solve a
-wall-clock budget in Quality only, `crates/inkvec-cli/src/pipeline.rs:143-156`). Above the size
+wall-clock budget in Quality only, `crates/inkvec-cli/src/pipeline.rs:145-158`). Above the size
 threshold balanced is Fast, byte for byte. Its report line says which it ran:
 "balanced mode Potrace-class fit at 0.75x tolerances, flat fills, boundary solve capped at 8
 iterations; not run: curve DP, gradients, ring repair, harmonization", or "balanced mode over

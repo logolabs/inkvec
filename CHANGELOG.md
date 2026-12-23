@@ -10,6 +10,7 @@ API in particular should be treated as unstable release to release).
 ### Added
 
 - **The finished drawing is refitted to the pixels** (Quality). Every stage fitted the one before it, and nothing compared the finished curves with the image. Now all of a drawing's numbers move together to where its exact rendering is closest to the pixels: same segments, same joins, same count. A move is kept part by part, only where the picture as written got closer and nothing newly crosses. On the gate's 246 icons: colour error 25 % lower at 128 px (175 icons better, 4 worse) and 10 % lower at 512 px (169 better, 18 worse), outlines 13 % and 7 % closer to the artist's, for 2.0 to 2.6 % more time. It does not run on JPEGs, where the codec's error pulled some correct sides off by a few hundredths of a pixel. `INKVEC_REFIT=0` turns it off. See `docs/algorithm/16-refit.md`.
+- **Then its pieces may change too** (Quality). The refit cannot choose other curves. Now stretches of one to three pieces are fitted again, finer where the drawing misses the image and coarser where it does not, moved to the pixels, and kept only if the picture as written comes closer by more than the numbers and the turning cost. On the gate's 246 icons, against the refit alone: colour error −19.0 % at 128 px (153 icons better, 4 worse) and −10.9 % at 512 px (150 better, 17 worse), with +1.3 % and +0.3 % numbers and outlines closer to the artist's in turning, for 13 to 17 % more time. `INKVEC_PIECES=0` turns it off.
 
 ### Fixed
 

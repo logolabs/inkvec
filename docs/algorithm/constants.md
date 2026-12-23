@@ -511,3 +511,10 @@ All in `inkvec-trace/src/boundary_opt/refit/`, but `LEAST` in `refit.rs`.
 | `SMOOTH` / `STUCK` / `AXIS` / `LEVEL` | 1e-4 rad / 1e-6 px / 1e-6 px / 0.005 px | `params.rs` | when a join, a handle, a direction or a line counts as exactly smooth, zero, axial or level | derived (`LEVEL` is half a written digit) |
 | `THINNEST` | 0.05 px | `params.rs` | the smallest half width a circle, an ellipse or a rectangle may be moved to, so that no side passes the one opposite | motivated (the smallest width that still writes as a shape at two decimals) |
 | `EQUAL` | 5e-4 px | `params.rs` | two handle lengths that are one number | derived (`fmt_fitted`'s `S` test) |
+| `ROUNDS` | 1–3 pieces at 0.4, 0.12 and 4 times the price | `pieces.rs` | which windows are fitted again, and how much finer or coarser | measured (24 icons at 512 px and 83 at 128 px, none the gate's; also the next four) |
+| `NOISE` | 4.5 grey levels | `pieces.rs` | the residual a pixel is expected to keep: what a number is worth in squared error | measured (the drawings stay about as long as before: +0.1 % and +0.7 %) |
+| `BEND` | 5 numbers per degree | `pieces.rs` | the price of more turning | measured (free: 5 % further from the artist's turning at 128 px; here 6 % and 2 % closer) |
+| `CORNER` | 30 deg | `pieces.rs` | a join that no merge crosses | motivated (saves time; no effect on the error) |
+| `SHARPER` | 20 deg | `pieces.rs` | how much sharper corners may get before the numbers saved stop counting | derived (a right angle cut off makes 30; 5 to 25 catch it alike) |
+| `POINTS` / `REFITS` | 64 / 3 | `pieces.rs` | most points a window is fitted on / most refits at the end | measured (200 points: up to 1 % less error; one refit: 3 to 4 % more) |
+| `REACH` / `STEPS` / `SAME` | 2 px / 4 / 1.5 px | `pieces/round.rs` | the pixels a stretch is solved on / its solver steps / two crossings that are one | motivated |

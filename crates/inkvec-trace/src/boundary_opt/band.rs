@@ -158,6 +158,8 @@ fn slot(faces: &[u16], f: u16) -> usize {
     faces.iter().position(|&g| g == f).unwrap_or(0)
 }
 
+mod visit;
+
 impl Problem<'_> {
     /// Cut every segment of every edge at its gridline crossings and file each piece
     /// under the pixel holding its midpoint. Edges on the outside of the image are kept,
@@ -177,10 +179,9 @@ impl Problem<'_> {
         let mut cr = std::mem::take(&mut self.scratch.cross);
         let inb = self.band.as_ref().map(|b| &b.inb[..]);
         let edges = self.map.edges.len();
-        let active = self.active.as_ref().map(|a| &a.edges[..]);
-        let count = active.map_or(edges, |a| a.len());
-        for idx in 0..count {
-            let k = active.map_or(idx, |a| a[idx] as usize);
+        let active = self.active.as_ref();
+        for idx in 0..active.map_or(edges, |a| a.entries()) {
+            let (k, one) = active.map_or((idx, None), |a| a.entry(idx));
             let e = &self.map.edges[k];
             let ids = &self.vars.var[k];
             let n = ids.len();
@@ -188,7 +189,7 @@ impl Problem<'_> {
                 continue;
             }
             let last = if e.closed { n } else { n - 1 };
-            for i in 0..last {
+            for i in one.map_or(0..last, |i| i..i + 1) {
                 // The next vertex without `%`: under wazero's arm64 compiler (v1.12.0, the Go
                 // package on Apple silicon) this loop's `i32.rem_u` divided a clobbered
                 // register and indexed `ids` at 1 - 168 * 6, "len is 6 but the index is

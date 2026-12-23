@@ -384,3 +384,43 @@ fn test_apply_mirrors() {
     let mirrored = apply_mirrors(&sym, &mut fitted, &mut prims);
     assert_eq!(mirrored, 0);
 }
+
+/// Two halves of a square share the line between them, and a hole in the left one is another
+/// face: the shared line is written by both halves, the hole's outline only by the face in it,
+/// and nothing by a face that is not painted.
+#[test]
+fn a_boundary_is_written_once_for_each_painted_face_it_outlines() {
+    let path = |points: &[(f64, f64)], closed: bool| {
+        let at = |&(x, y): &(f64, f64)| Point::new(x, y);
+        FittedPath {
+            start: at(&points[0]),
+            segments: points[1..].iter().map(|p| Segment::Line(at(p))).collect(),
+            closed,
+        }
+    };
+    let fitted = [
+        path(&[(10.0, 0.0), (0.0, 0.0), (0.0, 20.0), (10.0, 20.0)], false),
+        path(&[(10.0, 20.0), (10.0, 0.0)], false),
+        path(
+            &[(10.0, 20.0), (20.0, 20.0), (20.0, 0.0), (10.0, 0.0)],
+            false,
+        ),
+        path(
+            &[(3.0, 8.0), (3.0, 12.0), (7.0, 12.0), (7.0, 8.0), (3.0, 8.0)],
+            true,
+        ),
+    ];
+    let order: Vec<FaceRings> = vec![
+        vec![vec![(0, false), (1, false)], vec![(3, true)]],
+        vec![vec![(1, true), (2, false)]],
+        vec![vec![(3, false)]],
+    ];
+    assert_eq!(
+        refit::times_written(&order, &fitted, &[false; 3]),
+        [1, 2, 1, 1]
+    );
+    assert_eq!(
+        refit::times_written(&order, &fitted, &[false, true, true]),
+        [1, 1, 0, 0]
+    );
+}

@@ -121,11 +121,14 @@ impl FoldCounter {
     /// The number of crossing pairs at `pos` (see the module docs for the exact rule).
     #[cfg(test)]
     pub(super) fn count(&self, pos: &[Point]) -> usize {
+        self.crossings(pos).len()
+    }
+
+    /// The pairs that cross at `pos`, by index into [`segments`].
+    pub(super) fn crossings(&self, pos: &[Point]) -> Vec<(u32, u32)> {
         let ranges = self.ranges(pos);
-        self.cand
-            .iter()
-            .filter(|&&(i, j)| self.counted(&ranges, pos, i, j))
-            .count()
+        let counted = |&&(i, j): &&(u32, u32)| self.counted(&ranges, pos, i, j);
+        self.cand.iter().filter(counted).copied().collect()
     }
 
     /// Each segment's cell range at `pos`, or `None` for a segment too large to be

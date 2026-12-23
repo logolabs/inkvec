@@ -653,6 +653,61 @@ impl<'a> Params<'a> {
         self.legs.extend(legs);
     }
 
+    /// The unknowns of pieces `from..to` of edge `k` and, of the piece either side, what is not
+    /// one of its vertices: what a change of those pieces may move while the rest stays.
+    pub(super) fn stretch(&self, k: usize, from: usize, to: usize) -> Vec<u32> {
+        let Shape::Path { verts, geos } = &self.shapes[k] else {
+            return Vec::new();
+        };
+        // An arc cut in several segments is one of the shape's pieces.
+        let mut end = 0;
+        let inside: Vec<bool> = geos
+            .iter()
+            .map(|g| {
+                let start = end;
+                end += if let Geo::Arc { ends, .. } = g {
+                    ends.len()
+                } else {
+                    1
+                };
+                start < to && end > from
+            })
+            .collect();
+        let n = geos.len();
+        let closed = self.fitted[k].closed;
+        let mut out = Vec::new();
+        for q in 0..n {
+            let before = if q > 0 {
+                Some(q - 1)
+            } else {
+                closed.then(|| n - 1)
+            };
+            let after = if q + 1 < n {
+                Some(q + 1)
+            } else {
+                closed.then_some(0)
+            };
+            let first = out.len();
+            if inside[q] {
+                unknowns(&geos[q], verts[q], verts[q + 1], &mut out);
+            } else if before.is_some_and(|i| inside[i]) || after.is_some_and(|i| inside[i]) {
+                unknowns(&geos[q], verts[q], verts[q + 1], &mut out);
+                let own = |i: u32| {
+                    let ends = [verts[q], verts[q + 1]];
+                    !ends
+                        .iter()
+                        .flatten()
+                        .any(|v| matches!(v, Num::Var(j) if *j == i))
+                };
+                let kept: Vec<u32> = out.drain(first..).filter(|&i| own(i)).collect();
+                out.extend(kept);
+            }
+        }
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+
     /// The vector along a leg.
     fn span(&self, l: Leg, x: &[f64]) -> Vec2 {
         let tip = |t: Tip| {
@@ -711,20 +766,25 @@ impl<'a> Params<'a> {
         a.cross(b).det_atan2(a.dot(b))
     }
 
-    /// The turn at a join and its derivatives, by central differences over the unknowns of
-    /// its two pieces.
-    pub(super) fn turn_row(&self, j: Join, x: &mut [f64], row: &mut Vec<(u32, f64)>) -> f64 {
-        row.clear();
-        let Shape::Path { verts, geos } = &self.shapes[j.edge as usize] else {
-            return 0.0;
-        };
+    /// The unknowns of the two pieces that meet at a join.
+    pub(super) fn join_unknowns(&self, j: Join) -> Vec<u32> {
         let mut vars: Vec<u32> = Vec::new();
+        let Shape::Path { verts, geos } = &self.shapes[j.edge as usize] else {
+            return vars;
+        };
         for g in [j.pieces.0 as usize, j.pieces.1 as usize] {
             unknowns(&geos[g], verts[g], verts[g + 1], &mut vars);
         }
         vars.sort_unstable();
         vars.dedup();
-        for i in vars {
+        vars
+    }
+
+    /// The turn at a join and its derivatives, by central differences over the unknowns of
+    /// its two pieces.
+    pub(super) fn turn_row(&self, j: Join, x: &mut [f64], row: &mut Vec<(u32, f64)>) -> f64 {
+        row.clear();
+        for i in self.join_unknowns(j) {
             let (iu, h) = (i as usize, 1e-5 / self.scale[i as usize]);
             let keep = x[iu];
             x[iu] = keep + h;

@@ -30,7 +30,7 @@ the matte, builds the fit configuration and calls one pipeline. Between them the
 essentially everything this stage covers.
 **Pipeline position:** before the trace crate is invoked at all. `trace_prepared_priced` ends
 by calling one of `run_strokes` / `run_bilevel` / `run_color`, and it is `run_color`
-(`crates/inkvec-cli/src/pipeline.rs:114`, through `run_color_impl`) that calls
+(`crates/inkvec-cli/src/pipeline.rs:116`, through `run_color_impl`) that calls
 `inkvec_trace::trace_color_full_with_alpha` (`pipeline.rs:249`) — stage 03 onward. Intake
 carries no stopwatch mark of its own; its cost is folded into whatever the caller measures
 around `trace_image`, except for the two pre-passes, which time themselves for their stats
@@ -107,7 +107,7 @@ engineering change, not a published one (the doc comment says "Not from the lite
 actually trace at (which may differ from the file's own dimensions — see unblock, soft
 intake, `--intake-scale` and `--max-dim` below), an `Args` whose `lossy` field the command line has
 already resolved from `auto` to `on` or `off` (a library caller that skips `resolve_lossy`
-has `auto` read as off, `crates/inkvec-cli/src/pipeline.rs:160-161`) and whose `precision`,
+has `auto` read as off, `crates/inkvec-cli/src/pipeline.rs:162-163`) and whose `precision`,
 `min_area` and `lambda_scale` are priced in this raster's own units, whether an upscale was
 undone (`replicated`), whether anything resampled the raster (`normalised`), whether it was
 reduced to whole source pixels (`stretch`: unblock or soft intake, whose two axes are
@@ -321,7 +321,7 @@ it — "a PNG that was once a JPEG -- a re-saved screenshot, an export from a ch
 (`args.rs:150-155`).
 
 The resolved `args.lossy == Mode::On` becomes `ColorOptions::lossy_intake`
-(`color_options`, `crates/inkvec-cli/src/pipeline.rs:162`), which the colour front end
+(`color_options`, `crates/inkvec-cli/src/pipeline.rs:164`), which the colour front end
 reads alongside `coverage::intake_scale` and a third, pixel-level signal,
 `coverage::ringing_score`, to decide whether the palette's soft-intake constants
 (`SOFT_NOISE_SIGMAS`, `SOFT_SAME_INK_DE00`) switch on (`crates/inkvec-trace/src/lib.rs:359-379`).
@@ -764,7 +764,7 @@ time, which grows with pixel count; 2048 is chosen because it "keeps a typical l
 few seconds" (`args.rs:359-363`), a qualitative target rather than a swept figure.
 
 `--time-budget` (default `0.0`, meaning no budget, `args.rs:255`) is advisory rather than a
-hard deadline. It is spent in `color_options` (`crates/inkvec-cli/src/pipeline.rs:145-153`),
+hard deadline. It is spent in `color_options` (`crates/inkvec-cli/src/pipeline.rs:147-155`),
 which the colour pipeline calls as it starts (`pipeline.rs:229`), so the clock runs from
 there and each probe trace gets a clock of its own: 60% of the budget becomes
 `ColorOptions::deadline`, after which gradient-band merging stops (the one stage whose cost
@@ -781,7 +781,7 @@ work cap, `max(2²⁸, 32 per pixel)` units, which is on with a budget too (`MER
 `crates/inkvec-trace/src/gradient/bands.rs:40-71`; [05-gradients.md](05-gradients.md)), and the
 boundary solve stops on its iteration count, and is skipped outright when its band tables
 would pass `max(256 MiB, 32 bytes per pixel)` (`TABLE_BUDGET_FLOOR`, `TABLE_BUDGET_PER_PIXEL`,
-`crates/inkvec-trace/src/boundary_opt/band.rs:851-856`;
+`crates/inkvec-trace/src/boundary_opt/band.rs:852-857`;
 [08-boundary-solve.md](08-boundary-solve.md)). Both caps were set from what images spend,
 "with room, so that it never binds on the gate's" (`bands.rs:42`). Fast mode lists
 `--time-budget` among the options it ignores (`crates/inkvec-cli/src/fast.rs:162`). The two
@@ -843,7 +843,7 @@ Two things then use `s`, and both reach the emitted trace:
 **`in_content_units`** (`crates/inkvec-cli/src/units.rs:107-118`) multiplies a fitted
 polyline's *positional sigma* — the per-point uncertainty from stage 02 — by `s`. This is
 called on every boundary before fitting, in both `run_bilevel`
-(`crates/inkvec-cli/src/pipeline.rs:71-74`) and the colour path's `fit_boundaries`
+(`crates/inkvec-cli/src/pipeline.rs:73-76`) and the colour path's `fit_boundaries`
 (`pipeline.rs:671-674`), whenever `--content-units` is on, regardless of which other path
 produced the image. The fitter weighs each point's squared deviation by `1/sigma²` (its
 chi-squared term, `crates/inkvec-fit/src/lib.rs:82-90`; the `tau * sigma` admissibility cone
@@ -959,7 +959,7 @@ let up = if edge > inkvec_trace::color::SOFT_INTAKE_EDGE {
 * min-area `× r²` when the longest side exceeds `R`, else unchanged;
 * lambda `× r` when the longest side exceeds `R` and `r > 1`, else unchanged — through
   `args.lambda_scale`, which `fit_boundaries` multiplies into every boundary's lambda
-  (`crates/inkvec-cli/src/pipeline.rs:684-688`) and the ring repair prices with
+  (`crates/inkvec-cli/src/pipeline.rs:691-695`) and the ring repair prices with
   (`pipeline.rs:895`).
 
 The round trip is not 1 on every native render: it reads 1 for 212 of the 246 screen icons
@@ -1281,7 +1281,7 @@ three rules "Not from the literature"; "See also" Richardt et al., EGSR 2014
 | `INTAKE_SCALE_FLOOR` | `1.5` | below this, `--intake-scale` leaves the input alone | "Every image in the corpus reads exactly 1.00" (`lib.rs:121-123`) |
 | `INTAKE_SCALE_CAP` | `8.0` | ceiling on how much `--intake-scale` will discard from one estimate | "A wrong estimate should cost detail slowly, not all at once" (`lib.rs:124-126`) |
 | `--max-dim` default | `2048` px | ceiling on traced (not emitted) size | qualitative: "keeps a typical logo under a few seconds" (`crates/inkvec-cli/src/args.rs:254, 358-362`); no sweep cited |
-| `--time-budget` split | `0.6` merge / `0.25` boundary-solve | how an advisory wall-clock budget is allotted between the two stages that read a clock | stated as a fixed split, no numeric derivation given (`args.rs:364-371`, `crates/inkvec-cli/src/pipeline.rs:145-153`) |
+| `--time-budget` split | `0.6` merge / `0.25` boundary-solve | how an advisory wall-clock budget is allotted between the two stages that read a clock | stated as a fixed split, no numeric derivation given (`args.rs:364-371`, `crates/inkvec-cli/src/pipeline.rs:147-155`) |
 | boundary-solve budget floor | `50` ms | least wall-clock budget the boundary solve gets under any `--time-budget` | none (`pipeline.rs:152`) |
 | `MIN_SOURCE` (`pixel_grid`) | `16` px | least source size the unblock keeps on the short axis | measured motive: the old 64 px floor on both sides undid five 4× wordmarks only 2× (dE00 1.971 against 1.400, params 928 against 327) (`crates/inkvec-cli/src/alpha/unblock.rs:102-110`); the value itself not swept |
 | `MIN_SOURCE_LONG` (`pixel_grid`) | `64` px | least source size on the long axis; a smaller source comes back as the coarsest finer lattice that keeps it | the old floor, for the old reason: "a 2x undo of a small icon leaves too few pixels for the boundary solve to work with" (`unblock.rs:112-118`); not swept |
@@ -1473,7 +1473,7 @@ those reads happen in the loader.
   blurred copy of it (a deconvolution of the measured kernel), or, for Fast, the soft-input
   palette guards.
 - **`--time-budget`'s `0.6` / `0.25` split and its 50 ms floor** for the boundary solve
-  (`crates/inkvec-cli/src/pipeline.rs:145-153`) are stated as a fixed allocation with no
+  (`crates/inkvec-cli/src/pipeline.rs:147-155`) are stated as a fixed allocation with no
   derivation shown; it is plausible the split was chosen by observing which of the two
   stages tends to dominate runtime, but that reasoning is not recorded where it was read.
 - **`DEGRADED_RESIDUAL`'s calibration set is small** — 30 icons in five synthetic conditions

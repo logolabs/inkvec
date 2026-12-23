@@ -21,7 +21,7 @@ switches it off and `INKVEC_RIBBONS=1` on (`crates/inkvec-cli/src/ribbons.rs:70`
 **Pipeline position:** Quality mode, colour output only (not `--mode fast`, not
 `--monochrome`): after every boundary is fitted, repaired and mirrored and every face's
 fill and transparency are settled, before the document is written
-(`crates/inkvec-cli/src/pipeline.rs:438`). The emitter drops the faces written as strokes
+(`crates/inkvec-cli/src/pipeline.rs:445`). The emitter drops the faces written as strokes
 from the fill tree and paints the strokes on top (`crates/inkvec-cli/src/emit.rs:181`,
 `write_ribbons`, `crates/inkvec-cli/src/emit.rs:1310`).
 

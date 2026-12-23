@@ -91,5 +91,7 @@ open Inkvec
 #print axioms Inkvec.CutOff.run_asks
 #print axioms Inkvec.CutOff.pending_fits
 #print axioms Inkvec.CutOff.asks_forced
-#print axioms Inkvec.Cyclic.certificate
-#print axioms Inkvec.Cyclic.better_cycle_jumps
+#print axioms Inkvec.TakeBack.ends
+#print axioms Inkvec.TakeBack.no_new_crossing
+#print axioms Inkvec.TakeBack.no_part_worse
+#print axioms Inkvec.TakeBack.total_le

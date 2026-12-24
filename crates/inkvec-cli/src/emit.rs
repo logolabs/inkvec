@@ -67,7 +67,9 @@ use crate::seams;
 
 mod completion;
 mod holes;
+mod underlap;
 mod winding;
+use underlap::{seam_faces, seam_overrides};
 pub(crate) use winding::for_nonzero;
 
 /// Everything the colour emitter writes from: the settled geometry, fills and transparency
@@ -252,33 +254,37 @@ pub(crate) fn emit_color(doc: &ColorDoc, opts: &EmitOptions) -> String {
         strokes: &strokes,
         completed: &no_completions,
     };
-    let mut painted = Vec::new();
-    let mut body = writer.body(&roots, &seams::Overrides::new(), &mut painted);
-    write_ribbons(doc, &mut body, &mut painted);
+    let unmoved = seams::Overrides::new();
+    let (mut body, mut painted) = write_body(doc, &writer, &roots, &unmoved);
 
     // Each face completed behind what is painted over it (see `crate::layers`), in the paint
-    // ranks the first pass settled. The second pass writes completed faces in the same
+    // order that makes the whole cheapest. The next pass writes completed faces in the same
     // places, so every rank a completion relied on still holds.
-    let completed = if opts.layers {
-        completion::complete_layers(doc, &nest, &stack, &paint, &writer, &painted, decimals)
-    } else {
-        HashMap::new()
+    let layered = opts.layers.then(|| {
+        completion::complete_layers(doc, &nest, &stack, &paint, &writer, &roots, &painted)
+    });
+    let layers = layered.unwrap_or_default();
+    let (roots, children) = match &layers.order {
+        Some((roots, children)) => (roots, children),
+        None => (&roots, &children),
     };
     let writer = Writer {
-        completed: &completed,
+        children,
+        completed: &layers.completed,
         ..writer
     };
+    if layers.order.is_some() {
+        (body, painted) = write_body(doc, &writer, roots, &unmoved);
+    }
 
     // Side-by-side faces: the lower reaches under the upper so no ground shows through
     // their shared edge (see `crate::seams`); a completed face already does. The first pass
     // settled the paint order; the second writes the moved and completed outlines, and is
     // skipped when nothing changes.
     if let Some(moved) = seam_overrides(doc, &nest, &stack, &paint, &writer, &painted) {
-        body = writer.body(&roots, &moved, &mut Vec::new());
-        write_ribbons(doc, &mut body, &mut Vec::new());
-    } else if !completed.is_empty() {
-        body = writer.body(&roots, &seams::Overrides::new(), &mut Vec::new());
-        write_ribbons(doc, &mut body, &mut Vec::new());
+        body = write_body(doc, &writer, roots, &moved).0;
+    } else if !layers.completed.is_empty() {
+        body = write_body(doc, &writer, roots, &unmoved).0;
     }
 
     write_layers(doc, decimals, &mut body);
@@ -1171,26 +1177,12 @@ impl Writer<'_> {
         )
     }
 
-    /// Emit the faces of one nesting level, and recursively their children.
-    ///
-    /// Siblings are disjoint by construction -- every pixel belongs to one face -- so
-    /// all the siblings of one flat colour can be one compound path under even-odd,
-    /// which is how an artist draws them: a whole word is one `<path>`, not one per
-    /// letter. Before this the tracer wrote one element per connected face and came
-    /// back with 3.5x the artist's path count on a detailed wordmark at the same
-    /// colour error. Primitives other than a square-cornered rectangle stay their own
-    /// element and gradient faces each own a gradient, so neither merges; nor does a
-    /// harmonized `<use>`. The merged path takes the first member's place in the paint
-    /// order and its id; every member's children follow it.
-    fn emit_level(
-        &self,
-        members: &[usize],
-        under: &seams::Overrides,
-        painted: &mut Vec<(usize, usize)>,
-        out: &mut String,
-    ) {
-        let (fills, opac, ids) = (self.fills, self.opac, self.ids);
+    /// The faces of one nesting level by the element each is written in, a face that writes
+    /// nothing in none: see [`Writer::emit_level`].
+    fn elements(&self, members: &[usize], under: &seams::Overrides) -> Vec<Vec<usize>> {
+        let (fills, opac) = (self.fills, self.opac);
         let mut done = vec![false; members.len()];
+        let mut out = Vec::new();
         for a in 0..members.len() {
             if done[a] {
                 continue;
@@ -1222,6 +1214,31 @@ impl Writer<'_> {
                     group.push(j);
                 }
             }
+            out.push(group);
+        }
+        out
+    }
+
+    /// Emit the faces of one nesting level, and recursively their children.
+    ///
+    /// Siblings are disjoint by construction -- every pixel belongs to one face -- so
+    /// all the siblings of one flat colour can be one compound path under even-odd,
+    /// which is how an artist draws them: a whole word is one `<path>`, not one per
+    /// letter. Before this the tracer wrote one element per connected face and came
+    /// back with 3.5x the artist's path count on a detailed wordmark at the same
+    /// colour error. Primitives other than a square-cornered rectangle stay their own
+    /// element and gradient faces each own a gradient, so neither merges; nor does a
+    /// harmonized `<use>`. The merged path takes the first member's place in the paint
+    /// order and its id; every member's children follow it.
+    fn emit_level(
+        &self,
+        members: &[usize],
+        under: &seams::Overrides,
+        painted: &mut Vec<(usize, usize)>,
+        out: &mut String,
+    ) {
+        for group in self.elements(members, under) {
+            let i = group[0];
             // Members completed as primitives are written as elements of their own, in the
             // group's place; the rest as one path, wound as a whole: a member's depth is
             // counted among every ring of the merged element, not only its own.
@@ -1261,7 +1278,7 @@ impl Writer<'_> {
             }
             // A face with things inside it becomes a group, so selecting the group
             // selects the shape and its contents together.
-            out.push_str(&format!("<g id=\"{}-group\">", ids[i]));
+            out.push_str(&format!("<g id=\"{}-group\">", self.ids[i]));
             out.push_str(&element);
             for &j in &group {
                 self.emit_level(&self.children[j], under, painted, out);
@@ -1271,134 +1288,17 @@ impl Writer<'_> {
     }
 }
 
-/// The colour a face shows on average: the ground under a recovered layer, its flat fill,
-/// the mean of a gradient's two end stops, or its palette ink. sRGB 0..1.
-fn mean_ink(doc: &ColorDoc, base_of: &[Option<[f32; 3]>], i: usize) -> Option<[f32; 3]> {
-    if let Some(b) = base_of.get(i).copied().flatten() {
-        return Some(b);
-    }
-    match doc.fill_fits.get(i).map(|f| &f.model) {
-        Some(gradient::FillModel::Flat(c)) => Some(*c),
-        Some(gradient::FillModel::Linear { c0, c1, .. })
-        | Some(gradient::FillModel::Radial { c0, c1, .. }) => Some([
-            0.5 * (c0[0] + c1[0]),
-            0.5 * (c0[1] + c1[1]),
-            0.5 * (c0[2] + c1[2]),
-        ]),
-        None => doc
-            .face_color
-            .get(i)
-            .and_then(|&ci| doc.pal.rgb.get(ci))
-            .copied(),
-    }
-}
-
-/// Stage 8: the edges to move so side-by-side faces reach under each other, or `None`
-/// when the underlap is switched off or nothing moves.
-///
-/// `painted` is the paint rank of every face the first writing pass wrote. A face may
-/// reach under a neighbour (be the *lower* face) when its outline is written from its own
-/// rings -- not a harmonized consensus, a symbol or a stroke. It may be reached under (be
-/// the *upper* face) only when it paints opaque everywhere: no opacity attribute, no fade,
-/// no alpha ramp. A pair where one is already painted whole beneath the other (an
-/// ancestor in the stack) cannot seam and is skipped.
-///
-/// The seam between faces `v` and `u` shows a quarter of the ground `g` under the pair in
-/// place of their mix, so its strength is judged by the RGB distance
-/// `|g - (c_v + c_u)/2|` (Euclidean, channels 0..1), where `g` is the mean ink of their
-/// nearest common painted ancestor. Two faces with nothing painted under them seam against
-/// the page, which may be anything, and count as full contrast (1.0).
-fn seam_overrides(
+/// The document's elements, faces and then strokes, and the paint rank of each face written.
+fn write_body(
     doc: &ColorDoc,
-    nest: &Nesting,
-    stack: &Stacking,
-    paint: &Paint,
     writer: &Writer,
-    painted: &[(usize, usize)],
-) -> Option<seams::Overrides> {
-    let reach = seams::underlap_width();
-    if reach <= 0.0 {
-        return None;
-    }
-    let n = doc.order.len();
-    let (parent, dropped) = (&nest.parent, &stack.dropped);
-    let surviving = |i: usize| surviving_parent(parent, dropped, i);
-    let mut z = vec![None; n];
-    for &(f, rank) in painted {
-        z[f] = Some(rank);
-    }
-    let lower_ok: Vec<bool> = (0..n)
-        .map(|i| {
-            z[i].is_some()
-                && !writer.harmonized_d.contains_key(&i)
-                && !writer.symbol_use.contains_key(&i)
-                && !writer.strokes.contains_key(&i)
-                && !writer.completed.contains_key(&i)
-                && !doc.ribbons.elements.contains_key(&i)
-        })
-        .collect();
-    let upper_ok: Vec<bool> = (0..n)
-        .map(|i| {
-            z[i].is_some()
-                && paint.opac[i].is_empty()
-                && doc.fades.get(i).is_none_or(|f| f.is_none())
-                && doc.alpha_ramps.get(i).is_none_or(|r| r.is_none())
-        })
-        .collect();
-    // Already painted whole beneath: an ancestor in the stack.
-    let under = |v: usize, u: usize| -> bool {
-        let mut k = u;
-        while let Some(p) = surviving(k) {
-            if p == v {
-                return true;
-            }
-            k = p;
-        }
-        false
-    };
-    let ink = |i: usize| mean_ink(doc, &paint.base_of, i);
-    let contrast = |v: usize, u: usize| -> f32 {
-        let mut up = Vec::new();
-        let mut k = v;
-        while let Some(p) = surviving(k) {
-            up.push(p);
-            k = p;
-        }
-        let mut k = u;
-        let ground = loop {
-            match surviving(k) {
-                Some(p) if up.contains(&p) => break Some(p),
-                Some(p) => k = p,
-                None => break None,
-            }
-        };
-        match (ground.and_then(ink), ink(v), ink(u)) {
-            (Some(g), Some(a), Some(b)) => {
-                let d: f32 = (0..3)
-                    .map(|c| (g[c] - 0.5 * (a[c] + b[c])).powi(2))
-                    .sum::<f32>()
-                    .sqrt();
-                d
-            }
-            _ => 1.0,
-        }
-    };
-    let moved = seams::underlap(
-        &seams::Faces {
-            order: doc.order,
-            fitted: doc.fitted,
-            pts: &nest.pts,
-            drawn: &nest.outer,
-            outer: &nest.outer,
-            z: &z,
-            lower_ok: &lower_ok,
-            upper_ok: &upper_ok,
-            contrast: &contrast,
-        },
-        &under,
-        reach,
-    );
-    (!moved.is_empty()).then_some(moved)
+    roots: &[usize],
+    under: &seams::Overrides,
+) -> (String, Vec<(usize, usize)>) {
+    let mut painted = Vec::new();
+    let mut body = writer.body(roots, under, &mut painted);
+    write_ribbons(doc, &mut body, &mut painted);
+    (body, painted)
 }
 
 /// `--detect-strokes`: the faces written as strokes, appended after every

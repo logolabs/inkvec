@@ -182,8 +182,8 @@ fn a_faint_wave_is_not_followed_and_a_strong_one_is() {
         run(&rgb, &truth, &mut d, 1);
         bending(&d.0[0], &(0..d.0[0].segments.len())).turn - 360.0
     };
-    assert!(turned(0.08) < 1.0);
-    assert!(turned(0.5) > 20.0);
+    assert!(turned(0.05) < 1.0);
+    assert!(turned(0.2) > 20.0);
 }
 
 /// Two lines are written with five numbers fewer than the arc of a rounded corner, and at this

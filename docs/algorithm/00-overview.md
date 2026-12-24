@@ -228,7 +228,7 @@ disagreements are where the real design lives:
   other boundary it runs the program and the primitive search side by side under
   `rayon::join`. Both are exact: the choice made is the one the full comparison makes. The
   cost of the gap has since been measured where the primitive fit lives
-  (`crates/inkvec-fit/src/primitives.rs:697-719`): over the 246-icon gate set a primitive is
+  (`crates/inkvec-fit/src/primitives.rs:700-722`): over the 246-icon gate set a primitive is
   offered on 606 of 6,898 boundaries and wins 595 of the offers (98.2%), with no population
   of near-misses for a unified DP to rescue; what the comparison cannot see is a boundary
   that is only *partly* a primitive, which is never offered one.

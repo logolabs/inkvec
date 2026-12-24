@@ -118,7 +118,10 @@ pub mod ellipse;
 pub mod round_rect;
 pub(crate) mod solver;
 
-pub use ellipse::{ellipse_chi2, fit_ellipse, fit_ellipse_algebraic, EllipseFit};
+pub use ellipse::{
+    ellipse_chi2, fit_ellipse, fit_ellipse_algebraic, fit_ellipse_screened, taubin_ellipse,
+    EllipseFit,
+};
 pub use round_rect::{fit_round_rect, round_rect_distance, RoundRectFit};
 pub(crate) use solver::{levenberg_marquardt, solve};
 
@@ -973,7 +976,7 @@ fn offer_ellipse(run: &PrimRun<'_>, circle: Option<CircleFit>, sign: f64, best: 
         .map(|p| p.dist(pts[0]))
         .fold(0.0f64, f64::max)
         .max(1.0);
-    if let Some(e) = ellipse::fit_ellipse_screened(pts, run.sigma, circle, run.gate) {
+    if let Some(e) = fit_ellipse_screened(pts, run.sigma, circle, run.gate) {
         let sane = e.rx.is_finite()
             && e.ry.is_finite()
             && e.c.x.is_finite()

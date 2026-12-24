@@ -1268,7 +1268,7 @@ something other than the image (`layers.rs:62-99`):
 The emitter then paints the recovered layers back to front: the decomposition peels the
 frontmost layer first, and painting in peel order put the front layer underneath
 (`synthetic/stack_overlap`, dE00 0.019 -> 2.90 with `--layers`; `write_layers`,
-`crates/inkvec-cli/src/emit.rs:1303-1320`; see `13-emit.md`). Citations, as the code gives
+`crates/inkvec-cli/src/emit/underlap.rs:28-42`; see `13-emit.md`). Citations, as the code gives
 them: "Method from" Porter & Duff 1984 (doi:10.1145/800031.808606) and SVG 1.1 §11.7.1; the
 three rules "Not from the literature"; "See also" Richardt et al., EGSR 2014
 (doi:10.1111/cgf.12408).
@@ -1426,7 +1426,7 @@ Since the settings cleanup (CHANGELOG, 0.2.0, *Changed*) the engine reads its en
 | `INKVEC_TOOLS_DIR=<dir>` | the folder holding the packaged SR pre-pass (`inkvec_sr`); when set, the only folder looked in | unset (`tools/` beside the binary or up to three folders above it, then the source checkout) | `crates/inkvec-cli/src/lib.rs:912-922` |
 | `INKVEC_PYTHON=<program>` | the interpreter the packaged SR pre-pass runs with | unset (`python` on Windows, `python3` elsewhere) | `crates/inkvec-sr/src/external.rs:59-68` |
 | `INKVEC_DIAG=1\|json` | structured diagnostic lines on stderr; the intake's are the ICC outcome (`load/icc.rs`) and the soft-intake gate (edge width, ringing, lossy flag) | unset (silent) | `crates/inkvec-trace/src/diag.rs:47-60`; intake lines at `crates/inkvec-trace/src/load/icc.rs:79-147`, `crates/inkvec-trace/src/lib.rs:383-389` |
-| `INKVEC_ALPHADBG` | prints per-face alpha diagnostics and the emitter's face dump to stderr | unset (silent) | `crates/inkvec-cli/src/alpha.rs:1030`, `crates/inkvec-cli/src/emit.rs:621-624` |
+| `INKVEC_ALPHADBG` | prints per-face alpha diagnostics and the emitter's face dump to stderr | unset (silent) | `crates/inkvec-cli/src/alpha.rs:1030`, `crates/inkvec-cli/src/emit.rs:627-630` |
 
 No `INKVEC_*` variable is read in `inkvec-trace/src/load.rs` or `inkvec-trace/src/load/icc.rs`:
 sniffing, the zero-side check, the decode limits, the ICC conversion, the orientation,

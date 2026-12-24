@@ -122,7 +122,7 @@ three rounds of:
    more than it costs:
 
    ```
-   ½·(Σ‖r_before‖² − Σ‖r_after‖²)  >  λ·s²·c·( Δnumbers + 5·Δturning° )      s = 4.5 grey levels
+   ½·(Σ‖r_before‖² − Σ‖r_after‖²)  >  λ·s²·c·( Δnumbers + 5·Δturning° )      s = 2 grey levels
    ```
 
    This is the fit's objective, with the image in place of the measured points. `c` is how
@@ -141,7 +141,9 @@ outline of the image and mirrored copies are not touched. Last, what changed is 
 to three times, and with it the parts whose refit had stopped at the edge of the band: the
 pixels a part is solved on are fixed when it starts, and a move that leaves them is refused.
 
-`s` was set, on icons that are not the gate's, where the drawings are about as long as before. Two
+`s` was set, on icons that are not the gate's, where the drawings are about as long as before.
+That was 4.5 grey levels until the [search of the paint order](13-emit.md#whole-shapes-and-the-order-that-allows-them)
+made drawings shorter; at 2 the numbers it saves are spent here, on accuracy. Two
 mistakes were found by asking why single icons got longer for nothing. A shared boundary was
 charged once and written twice (`simple-icons/sourcehut` on white: 107 numbers became 187).
 And the emitter did not know how to tuck a face under its neighbour along an ellipse's arc,
@@ -166,7 +168,8 @@ against the artist's file lies within one pixel of a boundary, which is 11 % of 
 that error the refit leaves 66 % along smooth stretches and 86 % at corners and junctions
 (medians): it moves the pieces the fit chose, and cannot choose others.
 
-Changing the pieces, against the refit alone (with the emitter's seam fix):
+Changing the pieces, against the refit alone (with the emitter's seam fix), at the `s` = 4.5 of
+that time:
 
 | condition | colour error (dE00) | icons better / worse | outline distance (geom) | turning gap | number gap | numbers | time |
 |---|---|---|---|---|---|---|---|
@@ -203,6 +206,17 @@ Measured at 512 px on four cores and not kept, because nothing was gained:
 
 ## What was tried and is not here
 
+* A price per piece, so that two lines with a slight bend do not stand where the artist drew one
+  curve. They do: the artists' files are 74 % curves with 0.6 such bends per icon, ours 29 % with
+  11.5 (46 icons at 128 px that are not the gate's). For the price to have something to choose,
+  every pair to quintuple of lines without a corner was offered one curve as well, its directions
+  taken from the lines' own bending and its handles pointing to where the tangents meet. At two
+  numbers per piece: 9.4 bends and 31 % curves, error 0.7 % lower, and the turning gap *wider*, 2.27
+  from 2.17 (± 0.04; 13 of 49 icons further from the artist and 5 closer). A price per slight
+  bend did the same. Without a price the offers changed next to nothing. Of 463 pairs still
+  standing then, on 60 of the gate's images at 128 and 512 px, 138 would turn more as a curve, 122
+  have too little error left to pay for one, 10 too few points, and 193 have enough of it, but
+  kept their lines.
 * A price on bends inside a cubic, against the turning gap: did nothing; the turning came
   from the short legs.
 * Taking a whole part back when one of its boundaries crossed: most of the gain was lost on

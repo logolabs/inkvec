@@ -7,7 +7,7 @@
 `emit/winding.rs` (ring direction), `crates/inkvec-cli/src/pathdata.rs` (path data),
 `primitive.rs` (circle, ellipse and rectangle elements), `rings.rs` (nesting),
 `crates/inkvec-cli/src/post.rs` (output options), and `inkvec_svgmin::compact` for `--minify`.
-**Entry points:** `emit_color()` (`crates/inkvec-cli/src/emit.rs:149`); post-processing via
+**Entry points:** `emit_color()` (`crates/inkvec-cli/src/emit.rs:151`); post-processing via
 `post_process()` (`crates/inkvec-cli/src/post.rs:451`).
 **Pipeline position:** after fill assignment (stage mark `"fills"`,
 `crates/inkvec-cli/src/pipeline.rs:393`), through the stage mark `"emit"`
@@ -47,11 +47,11 @@ header (`emit.rs:30-47`) names the two things that make that more than a neutral
 
 ## Inputs and outputs
 
-`emit_color` takes a `ColorDoc` (`emit.rs:76-116`): the rings of each face as walks over
+`emit_color` takes a `ColorDoc` (`emit.rs:78-118`): the rings of each face as walks over
 shared edges, every fitted edge and whole-edge primitive, every face's fill model, the
 palette and per-face colour index, per-face clear/opacity, alpha ramps and native fades,
 optional recovered layers, the matte, and the raster size; and an `EmitOptions`
-(`emit.rs:127-144`): `--cutout`, native transparency, `--no-background`, `--precision`, and
+(`emit.rs:129-146`): `--cutout`, native transparency, `--no-background`, `--precision`, and
 the harmonize settings. Output is a `String` — the complete `<svg>...</svg>` document, viewBox
 `-0.5 -0.5 w h`, before `post_process`. The colour pipeline calls it once per candidate
 document (flat, and with translucent layers when there are any); the bilevel pipeline calls
@@ -292,7 +292,7 @@ that happens to come out smooth for any reason gets the short form.
 
 ### Compound paths, wound by nesting depth
 
-`Writer::emit_level` (`emit.rs:1087-1098`) writes the faces of one nesting level:
+`Writer::emit_level` (`emit.rs:1093-1104`) writes the faces of one nesting level:
 
 > "Siblings are disjoint by construction -- every pixel belongs to one face -- so all the
 > siblings of one flat colour can be one compound path under even-odd, which is how an artist
@@ -317,7 +317,7 @@ drawables before API 24 — such a hole fills back in; on the 246-icon screen se
 (30%) rendered differently under `nonzero` (`emit/winding.rs:6-13`).
 
 Now every path is passed through `winding::for_nonzero` (`emit/winding.rs:104-119`) when it is
-written (`Writer::path_element`, `emit.rs:1072-1084`). The method (`emit/winding.rs:15-34`):
+written (`Writer::path_element`, `emit.rs:1078-1090`). The method (`emit/winding.rs:15-34`):
 for rings that do not cross each other, a point inside `k` nested rings is crossed once by
 each, so if the ring at depth `d` runs the way `(−1)^d` says, the winding number is
 `1 − 1 + 1 − …` over `k` terms — 1 for odd `k`, 0 for even, the even-odd answer at every
@@ -343,7 +343,7 @@ where the opposite would reverse 2,152. Per compound path (`emit/winding.rs:36-5
 The same pass winds the recovered `--layers` paths (`write_layers`), the harmonized symbols
 (`harmonize.rs:133`) and the `--monochrome` and bilevel documents (`mono.rs:540`); a `<use>`
 of a harmonized symbol carries no `fill-rule`, since the symbol itself was wound
-(`emit.rs:1030-1031`).
+(`emit.rs:1036-1037`).
 
 Measured (`emit/winding.rs:66-80`; the 246-icon screen set at 512 px, against v0.2.4 rendered
 under `evenodd`): with `evenodd` forced back on, the wound files render identically in resvg,
@@ -378,13 +378,52 @@ enforced as a hard gate: `bench/ci_gate.py`'s `MARGINS` (`ci_gate.py:138`) caps 
 parameter-vs-artist *ratio's regression* at 3% relative, judged at the one-sided 95% upper
 bound of a paired bootstrap, which is a change-detection gate, not an absolute ceiling.
 
+### Whole shapes, and the order that allows them
+
+In Quality mode a face that is partly covered is not written as what shows of it. It is
+completed behind its cover: any shape between what it shows and what it shows plus the cover
+leaves the same pixels, so the cheapest is taken (`crates/inkvec-cli/src/layers.rs`; the proof
+and the candidates are in the [theory page](../theory/chain-representation.md#phase-2-milestone-1-layers-and-completion)).
+Two rules decide how often that succeeds.
+
+**One stubborn run does not veto the rest** (`layers/kept.rs`). An outline goes under its covers
+in several places, and for some no cheaper piece passes the check. Such an edge is written as
+it would be without a completion, half-pixel underlap included, and the others are still
+replaced. Before, one of them refused the whole face.
+
+**The paint order is searched** (`layers/order.rs`). Faces side by side do not overlap, so either
+can be painted first; but only the lower one can be whole, and the upper one is cut to it.
+Larger first, the order they come in, says nothing about hair and a face. So:
+
+1. for each pair of touching neighbours, one is moved just past the other, up or down;
+2. the move is kept when the faces' cost, numbers plus one per radian of turning, falls by more
+   than 0.1. Only the faces between the two can have changed cover, so only they are
+   completed again, and never twice under the same cover;
+3. a move that could not pay even if each face got its cheapest cover is not tried;
+4. three rounds at most.
+
+The cost falls with every move kept, so the search ends; it is a local search, not the optimum.
+What is nested in a face stays on it, and the *ground*, a face that holds a corner of the
+picture, stays at the bottom. Without that last rule a black logo that touches the frame became
+a black rectangle under a white page with the logo cut out of it (`simple-icons/premierleague`):
+no more numbers and the same pixels, but not what anyone would draw, and on opaque 512 px
+images the distance from the artist's turning rose by 14 %.
+
+`INKVEC_PAINT_ORDER=0` keeps the order the faces come in.
+
+A face that is not completed reaches half a pixel under its neighbours, so that the ground does
+not show through their shared edge (`crates/inkvec-cli/src/seams.rs`). There too, one piece that
+cannot move without cutting into the face used to leave the whole edge where it was, with the page
+showing all along it (`twemoji/1f91c-1f3fe`, round the thumb). Now that piece is asked for half
+the reach, then keeps its ends, and the pieces beside it taper to it.
+
 ### Gradient and fill emission
 
-Each face's fill attribute comes from `face_fill` (`emit.rs:722-786`), in order of precedence:
+Each face's fill attribute comes from `face_fill` (`emit.rs:728-792`), in order of precedence:
 under a recovered layer, the ground colour; a fade traced natively, written by
 `gradient::fade_to_svg` (id `f{i}`); an alpha ramp, written as the gradient an editor would
 use — one colour, two `stop-opacity` values, along the axis the fade was measured to run (id
-`a{i}`, endpoints at two decimals and opacities at three, `emit.rs:756`); its fill model,
+`a{i}`, endpoints at two decimals and opacities at three, `emit.rs:762`); its fill model,
 delegated to `gradient::fill_to_svg` (`crates/inkvec-trace/src/gradient/svg.rs:74`); and with
 no fill model, its palette ink, else black. A translucent face's flat colour is "un-matted"
 before writing, since it was measured over the compositing matte. `fill_to_svg` returns a
@@ -555,8 +594,8 @@ let pays = pl < pf && bl <= bf;  // fewer shapes AND not more bytes
 | arc rotation precision | `pathdata.rs:114`, `:258`, `:338` | 3 decimals (fixed) | arc `phi` formatting | no stated derivation |
 | rounded-rect radius floor | `primitive.rs:76`, `:281` | `1e-4` | below this, written as a plain rect | no stated derivation |
 | ellipse rotation floor | `primitive.rs:258` | `1e-3` | below this, no `transform` written | no stated derivation |
-| alpha-ramp endpoint precision | `emit.rs:756` | 2 decimals (fixed) | independent of `EMIT_DECIMALS` | no stated derivation |
-| opacity precision | `emit.rs:756`, `:787`, `:793` | 3 decimals | `fill-opacity`/`stop-opacity` | no stated derivation |
+| alpha-ramp endpoint precision | `emit.rs:762` | 2 decimals (fixed) | independent of `EMIT_DECIMALS` | no stated derivation |
+| opacity precision | `emit.rs:762`, `:787`, `:793` | 3 decimals | `fill-opacity`/`stop-opacity` | no stated derivation |
 | `INKVEC_EMIT_DECIMALS` | `pathdata.rs:50` | env override | overrides `EMIT_DECIMALS` | the mechanism used to isolate rounding from the segment price in the 7.2% measurement |
 | `EVENODD` | `emit/winding.rs:102` | ` fill-rule="evenodd"` | written only on a `d` the winding pass cannot read | the old output as a fallback |
 | `CANVAS_TOL` | `post.rs:186` | 0.25 px | `--no-background` rect match | motivated (a fitted canvas rect lands 0.01-0.02 px off) |
@@ -581,20 +620,20 @@ let pays = pl < pf && bl <= bf;  // fewer shapes AND not more bytes
 - **Parity means punching a transparent face out of its painted ancestors only up to the first
   transparent one.** A second ring inside an already-punched hole flips it back solid — the
   counter of a heart inside a page inside a book cover came out solid black, dE00 0.19 -> 3.33
-  on `lucide/book-heart` (`emit.rs:294-301`).
+  on `lucide/book-heart` (`emit.rs:300-307`).
 - **Containment for cutting must be certain, not merely likely.** `ring_inside`'s majority vote
   is right for paint-order stacking and wrong for deciding what to punch — a black wedge beside
-  the head on `noto-emoji/emoji_u1f3cb_200d_2642`, dE00 0.58 -> 1.78 (`emit.rs:344-352`). A
+  the head on `noto-emoji/emoji_u1f3cb_200d_2642`, dE00 0.58 -> 1.78 (`emit.rs:350-358`). A
   punch needs every probe inside (`strictly_inside`).
 - **`fill-opacity` in a stacked document blends against whatever painted underneath it, not
   the page** — the film frames on `noto-emoji/emoji_u1f39e`, dE00 0.46 -> 1.43
-  (`emit.rs:514-525`).
+  (`emit.rs:520-531`).
 - **A primitive element cannot carry a hole.** A face that must show a hole through it is
-  written as a path even when its outline would otherwise fit a circle (`emit.rs:1051-1052`).
+  written as a path even when its outline would otherwise fit a circle (`emit.rs:1057-1058`).
 - **Drawing every face's own holes (making paths self-contained so any face could drop
   freely) was tried and reverted** — parameters rose (the arrow 166 to 248) and DISTS regressed
   on three of six probes, "because a ring contained inside another of the same face is not
-  reliably a hole, and punching it makes one anyway" (`emit.rs:170-175`).
+  reliably a hole, and punching it makes one anyway" (`emit.rs:172-177`).
 - **Two rings of one path that overlap by a sliver** paint the overlap under `nonzero` where
   `evenodd` cut it out; no ring direction can make the two rules agree there (9 of 246 screen
   icons at 512 px, 170 px in all; see the winding section).
@@ -610,7 +649,7 @@ Since the settings cleanup (CHANGELOG, 0.2.0, *Changed*) the engine reads its en
 | variable | effect |
 |---|---|
 | `INKVEC_EMIT_DECIMALS` | overrides `EMIT_DECIMALS` (coordinate decimal places); `--no-background`'s path match follows it |
-| `INKVEC_ALPHADBG` | per-face emit debug dump (rings, areas, outer/clear/parent/drop, holes; `emit.rs:636`) |
+| `INKVEC_ALPHADBG` | per-face emit debug dump (rings, areas, outer/clear/parent/drop, holes; `emit.rs:642`) |
 | `INKVEC_TIMING` | enables the `Stopwatch` printout that surfaces the `fills`/`emit` marks |
 
 ## Open questions

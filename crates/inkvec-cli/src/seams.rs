@@ -103,7 +103,10 @@ pub(crate) struct Faces<'a> {
     pub upper_ok: &'a [bool],
     /// How far the ground under these two faces is from their mean colour (RGB, 0..1 per
     /// channel): four times the most a seam between them can show.
-    pub contrast: &'a dyn Fn(usize, usize) -> f32,
+    pub contrast: &'a (dyn Fn(usize, usize) -> f32 + Sync),
+    /// `under(v, u)`: `v` is already painted whole beneath `u` (an ancestor in the stack),
+    /// where no seam can form and nothing moves.
+    pub under: &'a (dyn Fn(usize, usize) -> bool + Sync),
 }
 
 // Plane-vector helpers on `Point`: sum, difference, scalar multiple, dot product, and the
@@ -611,8 +614,7 @@ fn spans(
 ///
 /// `sgn` is the sign of the lower ring's signed area and fixes the outward normal
 /// `n(t) = sgn·(t.y, -t.x)` of a unit tangent `t`; `inside_u` and `inside_v` test a point
-/// against the upper and the lower face. `arcs_move` says whether an arc's ends may move
-/// with the run.
+/// against the upper and the lower face.
 ///
 /// Each span first gets its own reach: the full `delta`, half of it, or nothing, the
 /// largest for which a point that far out plus [`CLEARANCE`] from its middle is still in
@@ -621,14 +623,18 @@ fn spans(
 /// `a·(n1 + n2)/(1 + n1·n2)`, with the denominator floored at 0.5 so a sharp corner moves
 /// at most `2a`; `a` is the smaller of the two spans' reaches, halved or dropped if the
 /// corner would not be hidden. Spans whose ends both stay [`bulge`]; the others move
-/// ([`move_segment`]), and one that cuts into the lower face sinks the whole run.
+/// ([`move_segment`]).
+///
+/// A span that cannot move so, or that would cut into the lower face, is asked for half its
+/// reach, and then keeps its ends where they are and bows if it can ([`Hold`]). Its
+/// neighbours taper to it. Until then one such span left the whole run as it was, and the
+/// ground showed all along it (round the thumb of `twemoji/1f91c-1f3fe`).
 fn displace_run(
     paths: &[FittedPath],
     sgn: f64,
     delta: f64,
     inside_u: &dyn Fn(Point) -> bool,
     inside_v: &dyn Fn(Point) -> bool,
-    arcs_move: bool,
 ) -> Option<Vec<FittedPath>> {
     // Outward normal: the lower face lies to the left of travel when its ring's signed
     // area is positive.
@@ -662,29 +668,25 @@ fn displace_run(
                 .unwrap_or(0.0)
         })
         .collect();
-    let zero = Point::new(0.0, 0.0);
-    let is_arc = |i: usize| matches!(segs[i].0, Segment::Arc { .. });
-    // The run's ends are junctions and stay. An arc's ends move with their neighbours to
-    // the concentric arc when `arcs_move`; otherwise they stay and the arc bows instead.
-    let mut disp = vec![zero; m + 1];
-    for i in 1..m {
-        if !arcs_move && (is_arc(i - 1) || is_arc(i)) {
-            continue;
+    let run = Run {
+        segs: &segs,
+        verts: &verts,
+        tans: &tans,
+        reach: &reach,
+        normal: &normal,
+        inside_u,
+        inside_v,
+    };
+    // Every pass that fails holds one span more, so there is a last one.
+    let mut hold = vec![Hold::Free; m];
+    let moved = loop {
+        match run.moved(&hold) {
+            Ok(moved) => break moved,
+            Err(i) => hold[i] = hold[i].tighter(),
         }
-        // A mitred offset at a corner between two spans, never more than twice the reach.
-        let (n1, n2) = (normal(tans[i - 1].1), normal(tans[i].0));
-        let s = 1.0 + dot(n1, n2);
-        let mitre = scale(add(n1, n2), 1.0 / s.max(0.5));
-        let a = reach[i - 1].min(reach[i]);
-        disp[i] = [a, 0.5 * a]
-            .into_iter()
-            .filter(|&a| a > 0.0)
-            .map(|a| scale(mitre, a))
-            .find(|d| {
-                let l = d.x.det_hypot(d.y);
-                unit(*d).is_some_and(|dir| inside_u(add(verts[i], scale(dir, l + CLEARANCE))))
-            })
-            .unwrap_or(zero);
+    };
+    if moved.iter().all(Option::is_none) {
+        return None;
     }
 
     let mut out: Vec<FittedPath> = paths
@@ -695,35 +697,8 @@ fn displace_run(
             closed: p.closed,
         })
         .collect();
-    let still = |d: Point| d.x == 0.0 && d.y == 0.0;
-    let mut changed = false;
-    for i in 0..m {
-        let (ds, de) = (disp[i], disp[i + 1]);
-        let (seg, e) = &segs[i];
-        // Either way it must not cut into the lower face's own side of the edge. A bow that
-        // would is left out; a moved span that would sinks the run, its ends having moved.
-        let cuts = |s: &Segment| midpoint(add(verts[i], ds), s).is_none_or(|(m, _)| inside_v(m));
-        let moved = if still(ds) && still(de) {
-            (reach[i] > 0.0)
-                .then(|| bulge(verts[i], seg, reach[i], &normal))
-                .flatten()
-                .filter(|b| !cuts(b))
-        } else {
-            let moved = move_segment(verts[i], seg, ds, de, reach[i], &normal)?;
-            if cuts(&moved) {
-                return None;
-            }
-            Some(moved)
-        };
-        let Some(moved) = moved else {
-            out[*e].segments.push(seg.clone());
-            continue;
-        };
-        changed = true;
-        out[*e].segments.push(moved);
-    }
-    if !changed {
-        return None;
+    for (moved, (seg, e)) in moved.into_iter().zip(&segs) {
+        out[*e].segments.push(moved.unwrap_or_else(|| seg.clone()));
     }
     // Every edge after the first starts where the previous one now ends.
     for i in 1..out.len() {
@@ -733,37 +708,152 @@ fn displace_run(
     Some(out)
 }
 
-/// The edges each lower face has to move, and where to.
-///
-/// `under(v, u)` says `v` is already painted whole beneath `u` (an ancestor in the stack),
-/// where no seam can form and nothing moves.
-///
-/// For every painted lower face `v` and each ring it draws (of at least 1 px² area), each
-/// edge is paired with the face across it when that face `u` is the edge's only other
-/// owner, may be reached under, is painted later, is not already above `v`'s paint, and
-/// the pair's seam would show ([`FAINT_SEAM`]). Maximal runs of consecutive edges with the
-/// same `u` are moved together by [`displace_run`], trying the full reach and then half,
-/// each first with arcs' ends moving and then with them pinned; the first that succeeds is
-/// kept. `delta <= 0` moves nothing.
-pub(crate) fn underlap(f: &Faces, under: &dyn Fn(usize, usize) -> bool, delta: f64) -> Overrides {
+/// How a span of a run is held back from the move the others make.
+#[derive(Clone, Copy, PartialEq)]
+enum Hold {
+    /// Not at all.
+    Free,
+    /// It moves by half its reach.
+    Half,
+    /// Its ends stay.
+    Ends,
+}
+
+impl Hold {
+    fn tighter(self) -> Self {
+        match self {
+            Hold::Free => Hold::Half,
+            Hold::Half | Hold::Ends => Hold::Ends,
+        }
+    }
+}
+
+/// A run and what there is to know of its spans: see [`displace_run`].
+struct Run<'a> {
+    segs: &'a [(Segment, usize)],
+    /// Where span `i` starts, and the run's end.
+    verts: &'a [Point],
+    /// The unit tangents at a span's two ends.
+    tans: &'a [(Point, Point)],
+    reach: &'a [f64],
+    normal: &'a dyn Fn(Point) -> Point,
+    inside_u: &'a dyn Fn(Point) -> bool,
+    inside_v: &'a dyn Fn(Point) -> bool,
+}
+
+impl Run<'_> {
+    /// How far each vertex moves. The run's ends are junctions and stay.
+    fn shifts(&self, hold: &[Hold]) -> Vec<Point> {
+        let (m, zero) = (self.segs.len(), Point::new(0.0, 0.0));
+        let normal = self.normal;
+        let reach = |i: usize| match hold[i] {
+            Hold::Free => self.reach[i],
+            Hold::Half => 0.5 * self.reach[i],
+            Hold::Ends => 0.0,
+        };
+        let mut disp = vec![zero; m + 1];
+        for i in 1..m {
+            // A mitred offset at a corner between two spans, never more than twice the reach.
+            let (n1, n2) = (normal(self.tans[i - 1].1), normal(self.tans[i].0));
+            let s = 1.0 + dot(n1, n2);
+            let mitre = scale(add(n1, n2), 1.0 / s.max(0.5));
+            let a = reach(i - 1).min(reach(i));
+            let hidden = |d: &Point| {
+                let l = d.x.det_hypot(d.y);
+                unit(*d).is_some_and(|dir| {
+                    (self.inside_u)(add(self.verts[i], scale(dir, l + CLEARANCE)))
+                })
+            };
+            disp[i] = [a, 0.5 * a]
+                .into_iter()
+                .filter(|&a| a > 0.0)
+                .map(|a| scale(mitre, a))
+                .find(hidden)
+                .unwrap_or(zero);
+        }
+        disp
+    }
+
+    /// Every span moved, `None` for one that stays; or the first that has to be held back
+    /// further. A bow that would cut into the lower face's own side is only left out.
+    fn moved(&self, hold: &[Hold]) -> Result<Vec<Option<Segment>>, usize> {
+        let disp = self.shifts(hold);
+        let still = |d: Point| d.x == 0.0 && d.y == 0.0;
+        let one = |i: usize| {
+            let (ds, de, seg) = (disp[i], disp[i + 1], &self.segs[i].0);
+            let (a, reach) = (self.verts[i], self.reach[i]);
+            let cuts =
+                |s: &Segment| midpoint(add(a, ds), s).is_none_or(|(m, _)| (self.inside_v)(m));
+            if still(ds) && still(de) {
+                let bow = (reach > 0.0).then(|| bulge(a, seg, reach, self.normal));
+                return Ok(bow.flatten().filter(|b| !cuts(b)));
+            }
+            move_segment(a, seg, ds, de, reach, self.normal)
+                .filter(|s| !cuts(s))
+                .map(Some)
+                .ok_or(i)
+        };
+        (0..self.segs.len()).map(one).collect()
+    }
+}
+
+/// The edges each lower face has to move, and where to: [`Underlap::face`] of every painted
+/// face, in the order they are painted in. `delta <= 0` moves nothing.
+pub(crate) fn underlap(f: &Faces, delta: f64) -> Overrides {
     let mut out = Overrides::new();
     if delta <= 0.0 {
         return out;
     }
-    let mut owners: HashMap<usize, Vec<usize>> = HashMap::new();
-    for (i, face) in f.order.iter().enumerate() {
-        for ring in face {
-            for &(e, _) in ring {
-                owners.entry(e).or_default().push(i);
-            }
+    let lap = Underlap::new(f, delta);
+    for v in 0..f.order.len() {
+        let zv = f.z.get(v).copied().flatten();
+        let above = |u: usize| f.z.get(u).copied().flatten() > zv;
+        if zv.is_some() {
+            out.extend(lap.face(v, &above));
         }
     }
-    for v in 0..f.order.len() {
-        let Some(zv) = f.z.get(v).copied().flatten() else {
-            continue;
-        };
+    out
+}
+
+/// The faces, with what every face's underlap needs of all of them.
+pub(crate) struct Underlap<'a> {
+    faces: &'a Faces<'a>,
+    /// The faces whose rings hold each edge.
+    owners: HashMap<usize, Vec<usize>>,
+    /// How far to reach, px.
+    delta: f64,
+}
+
+impl<'a> Underlap<'a> {
+    /// `faces`, reaching `delta` px.
+    pub(crate) fn new(faces: &'a Faces<'a>, delta: f64) -> Self {
+        let mut owners: HashMap<usize, Vec<usize>> = HashMap::new();
+        for (i, face) in faces.order.iter().enumerate() {
+            for ring in face {
+                for &(e, _) in ring {
+                    owners.entry(e).or_default().push(i);
+                }
+            }
+        }
+        Self {
+            faces,
+            owners,
+            delta,
+        }
+    }
+
+    /// The edges face `v` has to move, and where to, under the faces painted `above` it.
+    ///
+    /// For each ring it draws (of at least 1 px² area), each edge is paired with the face
+    /// across it when that face `u` is the edge's only other owner, may be reached under, is
+    /// painted later, is not already above `v`'s paint, and the pair's seam would show
+    /// ([`FAINT_SEAM`]). Maximal runs of consecutive edges with the same `u` are moved
+    /// together by [`displace_run`].
+    pub(crate) fn face(&self, v: usize, above: &dyn Fn(usize) -> bool) -> Overrides {
+        let (f, owners, delta) = (self.faces, &self.owners, self.delta);
+        let mut out = Overrides::new();
         if !f.lower_ok.get(v).copied().unwrap_or(false) {
-            continue;
+            return out;
         }
         for &k in &f.drawn[v] {
             let ring = &f.order[v][k];
@@ -787,10 +877,9 @@ pub(crate) fn underlap(f: &Faces, under: &dyn Fn(usize, usize) -> bool, delta: f
                         return None;
                     }
                     let u = *own.iter().find(|&&o| o != v)?;
-                    let zu = f.z.get(u).copied().flatten()?;
                     (f.upper_ok.get(u).copied().unwrap_or(false)
-                        && zu > zv
-                        && !under(v, u)
+                        && above(u)
+                        && !(f.under)(v, u)
                         && (f.contrast)(v, u) >= FAINT_SEAM)
                         .then_some(u)
                 })
@@ -817,26 +906,14 @@ pub(crate) fn underlap(f: &Faces, under: &dyn Fn(usize, usize) -> bool, delta: f
                 let inside_v = |q: Point| {
                     point_in_ring(q, &fine_v) && ring_distance(q, &fine_v) > 2.0 * FLAT_TOL
                 };
-                // An arc's ends first move with the run; where that cannot be done
-                // safely anywhere in it, the run is tried again with them pinned.
-                for (d, arcs_move) in [
-                    (delta, true),
-                    (delta, false),
-                    (0.5 * delta, true),
-                    (0.5 * delta, false),
-                ] {
-                    let r = displace_run(&paths, area.signum(), d, &inside_u, &inside_v, arcs_move);
-                    if let Some(moved) = r {
-                        for (i, &p) in positions.iter().enumerate() {
-                            out.insert((v, ring[p].0), moved[i].clone());
-                        }
-                        break;
-                    }
+                let moved = displace_run(&paths, area.signum(), delta, &inside_u, &inside_v);
+                for (&p, path) in positions.iter().zip(moved.into_iter().flatten()) {
+                    out.insert((v, ring[p].0), path);
                 }
             }
         }
+        out
     }
-    out
 }
 
 #[cfg(test)]
@@ -860,7 +937,7 @@ mod tests {
         let shared = line_path(Point::new(4.0, 0.0), Point::new(4.0, 40.0));
         let inside_u = |q: Point| q.x > 4.0 && q.x < 8.0 && q.y > 0.0 && q.y < 40.0;
         let inside_v = |q: Point| q.x > 0.0 && q.x < 4.0 && q.y > 0.0 && q.y < 40.0;
-        let moved = displace_run(&[shared], 1.0, 0.5, &inside_u, &inside_v, true).unwrap();
+        let moved = displace_run(&[shared], 1.0, 0.5, &inside_u, &inside_v).unwrap();
         let ends: Vec<Point> = moved[0].segments.iter().map(|s| s.end()).collect();
         assert_eq!(moved[0].start, Point::new(4.0, 0.0));
         assert_eq!(ends.len(), 3, "{ends:?}");
@@ -875,7 +952,7 @@ mod tests {
         let shared = line_path(Point::new(4.0, 0.0), Point::new(4.0, 40.0));
         let inside_u = |q: Point| q.x > 4.0 && q.x < 4.6 && q.y > 0.0 && q.y < 40.0;
         let inside_v = |q: Point| q.x > 0.0 && q.x < 4.0 && q.y > 0.0 && q.y < 40.0;
-        assert!(displace_run(&[shared], 1.0, 0.5, &inside_u, &inside_v, true).is_none());
+        assert!(displace_run(&[shared], 1.0, 0.5, &inside_u, &inside_v).is_none());
     }
 
     /// An arc keeps its ends and bows out by the reach at its middle: still one arc, with
@@ -902,7 +979,7 @@ mod tests {
             r > 10.0 && r < 20.0
         };
         let inside_v = |q: Point| q.x.hypot(q.y) < 10.0;
-        let moved = displace_run(&[arc], 1.0, 0.5, &inside_u, &inside_v, true).unwrap();
+        let moved = displace_run(&[arc], 1.0, 0.5, &inside_u, &inside_v).unwrap();
         let segs = &moved[0].segments;
         assert_eq!(segs.len(), 1, "{segs:?}");
         assert!(matches!(segs[0], Segment::Arc { end, .. } if end == Point::new(0.0, 10.0)));
@@ -949,17 +1026,53 @@ mod tests {
             };
             outer && !inside_v(q) && q.y > 0.0
         };
-        let run_copy = run.clone();
-        let moved = displace_run(&[run], 1.0, 0.5, &inside_u, &inside_v, true).unwrap();
+        let moved = displace_run(&[run], 1.0, 0.5, &inside_u, &inside_v).unwrap();
         let segs = &moved[0].segments;
         let Segment::Arc { rx, end, .. } = segs[0] else {
             panic!("{segs:?}");
         };
         assert!((rx - 10.25).abs() < 1e-9, "{segs:?}");
         assert!(end.dist(Point::new(0.0, 10.5)) < 1e-9, "{segs:?}");
-        // Pinned, the join stays where it was.
-        let pinned = displace_run(&[run_copy], 1.0, 0.5, &inside_u, &inside_v, false).unwrap();
-        assert_eq!(pinned[0].segments[0].end(), Point::new(0.0, 10.0));
+    }
+
+    /// The light wedge beside the thumb of `twemoji/1f91c-1f3fe`, where a curve runs into a tip: moved
+    /// the whole reach, the curve would cut into the wedge. It used to leave the whole outline as
+    /// it was, 17 pieces, with the page showing all along it.
+    #[test]
+    fn a_piece_that_cannot_move_does_not_keep_the_others() {
+        let run = FittedPath {
+            start: Point::new(374.4, 266.68),
+            segments: vec![
+                Segment::Line(Point::new(376.39, 263.72)),
+                Segment::Cubic(
+                    Point::new(387.57, 234.89),
+                    Point::new(381.07, 213.0),
+                    Point::new(380.57, 213.33),
+                ),
+                Segment::Line(Point::new(342.65, 306.31)),
+            ],
+            closed: false,
+        };
+        let wedge = fine_ring(&[(0, false)], std::slice::from_ref(&run));
+        let area = signed_area(&wedge);
+        let inside_v =
+            |q: Point| point_in_ring(q, &wedge) && ring_distance(q, &wedge) > 2.0 * FLAT_TOL;
+        let inside_u = |q: Point| !point_in_ring(q, &wedge);
+        let moved = displace_run(
+            std::slice::from_ref(&run),
+            area.signum(),
+            0.5,
+            &inside_u,
+            &inside_v,
+        )
+        .expect("two of the three can move");
+        // The curve keeps to half the reach, and the long side beside it goes with it.
+        let tip = (moved[0].segments.iter())
+            .find(|s| matches!(s, Segment::Cubic(..)))
+            .map(Segment::end)
+            .expect("the curve is still there");
+        let off = tip.dist(Point::new(380.57, 213.33));
+        assert!((0.2..0.3).contains(&off), "{moved:?}");
     }
 
     /// The part of the ellipse with radii 30 and 12, its first axis turned by `phi`, from the
@@ -1033,7 +1146,7 @@ mod tests {
             };
             let inside_v = |q: Point| outside(phi, q) < 0.0;
             let inside_u = |q: Point| (0.0..8.0).contains(&outside(phi, q));
-            let moved = displace_run(&[run], 1.0, 0.5, &inside_u, &inside_v, true).unwrap();
+            let moved = displace_run(&[run], 1.0, 0.5, &inside_u, &inside_v).unwrap();
             let mut at = moved[0].start;
             assert_eq!(moved[0].segments.len(), 2);
             for (n, s) in moved[0].segments.iter().enumerate() {

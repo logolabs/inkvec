@@ -59,16 +59,17 @@ const ROUNDS: [[(usize, f64); 2]; 3] = [
 ];
 
 /// `s`, the residual a pixel on a boundary is expected to keep, grey levels: what turns the
-/// squared error into nats. Set so that the drawings are about as long as before: 0.1 and
-/// 0.7 % more numbers. At 3.7, 0.9 and 1.7 % more for an error of 0.862 and 0.805; at 5.5,
-/// 1.2 % fewer and 0.2 % more for 0.880 and 0.827.
-const NOISE: f64 = 4.5;
+/// squared error into nats. Set, on icons that are not the gate's, so that the finished
+/// drawings are about as long as before. It was 4.5 until the search of the paint order
+/// saved numbers; at 2 those are spent here, for 5.7 % less error and 0.5 % fewer numbers
+/// with both than with neither.
+const NOISE: f64 = 2.0;
 
 /// The price of one more degree of turning, in numbers: so that a wiggle is not bought with a
-/// few grey levels. With turning free the error was 0.847 and 0.759, but at 128 px the drawings
-/// ended 5 % further from the artist's turning than without the stage; at this price they end
-/// 6 and 2 % closer to it. Three times as high: 0.880 and 0.822. No more turning at all: 0.890
-/// and 0.847.
+/// few grey levels. This and the next two were set at `s` = 4.5. With turning free the error
+/// was 0.847 and 0.759, but at 128 px the drawings ended 5 % further from the artist's turning
+/// than without the stage; at this price they end 6 and 2 % closer to it. Three times as high:
+/// 0.880 and 0.822. No more turning at all: 0.890 and 0.847.
 const BEND: f64 = 5.0;
 
 /// A join that turns by more than this is not merged away, degrees: no single piece follows a

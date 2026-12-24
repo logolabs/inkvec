@@ -11,6 +11,15 @@ API in particular should be treated as unstable release to release).
 
 - **Small features no longer collapse to nothing (Quality).** The fit prices a line by the best free line through its points but writes the one between its end points, and at a junction the two can be pixels apart; a small face between two junctions could come back as coincident lines and be dropped, like the 2x4 px eye of `noto-emoji/emoji_u1f3c3_200d_2642`. The ring repair now finds compact faces, at least a pixel wide, whose fit encloses less than half their measured area, and refits their edges by what the written path costs. Slivers and bands of blended colour along an edge still collapse, as they should.
 
+## [0.3.6] - 2026-12-19
+
+### Performance
+
+- **Quality is about 10 % faster again, with byte-identical output** (#73, #74), on top of 0.3.5. Paired timing on 35 icons at 512 px, one thread, each round against the build before it:
+- Round 3 (#73), 6.5 % faster, in gradient fitting: the knot search and the piecewise IRLS stop when a round gives back exactly the weights it started from (the next round could only repeat it), and the radial and elliptic centre searches remember every point they have scored. The slowest screen icon (noto emoji_u1f39e) went from 7.57 s to 6.07 s.
+- Round 4 (#74), 4.0 % faster on one thread and 2.1 % with all threads, in boundary fitting: the two cuts of a closed loop share their ellipse fits; repeated arm pairs in the cubic fit are skipped; sample and Taubin buffers are reused per thread; the sparse Taubin scatter is summed over its non-zero entries only; the ellipse refinement hoists its rotation; the rounded-rectangle distance skips a square root that is exact; the stroke solve's nearest-piece search keeps box distances on a fixed stack.
+- All 1968 gate traces are byte-identical to 0.3.5; every restructured kernel has a bit-for-bit test against the old code.
+
 ## [0.3.5] - 2026-12-19
 
 ### Performance

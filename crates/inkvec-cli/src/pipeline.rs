@@ -839,7 +839,8 @@ fn report_ring_times(ring_times: Option<&[(f64, usize)]>) {
 /// invalid and unpleasant to edit. Measured over 180 real emoji, 53 (29%) emitted at
 /// least one, against VTracer's 10 (5.6%), and classifying 2126 rings showed *none*
 /// were a single cubic looping: every one is two different edges of a face crossing
-/// after each was fitted within its own tolerance. See [`crate::rings::repair_ring_crossings`].
+/// after each was fitted within its own tolerance. See [`crate::rings::repair_ring_crossings`],
+/// which also refits the edges of small faces whose fit collapsed to a line.
 ///
 /// This runs *after* polish, not before. Polish moves control points by up to a pixel,
 /// and a thin neck is exactly where that reopens a crossing the repair had closed —
@@ -1271,7 +1272,7 @@ struct ColourReport<'a> {
     symmetrised: usize,
     /// Fits reflected or centred by [`apply_mirrors`].
     mirrored_fits: usize,
-    /// Boundaries refitted to stop rings crossing.
+    /// Boundaries refitted to stop rings crossing or collapsing.
     repaired: usize,
     /// Line segments fitted, before mirroring.
     n_line: usize,
@@ -1323,7 +1324,7 @@ impl ColourReport<'_> {
                     self.symmetry.mirrors.len()
                 )
             },
-            format!("repair        {repaired} boundary refit(s) to stop rings crossing"),
+            format!("repair        {repaired} boundary refit(s) to stop rings crossing or collapsing"),
             format!(
                 "segments      {anchors}  ({n_line} line, {n_cubic} cubic) from {measured} measured points, {:.1}x reduction",
                 measured as f64 / anchors.max(1) as f64

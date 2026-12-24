@@ -7,6 +7,10 @@ API in particular should be treated as unstable release to release).
 
 ## [Unreleased]
 
+### Fixed
+
+- **Small features no longer collapse to nothing (Quality).** The fit prices a line by the best free line through its points but writes the one between its end points, and at a junction the two can be pixels apart; a small face between two junctions could come back as coincident lines and be dropped, like the 2x4 px eye of `noto-emoji/emoji_u1f3c3_200d_2642`. The ring repair now finds compact faces, at least a pixel wide, whose fit encloses less than half their measured area, and refits their edges by what the written path costs. Slivers and bands of blended colour along an edge still collapse, as they should.
+
 ## [0.3.6] - 2026-12-19
 
 ### Performance

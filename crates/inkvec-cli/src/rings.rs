@@ -18,7 +18,8 @@
 //! * **Repair** ([`repair_ring_crossings`]), for the colour pipeline after the fit: find
 //!   rings whose assembled curves cross themselves, and refit the guilty edges -- pinned at
 //!   a measured point beside each crossing, or under a tightening cap on the span of each
-//!   segment, whichever the objective prices lower -- until none do. Called from
+//!   segment, whichever the objective prices lower -- until none do; then refit the edges of
+//!   small faces whose fit collapsed to a line ([`collapse`]). Called from
 //!   [`crate::pipeline`].
 
 use crate::diag;
@@ -26,6 +27,8 @@ use crate::faces::{FaceRings, Ring};
 use inkvec_core::math::DetMath;
 use inkvec_core::Point;
 use inkvec_fit::{curves::Segment, multimodel, simple, FitConfig, FittedPath};
+
+mod collapse;
 
 /// Smallest area, in square pixels, that a ring has to enclose to be worth emitting.
 ///
@@ -272,6 +275,10 @@ pub(crate) fn ring_infos(pts: &[Vec<Vec<Point>>]) -> Vec<Vec<RingInfo>> {
 /// times the segments of the original fit is replaced by the original outright; see the
 /// comment at that test for why.
 ///
+/// Last, the edges of every compact face whose fit encloses less than half of what was
+/// measured are refitted ([`collapse::reopen_collapsed`]). It runs after the rest because a
+/// repaired crossing can be what collapsed the face; it adds no crossing of its own.
+///
 /// `polys` are the measured boundaries the fits came from (indexed like `fitted`), `cfg`
 /// the fit configuration the refits use. `INKVEC_TIMING` prints the time of each phase.
 pub(crate) fn repair_ring_crossings(
@@ -343,7 +350,11 @@ pub(crate) fn repair_ring_crossings(
     if !st.refit_vertices.is_empty() {
         st.restore(&rings, fitted, polys, cfg, timing);
     }
-    st.repaired
+    let reopened = collapse::reopen_collapsed(&rings, fitted, polys, cfg);
+    diag::debug(timing && reopened > 0, || {
+        format!("  [t] repair: {reopened} edge(s) of collapsed rings refitted")
+    });
+    st.repaired + reopened
 }
 
 /// Each crossing in the rings (only those touching an edge in `changed`, when given) as

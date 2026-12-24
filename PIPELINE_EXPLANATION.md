@@ -1171,12 +1171,13 @@ Each boundary's DP path competes with a whole-boundary primitive (circle, ellips
 
 ### Stage 12: Topological Ring Repair & Self-Crossing Elimination
 
-* **Source:** `crates/inkvec-cli/src/rings.rs`, `crates/inkvec-fit/src/simple.rs`
+* **Source:** `crates/inkvec-cli/src/rings.rs`, `crates/inkvec-cli/src/rings/collapse.rs`, `crates/inkvec-fit/src/simple.rs`
 * **Entry Point:** `rings::repair_ring_crossings`
 
 1. **The Thin Neck Hazard:** In Stage 11, each edge is fitted independently. When two boundaries pass within a fraction of a pixel of each other (such as in narrow glyph stems or decorative linework), two smoothly fitted cubics can bulge across one another.
 2. **Fill Inversion Prevention:** Inkvec writes every compound path with its rings wound by nesting depth, so SVG's default `nonzero` rule and `evenodd` paint the same regions (Stage 13). Both rules assume rings that do not cross: where a boundary crosses itself, the region between the crossing stretches is enclosed twice in one direction or once in the other, and whether a solid shape or a font counter shows as filled or as a hole then depends on which rule the reader applies.
 3. **Progressive Span-Capped Refit:** Stage 12 detects intersections across all assembled rings. For any edge participating in a self-crossing, it refits the edge under a decreasing span cap $M_{\text{span}} \to M_{\text{span}} / 2$. At $M_{\text{span}} = 1$, the fit reproduces the input polyline, which is proven simple by the planar map. **Termination and topological simplicity are guaranteed.**
+4. **Collapsed Faces:** The DP prices a line by the best free line through its points, but writes the line between its end points, and at a junction (fixed, with a sigma of 0.5 px) the two can be pixels apart. A small face between two junctions could therefore come back as coincident lines enclosing nothing, and be dropped: an emoji's 2x4 px eye. Last in the stage, any face of two or more edges measured as a compact shape at least a pixel wide (`2A/P >= 1`, `4πA/P² >= 0.6`) whose fit encloses less than half its measured area has its edges refitted, each to the capped fit whose *written* path costs least. Narrower and longer collapsed faces are the blends and halos of an edge and stay collapsed.
 
 ---
 

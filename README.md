@@ -175,7 +175,7 @@ logo.png (512x512)
   planar map    29 shared edges (3 primitive)
   boundary solve  E 285.5 -> 23.0 in 7 iteration(s), 7208 point(s) moved
   symmetry      none in the label map
-  repair        0 boundary refit(s) to stop rings crossing
+  repair        0 boundary refit(s) to stop rings crossing or collapsing
   segments      266  (160 line, 106 cubic) from 9176 measured points, 34.5x reduction
   lambda        8.54
   wrote         logo.svg (7886 bytes)

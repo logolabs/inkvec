@@ -97,7 +97,7 @@ const MODEL_WORK_PER_SAMPLE: u64 = 13;
 /// What pricing one pair of `n` pixels on common pixels ([`common_pixel_gain`]) is
 /// charged, in the units of [`union_work`]: `n + min(n, MAX_FIT_SAMPLES)`.
 ///
-/// The gain gathers every pixel of the union, with no stride (`collect_samples` over the
+/// The gain gathers every pixel of the union, with no stride (`sample_pixels` over the
 /// concatenated member lists), and then scores at most [`MAX_FIT_SAMPLES`] of them under
 /// three models. It is computed once per union fit, but with region recovery on (the
 /// default) a merge drops every union and gain of the absorbing region, so a region that
@@ -175,6 +175,9 @@ impl MergeBudget {
     }
 }
 
+/// What pricing a pair on common pixels takes per pixel of the two regions, ns.
+const PRICE_PIXEL_NS: u64 = 35;
+
 /// The merge gain on common observations: for a smooth pair under region recovery (the
 /// default), and for every pair in a research build (`INKVEC_MERGE_COMMON_PIXELS`), which
 /// would need rendered-image validation to be the default (the split is not a render).
@@ -194,10 +197,9 @@ impl MergeBudget {
 #[allow(clippy::too_many_arguments)]
 fn common_pixel_gain(
     rgb: &[[f32; 3]],
-    lin: Option<&[[f32; 3]]>,
     w: usize,
     h: usize,
-    pixels: &[usize],
+    parts: [&[usize]; 2],
     group: &[u32],
     evidence: &(dyn Fn(usize) -> bool + Sync),
     a: u32,
@@ -208,17 +210,16 @@ fn common_pixel_gain(
     sigma: f64,
     lambda: f64,
 ) -> Option<f64> {
-    let samples = collect_samples(
-        rgb,
-        lin,
+    // Only the pixels: colours are read at the few priced below.
+    let samples = sample_pixels(
         w,
         h,
-        pixels,
+        parts,
         |p| group[p] == a || group[p] == b,
         evidence,
         true,
     );
-    if samples.len() == 0 {
+    if samples.is_empty() {
         return None;
     }
     let stride = (samples.len() / fit_cap()).max(1);
@@ -226,17 +227,18 @@ fn common_pixel_gain(
     let mut used = 0;
     let (left_eval, right_eval, union_eval) =
         (left.model.eval(), right.model.eval(), union.model.eval());
-    for i in (0..samples.len()).step_by(stride) {
-        let model = if group[samples.px[i]] == a {
+    for &p in samples.iter().step_by(stride) {
+        let model = if group[p] == a {
             &left_eval
         } else {
             &right_eval
         };
-        let split = model.color_at(samples.x[i], samples.y[i]);
-        let merged = union_eval.color_at(samples.x[i], samples.y[i]);
+        let (x, y) = ((p % w) as f64, (p / w) as f64);
+        let split = model.color_at(x, y);
+        let merged = union_eval.color_at(x, y);
         for c in 0..3 {
-            let old = ((samples.srgb[i][c] - split[c]).abs() as f64 - QUANT_HALF_STEP).max(0.0);
-            let new = ((samples.srgb[i][c] - merged[c]).abs() as f64 - QUANT_HALF_STEP).max(0.0);
+            let old = ((rgb[p][c] - split[c]).abs() as f64 - QUANT_HALF_STEP).max(0.0);
+            let new = ((rgb[p][c] - merged[c]).abs() as f64 - QUANT_HALF_STEP).max(0.0);
             difference += old * old - new * new;
         }
         used += 1;
@@ -560,29 +562,35 @@ fn component_adjacency(
     let mut smooth: Vec<HashMap<u32, u32>> = vec![HashMap::new(); n_comp];
     // And the pixel pairs that step more than a discontinuity: see `regions::edge_step`.
     let mut sharp: Vec<HashMap<u32, u32>> = vec![HashMap::new(); n_comp];
-    for p in 0..n {
-        let (x, y) = (p % w, p / w);
-        for q in [
-            if x + 1 < w { Some(p + 1) } else { None },
-            if y + 1 < h { Some(p + w) } else { None },
-        ]
-        .into_iter()
-        .flatten()
-        {
-            let (a, b) = (comp[p], comp[q]);
-            if a != b
-                && same_class.is_none_or(|f| f(comp_label[a as usize], comp_label[b as usize]))
-            {
-                *adj[a as usize].entry(b).or_insert(0) += 1;
-                *adj[b as usize].entry(a).or_insert(0) += 1;
-                if inner_blends && regions::smooth_step(rgb[p], rgb[q]) {
-                    *smooth[a as usize].entry(b).or_insert(0) += 1;
-                    *smooth[b as usize].entry(a).or_insert(0) += 1;
-                }
-                if regions::edge_step(rgb[p], rgb[q]) {
-                    *sharp[a as usize].entry(b).or_insert(0) += 1;
-                    *sharp[b as usize].entry(a).or_insert(0) += 1;
-                }
+    // Most pixels are on no seam, so the pairs across one are found on every core and
+    // counted in turn.
+    use rayon::prelude::*;
+    let across = |p: usize| {
+        let right = (p % w + 1 < w && comp[p] != comp[p + 1]).then_some((p, p + 1));
+        let below = (p / w + 1 < h && comp[p] != comp[p + w]).then_some((p, p + w));
+        right.into_iter().chain(below)
+    };
+    let seams: Vec<(usize, usize)> = if share::worth(n, 14) {
+        (0..n)
+            .into_par_iter()
+            .with_min_len(w.max(4096))
+            .flat_map_iter(across)
+            .collect()
+    } else {
+        (0..n).flat_map(across).collect()
+    };
+    for (p, q) in seams {
+        let (a, b) = (comp[p], comp[q]);
+        if same_class.is_none_or(|f| f(comp_label[a as usize], comp_label[b as usize])) {
+            *adj[a as usize].entry(b).or_insert(0) += 1;
+            *adj[b as usize].entry(a).or_insert(0) += 1;
+            if inner_blends && regions::smooth_step(rgb[p], rgb[q]) {
+                *smooth[a as usize].entry(b).or_insert(0) += 1;
+                *smooth[b as usize].entry(a).or_insert(0) += 1;
+            }
+            if regions::edge_step(rgb[p], rgb[q]) {
+                *sharp[a as usize].entry(b).or_insert(0) += 1;
+                *sharp[b as usize].entry(a).or_insert(0) += 1;
             }
         }
     }
@@ -897,7 +905,7 @@ impl Agglomeration<'_> {
     ///   [`union_work`] over its unions (the sizes are known from the member lists), and a
     ///   wave that would pass the cap is not fitted at all; a stale refit is charged the
     ///   same way, and so is every common-pixel gain before the pick prices it
-    ///   ([`gain_work`], [`Self::pending_gain_work`]). The charges are functions of the
+    ///   ([`gain_work`], [`Self::pending_gains`]). The charges are functions of the
     ///   sizes alone, so where the loop stops is the same on every machine and every thread
     ///   count.
     /// * **Time**, only with a deadline: checked at the top of each round as before, and now
@@ -1028,9 +1036,9 @@ impl Agglomeration<'_> {
     /// cached; the caller stops the loop. Without a deadline nothing is skipped and the
     /// clock is never read.
     fn fit_wave(&mut self, missing: &[(u32, u32)], live: &inkvec_core::progress::Handle) -> bool {
-        use rayon::prelude::*;
         let this = &*self;
         let deadline = this.budget.deadline;
+        use rayon::prelude::*;
         let computed: Vec<Option<CachedUnion>> = missing
             .par_iter()
             .map(|&(a, b)| {
@@ -1073,9 +1081,17 @@ impl Agglomeration<'_> {
             // it prices any, as one sum over a set that does not depend on the order the
             // pairs are visited in (the adjacency is a hash map), so where the cap stops the
             // loop is still the same on every run.
-            if !self.budget.charge(self.pending_gain_work()) {
+            let pending = self.pending_gains();
+            let work = pending
+                .iter()
+                .map(|&(a, b)| {
+                    gain_work(self.members[a as usize].len() + self.members[b as usize].len())
+                })
+                .fold(0u64, u64::saturating_add);
+            if !self.budget.charge(work) {
                 break None;
             }
+            self.price(&pending);
             let Some((_, a, b)) = self.best_gain() else {
                 break None;
             };
@@ -1102,13 +1118,13 @@ impl Agglomeration<'_> {
         }
     }
 
-    /// The [`gain_work`] of every common-pixel gain the next [`Self::best_gain`] will
-    /// compute: each candidate pair it visits whose union is cached and a gradient, priced on
-    /// common pixels ([`Self::pair_gain`]: a smooth pair, or every pair under
+    /// Every pair whose common-pixel gain the next [`Self::best_gain`] will read and nobody
+    /// has priced: each candidate pair it visits whose union is cached and a gradient, priced
+    /// on common pixels ([`Self::pair_gain`]: a smooth pair, or every pair under
     /// `INKVEC_MERGE_COMMON_PIXELS`) and not yet in `gains`. The same filters as
-    /// `best_gain`, in the same order; a sum, so the order of the hash maps does not matter.
-    fn pending_gain_work(&self) -> u64 {
-        let mut work = 0u64;
+    /// `best_gain`; unsorted (the adjacency is a hash map).
+    fn pending_gains(&self) -> Vec<(u32, u32)> {
+        let mut pending = Vec::new();
         for a in 0..self.members.len() {
             if !self.alive[a] {
                 continue;
@@ -1117,21 +1133,60 @@ impl Agglomeration<'_> {
                 if (b as usize) <= a || shared < MIN_SHARED_BOUNDARY {
                     continue;
                 }
+                let key = (a as u32, b);
                 let b = b as usize;
-                if !self.worth_a_union(a, b) || self.gains.contains_key(&(a as u32, b as u32)) {
+                if !self.worth_a_union(a, b) || self.gains.contains_key(&key) {
                     continue;
                 }
                 let gradient_union = self
                     .cache
-                    .get(&(a as u32, b as u32))
+                    .get(&key)
                     .is_some_and(|(u, _)| u.model.is_gradient());
                 if gradient_union && (self.common_pixels || self.smooth_pair(a, b)) {
-                    work = work
-                        .saturating_add(gain_work(self.members[a].len() + self.members[b].len()));
+                    pending.push(key);
                 }
             }
         }
-        work
+        pending
+    }
+
+    /// Price the pairs `pending` on common pixels and keep the gains in `gains`.
+    ///
+    /// A gain reads only the pair's own members and fits and the image, so the pairs are
+    /// priced on every core and each number is the one a lone thread would get.
+    fn price(&mut self, pending: &[(u32, u32)]) {
+        let this = &*self;
+        let pixels = |r: u32| this.members[r as usize].len();
+        let total: usize = pending.iter().map(|&(a, b)| pixels(a) + pixels(b)).sum();
+        let pair_ns = total as u64 * PRICE_PIXEL_NS / pending.len().max(1) as u64;
+        let gains = share::map(pending.len(), pair_ns, |i| {
+            this.common_gain(pending[i].0, pending[i].1)
+        });
+        self.gains.extend(pending.iter().copied().zip(gains));
+    }
+
+    /// [`common_pixel_gain`] of the cached union of `a` and `b`; negative infinity when the
+    /// union has no evidence pixels.
+    fn common_gain(&self, a: u32, b: u32) -> f64 {
+        let (ai, bi) = (a as usize, b as usize);
+        let (fitter, group) = (&self.fitter, &self.group);
+        let inner = self.smooth_pair(ai, bi);
+        common_pixel_gain(
+            fitter.rgb,
+            fitter.w,
+            fitter.h,
+            self.union_parts(ai, bi),
+            group,
+            &|p: usize| fitter.pure[p] || (inner && fitter.inner_of(group, p, a, b)),
+            a,
+            b,
+            &self.fits[ai],
+            &self.fits[bi],
+            &self.cache[&(a, b)].0,
+            fitter.sigma_noise,
+            fitter.lambda,
+        )
+        .unwrap_or(f64::NEG_INFINITY)
     }
 
     /// The best `(gain, a, b)` over every cached candidate pair, fresh or stale.
@@ -1140,7 +1195,7 @@ impl Agglomeration<'_> {
     /// a HashMap, whose iteration order changes from run to run, so without this a tie
     /// between two neighbours of one region would be decided by the hasher. The same
     /// class of bug was fixed in `contour`, `color` and `occlusion`.
-    fn best_gain(&mut self) -> Option<(f64, u32, u32)> {
+    fn best_gain(&self) -> Option<(f64, u32, u32)> {
         let mut best: Option<(f64, u32, u32)> = None;
         for a in 0..self.members.len() {
             if !self.alive[a] {
@@ -1176,10 +1231,10 @@ impl Agglomeration<'_> {
     /// The legacy gain is `cost(a) + cost(b) − cost(a ∪ b)`, each cost `0.5·chi² +
     /// λ·params` on that fit's own samples. For a smooth pair (or with
     /// `INKVEC_MERGE_COMMON_PIXELS`) the gain is instead [`common_pixel_gain`], both
-    /// alternatives priced on the same union-interior pixels; it is computed once per
-    /// union fit and cached in `gains`, and a union with no evidence pixels scores
+    /// alternatives priced on the same union-interior pixels; [`Self::price`] has computed it,
+    /// once per union fit, and it is read from `gains`, where a union with no evidence pixels scores
     /// negative infinity.
-    fn pair_gain(&mut self, a: usize, b: u32) -> Option<f64> {
+    fn pair_gain(&self, a: usize, b: u32) -> Option<f64> {
         let (union, _) = self.cache.get(&(a as u32, b))?;
         let (members, fits) = (&self.members, &self.fits);
         if !union.model.is_gradient() {
@@ -1199,30 +1254,9 @@ impl Agglomeration<'_> {
         let legacy_gain = fits[a].cost + fits[b as usize].cost - union.cost;
         let inner = self.smooth_pair(a, b as usize);
         let gain = if self.common_pixels || inner {
-            let (fitter, group) = (&self.fitter, &self.group);
-            // Priced once per union fit: it reads only the pair's members and
-            // fits, and both are fixed until one of them merges, which drops it.
-            *self.gains.entry((a as u32, b)).or_insert_with(|| {
-                let mut pixels = members[a].clone();
-                pixels.extend_from_slice(&members[b as usize]);
-                common_pixel_gain(
-                    fitter.rgb,
-                    fitter.lin.get().map(Vec::as_slice),
-                    fitter.w,
-                    fitter.h,
-                    &pixels,
-                    group,
-                    &|p: usize| fitter.pure[p] || (inner && fitter.inner_of(group, p, a as u32, b)),
-                    a as u32,
-                    b,
-                    &fits[a],
-                    &fits[b as usize],
-                    union,
-                    fitter.sigma_noise,
-                    fitter.lambda,
-                )
-                .unwrap_or(f64::NEG_INFINITY)
-            })
+            // Priced once per union fit ([`Self::price`]): it reads only the pair's members
+            // and fits, and both are fixed until one of them merges, which drops it.
+            self.gains[&(a as u32, b)]
         } else {
             legacy_gain
         };

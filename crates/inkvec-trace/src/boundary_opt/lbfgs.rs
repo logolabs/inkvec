@@ -92,6 +92,7 @@
 
 use super::linesearch::{MoreThuente, Next};
 use super::{Problem, Report, Vars, K_ANCHOR, K_KINK, MAX_STEP, MAX_TOTAL};
+use crate::share;
 use inkvec_core::clock::Instant;
 use inkvec_core::math::DetMath;
 use inkvec_core::Point;
@@ -163,7 +164,7 @@ fn dot(a: &[Point], b: &[Point]) -> f64 {
 /// the cap and its own convergence tests comes first, so a cap at or above the iterations
 /// a part takes changes nothing.
 pub(super) fn descend(
-    prob: &mut Problem,
+    mut prob: Problem,
     vars: &Vars,
     deadline: Option<(Instant, u128)>,
     max_iters: Option<usize>,
@@ -178,7 +179,7 @@ pub(super) fn descend(
     }
     prob.w_kink = K_KINK * data0 / kink0;
     prob.w_anchor = K_ANCHOR * data0 / n as f64;
-    let comps = super::band::components(prob);
+    let comps = super::band::components(&prob);
     let mut pos = vars.start.clone();
     let mut gfull = vec![Point::new(0.0, 0.0); n];
     // The whole problem at the start, for the stopping tests' denominators (`Scales`).
@@ -191,12 +192,14 @@ pub(super) fn descend(
             .fold(0.0f64, f64::max),
     };
     let (mut before, mut after, mut iters) = (0.0, 0.0, 0usize);
-    for comp in comps {
+    let run = |prob: &mut Problem, comp, pos: &mut [Point], gfull: &mut [Point]| {
         prob.active = Some(comp);
-        let (e0, e1, it) = solve(
-            prob, vars, &mut pos, &mut gfull, deadline, scales, max_iters, dbg,
-        );
+        let out = solve(prob, vars, pos, gfull, deadline, scales, max_iters, dbg);
         prob.active = None;
+        out
+    };
+    let solved = solve_parts(prob, comps, &mut pos, &mut gfull, &run);
+    for (e0, e1, it) in solved {
         before += e0;
         after += e1;
         iters = iters.max(it);
@@ -214,6 +217,133 @@ pub(super) fn descend(
         },
         pos,
     ))
+}
+
+/// Solve the independent parts `comps`, writing each part's unknowns into `pos`, and return
+/// what `run` returned for each, in the order of `comps`.
+///
+/// Work is shared between threads one of two ways, never both at once ([`dominant`] says
+/// which part goes where): the parts that would keep the others waiting are solved in turn,
+/// each evaluation shared; then the rest, each on one thread, largest first. A thread at
+/// work on a part never waits for another, so there are at most as many
+/// [`Problem::fork`]s, each with its own positions and gradient, as there are threads.
+///
+/// The answers are those of the one-after-another loop, bit for bit, on any number of
+/// threads. A part's solve reads and writes only its own unknowns: `Problem::energy`, with
+/// `active` set, cuts only the part's edges, sums only its runs and its priors, and
+/// clears, fills and pins the gradient at its unknowns alone, and no two parts share an
+/// unknown ([`super::band::components`]). So a part gives the same numbers from the start
+/// positions as from the positions the parts before it left, and what the threads share
+/// (the map, the image, the band) is never written.
+///
+/// The order of the parts is the "longest processing time first" rule of R. L. Graham (1969),
+/// "Bounds on multiprocessing timing anomalies", SIAM J. Appl. Math. 17(2), 416-429,
+/// <https://doi.org/10.1137/0117039>.
+fn solve_parts(
+    mut prob: Problem,
+    comps: Vec<Active>,
+    pos: &mut [Point],
+    gfull: &mut [Point],
+    run: &(impl Fn(&mut Problem, Active, &mut [Point], &mut [Point]) -> Solved + Sync),
+) -> Vec<Solved> {
+    use rayon::prelude::*;
+    let band = prob.band.clone().expect("band mode");
+    let costs: Vec<u64> = comps.iter().map(|part| cost(&band, part)).collect();
+    let mut order: Vec<usize> = (0..comps.len()).collect();
+    order.sort_by_key(|&i| std::cmp::Reverse(costs[i]));
+    let sorted: Vec<u64> = order.iter().map(|&i| costs[i]).collect();
+    let threads = rayon::current_num_threads();
+    let wide = dominant(&sorted, threads);
+    let rest: u64 = sorted[wide..].iter().sum();
+    let apart = comps.len() > wide + 1 && share::worth(1, rest);
+    let in_turn = if apart { wide } else { comps.len() };
+    if !apart {
+        // One after another there is nothing to balance: the order of `comps`, which says
+        // what a time budget leaves unsolved.
+        order.sort_unstable();
+    }
+
+    let mut comps: Vec<Option<Active>> = comps.into_iter().map(Some).collect();
+    let mut solved = vec![(0.0, 0.0, 0); comps.len()];
+    for &i in &order[..in_turn] {
+        let comp = comps[i].take().expect("each part once");
+        solved[i] = run(&mut prob, comp, pos, gfull);
+    }
+    if !apart {
+        return solved;
+    }
+    // The pieces of the whole map, and the tables beside them, make room for the forks'.
+    prob = prob.fork();
+    let left = &order[in_turn..];
+    // No more than keep pace with the longest part.
+    let workers = rest.div_ceil(sorted[wide].max(1)) as usize;
+    let workers = workers.min(threads).min(left.len());
+    let live = inkvec_core::progress::handle();
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let (shared, start, grad, comps) = (&prob, &*pos, &*gfull, &comps);
+    let done: Vec<Vec<(usize, Solved, Vec<Point>)>> = (0..workers)
+        .into_par_iter()
+        .with_max_len(1)
+        .map(|_| {
+            let (mut p, mut at, mut g) = (shared.fork(), start.to_vec(), grad.to_vec());
+            let mut mine = Vec::new();
+            while let Some(&i) = left.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+                live.check();
+                let comp = comps[i].clone().expect("each part once");
+                let ids = comp.vars.clone();
+                p.cover(&comp);
+                let out = live.scoped(|| run(&mut p, comp, &mut at, &mut g));
+                mine.push((i, out, ids.iter().map(|&v| at[v as usize]).collect()));
+            }
+            mine
+        })
+        .collect();
+    for (i, out, moved) in done.into_iter().flatten() {
+        let ids = &comps[i].as_ref().expect("each part once").vars;
+        for (&v, p) in ids.iter().zip(moved) {
+            pos[v as usize] = p;
+        }
+        solved[i] = out;
+    }
+    solved
+}
+
+/// About what solving `part` takes one thread, ns.
+pub(super) fn cost(band: &super::band::Band, part: &Active) -> u64 {
+    let cells = |&r: &u32| (band.runs[r as usize].x1 - band.runs[r as usize].x0 + 1) as usize;
+    part.runs.iter().map(cells).sum::<usize>() as u64 * SOLVE_CELL_NS
+}
+
+/// One part's energy before and after its solve, and the iterations it took.
+type Solved = (f64, f64, usize);
+
+/// What solving a part takes one thread per band pixel, ns.
+const SOLVE_CELL_NS: u64 = 10_000;
+
+/// How many times faster a part is solved when every evaluation is shared between threads.
+const SHARED_SPEEDUP: f64 = 2.0;
+
+/// How many of the parts, of costs `sorted` (ns, largest first), to solve in turn with every
+/// evaluation shared, before the rest are solved apart on `threads` threads: the number for
+/// which the whole would be done soonest. In turn the parts take the sum of their times,
+/// apart the longest one's or an even share of the total, whichever is more. A part whose
+/// evaluations are too short to share gains nothing by going first.
+pub(super) fn dominant(sorted: &[u64], threads: usize) -> usize {
+    let mut rest: f64 = sorted.iter().map(|&c| c as f64).sum();
+    let mut in_turn = 0.0;
+    let (mut best, mut soonest) = (0, f64::INFINITY);
+    for k in 0..=sorted.len() {
+        let longest = sorted.get(k).map_or(0.0, |&c| c as f64);
+        let done = in_turn + longest.max(rest / threads as f64);
+        if done < soonest {
+            (best, soonest) = (k, done);
+        }
+        let shared = longest as u64 / SOLVE_CELL_NS * super::band::CELL_NS >= share::WORTH_NS;
+        let speedup = if shared { SHARED_SPEEDUP } else { 1.0 };
+        in_turn += longest / speedup.min(threads as f64);
+        rest -= longest;
+    }
+    best
 }
 
 /// L-BFGS on the active component, updating its unknowns in `pos`, for at most `max_iters`

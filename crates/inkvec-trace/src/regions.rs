@@ -225,9 +225,8 @@ pub const MAX_FACES: usize = u16::MAX as usize;
 /// with exactly 65,535 faces, a 2.5 MB SVG and 15 minutes of work (r2-product, 2026-10-02).
 /// Now, when the image has more components than ids, the smallest components are first
 /// merged into their neighbours until the rest fit (`cap_components`), and the result is
-/// numbered as usual. A map with at most [`MAX_FACES`] components takes exactly the old
-/// path: the first loop below is the old loop, and it only gives up where the old one
-/// started folding.
+/// numbered as usual. A map with at most [`MAX_FACES`] components keeps every
+/// component it has.
 pub fn split_components(labels: &[u16], w: usize, h: usize) -> (Vec<u16>, Vec<usize>) {
     if let Some(split) = split_within(labels, w, h) {
         return split;
@@ -241,52 +240,19 @@ pub fn split_components(labels: &[u16], w: usize, h: usize) -> (Vec<u16>, Vec<us
     split_within(&capped, w, h).expect("cap_components leaves at most MAX_FACES components")
 }
 
-/// [`split_components`] when the map has at most [`MAX_FACES`] components; `None` (after
-/// numbering as many as fit) when it has more.
+/// [`split_components`] when the map has at most [`MAX_FACES`] components; `None` when
+/// it has more.
 fn split_within(labels: &[u16], w: usize, h: usize) -> Option<(Vec<u16>, Vec<usize>)> {
-    let n = w * h;
-    let mut out = vec![u16::MAX; n];
-    let mut face_color: Vec<usize> = Vec::new();
-    let mut stack: Vec<usize> = Vec::new();
-
-    for seed in 0..n {
-        if out[seed] != u16::MAX {
-            continue;
-        }
-        if face_color.len() >= MAX_FACES {
-            return None;
-        }
-        let lab = labels[seed];
-        let id = face_color.len() as u16;
-        face_color.push(lab as usize);
-
-        out[seed] = id;
-        stack.push(seed);
-        while let Some(p) = stack.pop() {
-            let (x, y) = (p % w, p / w);
-            let visit = |q: usize, stack: &mut Vec<usize>, out: &mut Vec<u16>| {
-                if out[q] == u16::MAX && labels[q] == lab {
-                    out[q] = id;
-                    stack.push(q);
-                }
-            };
-            if x > 0 {
-                visit(p - 1, &mut stack, &mut out);
-            }
-            if x + 1 < w {
-                visit(p + 1, &mut stack, &mut out);
-            }
-            if y > 0 {
-                visit(p - w, &mut stack, &mut out);
-            }
-            if y + 1 < h {
-                visit(p + w, &mut stack, &mut out);
-            }
-        }
+    // The components are numbered in raster order of their first pixel, as faces are.
+    let comps = Components::of(labels, w, h);
+    if comps.len() > MAX_FACES {
+        return None;
     }
-    // Every pixel was reached from some seed, so no "not yet visited" marker is left (the
-    // old loop rewrote leftover markers to face 0; with the early return above there are
-    // none to rewrite).
+    let mut face_color = vec![usize::MAX; comps.len()];
+    for (&c, &l) in comps.comp.iter().zip(labels) {
+        face_color[c as usize] = l as usize;
+    }
+    let out = comps.comp.iter().map(|&c| c as u16).collect();
     Some((out, face_color))
 }
 
@@ -1110,6 +1076,27 @@ mod reference_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Faces numbered from the run components are the ones the flood fill numbered.
+    #[test]
+    fn faces_are_the_flood_filled_components() {
+        let mut st = 3u64;
+        for case in 0..60usize {
+            let (w, h) = (1 + case % 23, 1 + (case * 7) % 31);
+            let labels: Vec<u16> = (0..w * h)
+                .map(|_| {
+                    st = st
+                        .wrapping_mul(6364136223846793005)
+                        .wrapping_add(1442695040888963407);
+                    ((st >> 40) % (2 + case as u64 % 4)) as u16
+                })
+                .collect();
+            let (comp, members) = label_components(&labels, w, h);
+            let want: Vec<u16> = comp.iter().map(|&c| c as u16).collect();
+            let inks: Vec<usize> = members.iter().map(|m| labels[m[0]] as usize).collect();
+            assert_eq!(split_components(&labels, w, h), (want, inks), "{w}x{h}");
+        }
+    }
 
     #[test]
     fn test_split_components_disjoint() {

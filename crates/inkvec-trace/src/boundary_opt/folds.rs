@@ -72,7 +72,7 @@ pub(super) fn segments(map: &PlanarMap, vars: &Vars) -> Vec<(u32, u32)> {
         }
         let last = if e.closed { n } else { n - 1 };
         for i in 0..last {
-            // No `%`, as in `band.rs`'s `bucket_band`: wazero's arm64 compiler miscompiled
+            // No `%`, as in `cut_edge` (`pieces.rs`): wazero's arm64 compiler miscompiled
             // that loop's `i32.rem_u`.
             segs.push((ids[i], if i + 1 == n { ids[0] } else { ids[i + 1] }));
         }

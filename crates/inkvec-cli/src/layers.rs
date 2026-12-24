@@ -62,6 +62,7 @@ use inkvec_core::Point;
 use inkvec_fit::curves::Segment;
 use inkvec_fit::primitives::{PrimitiveFit, PrimitiveKind};
 use inkvec_fit::FittedPath;
+use inkvec_trace::share;
 
 use crate::faces::FaceRings;
 use crate::pathdata::{fmt_segments, ring_to_segments};
@@ -130,7 +131,7 @@ pub(crate) struct Input<'a> {
     /// punched out of it).
     pub(crate) candidate: &'a [bool],
     /// Per face, the gate's count of the element it is written as now.
-    pub(crate) cost_now: &'a dyn Fn(usize) -> f64,
+    pub(crate) cost_now: &'a (dyn Fn(usize) -> f64 + Sync),
     /// Strokes painted over every face.
     pub(crate) strokes: &'a [StrokeShape],
     /// The faces those strokes are written for: their regions in the map lie above every
@@ -189,6 +190,9 @@ fn face_region(inp: &Input, f: usize) -> Region {
     }
     Region::from_polygons(&polys, Rule::EvenOdd)
 }
+
+/// What building a face's region takes per fitted segment of its rings, ns.
+const REGION_SEGMENT_NS: u64 = 25_000;
 
 /// The region a face holds in the map: every ring of it by parity, so the faces nested in it
 /// are not part of it (as against [`face_region`], what it is drawn as).
@@ -321,8 +325,22 @@ pub(crate) fn complete_report(inp: &Input) -> (HashMap<usize, Completion>, Vec<u
     }
     // From the top down, with the running union of everything above.
     painted.sort_by_key(|&f| std::cmp::Reverse(inp.rank[f]));
-    let regions: HashMap<usize, Region> =
-        painted.iter().map(|&f| (f, face_region(inp, f))).collect();
+    // A face's regions depend on its own rings alone, so they may be built on every core.
+    let segments = |&f: &usize| -> usize {
+        let edges = inp.order.get(f).into_iter().flatten().flatten();
+        edges.map(|&(e, _)| inp.fitted[e].segments.len()).sum()
+    };
+    let total: usize = painted.iter().map(segments).sum();
+    let face_ns = total as u64 * REGION_SEGMENT_NS / painted.len() as u64;
+    let of_painted = |region: &(dyn Fn(&Input, usize) -> Region + Sync)| {
+        let built = share::map(painted.len(), face_ns, |i| region(inp, painted[i]));
+        painted
+            .iter()
+            .copied()
+            .zip(built)
+            .collect::<HashMap<_, _>>()
+    };
+    let regions = of_painted(&face_region);
     let mut above = stroke_cover(inp.strokes);
     // What the faces above cover in the map, as against what they paint (`above`): where
     // the two differ next to a face, its underlap painted the gap, and so must its completion.
@@ -332,8 +350,11 @@ pub(crate) fn complete_report(inp: &Input) -> (HashMap<usize, Completion>, Vec<u
         .fold(Region::empty(), |acc, &s| acc.union(&map_region(inp, s)));
     // Every painted face's region in the map, to tell a seam only one face borders from one
     // at a junction.
-    let maps: HashMap<usize, Region> = painted.iter().map(|&f| (f, map_region(inp, f))).collect();
-    let all_faces = maps.values().fold(Region::empty(), |acc, r| acc.union(r));
+    let maps = of_painted(&map_region);
+    let mut all_faces = Region::empty();
+    for &f in &painted {
+        all_faces.absorb(&maps[&f]);
+    }
     let mut i = 0;
     while i < painted.len() {
         let r = inp.rank[painted[i]];
@@ -355,8 +376,8 @@ pub(crate) fn complete_report(inp: &Input) -> (HashMap<usize, Completion>, Vec<u
         }
         for &f in &painted[i..j] {
             if inp.covers.get(f).copied().unwrap_or(false) {
-                above = above.union(&regions[&f]);
-                map_above = map_above.union(&maps[&f]);
+                above.absorb(&regions[&f]);
+                map_above.absorb(&maps[&f]);
             }
         }
         i = j;

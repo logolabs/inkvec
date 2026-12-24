@@ -59,7 +59,8 @@
 //! at column 0 also takes the pieces left of the image (the frame, and anything pushed past
 //! it) every time.
 
-use super::{scatter, Piece, Problem, Prov};
+use super::{scatter, Problem};
+use crate::share;
 use inkvec_core::Point;
 
 /// The outside of the image, as a face id.
@@ -67,7 +68,7 @@ pub(super) const OUT: u16 = u16::MAX;
 
 /// How far around the starting boundary the band reaches, in pixels (Chebyshev). A point
 /// moves at most `MAX_TOTAL` = 1 px, so a piece stays within one pixel of a pixel holding a
-/// piece at the start (see `nearest_in_band` for the one exception).
+/// piece at the start (see `pieces::nearest_in_band` for the one exception).
 const REACH: i64 = 1;
 
 /// One horizontal run of band pixels, and the faces that can appear in it.
@@ -146,9 +147,8 @@ struct RunScratch {
     kap: Vec<f64>,
 }
 
-/// Below this many band pixels the runs are evaluated on one thread (the result is the
-/// same either way).
-const PARALLEL_CELLS: usize = 16384;
+/// What evaluating one band pixel takes, ns.
+pub(super) const CELL_NS: u64 = 55;
 
 /// The slot of face `f` among a run's faces. A face with no slot cannot occur (the run's
 /// faces are every face within reach of it at the start); it maps to slot 0 rather than
@@ -159,123 +159,6 @@ fn slot(faces: &[u16], f: u16) -> usize {
 }
 
 impl Problem<'_> {
-    /// Cut every segment of every edge at its gridline crossings and file each piece
-    /// under the pixel holding its midpoint. Edges on the outside of the image are kept,
-    /// pieces left of the image are filed under their row (`vhead`), and a crossing is put
-    /// exactly on its gridline, so that the pieces of a chain crossing a row add up to that
-    /// row's height exactly.
-    pub(super) fn bucket_band(&mut self, pos: &[Point]) {
-        self.pieces.clear();
-        for &cell in &self.touched {
-            self.head[cell] = -1;
-        }
-        self.touched.clear();
-        for v in self.vhead.iter_mut() {
-            *v = -1;
-        }
-        let (w, h) = (self.w, self.h);
-        let mut cr = std::mem::take(&mut self.scratch.cross);
-        let inb = self.band.as_ref().map(|b| &b.inb[..]);
-        let edges = self.map.edges.len();
-        let active = self.active.as_ref().map(|a| &a.edges[..]);
-        let count = active.map_or(edges, |a| a.len());
-        for idx in 0..count {
-            let k = active.map_or(idx, |a| a[idx] as usize);
-            let e = &self.map.edges[k];
-            let ids = &self.vars.var[k];
-            let n = ids.len();
-            if n < 2 {
-                continue;
-            }
-            let last = if e.closed { n } else { n - 1 };
-            for i in 0..last {
-                // The next vertex without `%`: under wazero's arm64 compiler (v1.12.0, the Go
-                // package on Apple silicon) this loop's `i32.rem_u` divided a clobbered
-                // register and indexed `ids` at 1 - 168 * 6, "len is 6 but the index is
-                // 4294966289". The same module ran correctly under wazero on amd64.
-                let (va, vb) = (ids[i], if i + 1 == n { ids[0] } else { ids[i + 1] });
-                let pieces = &mut self.pieces;
-                let (head, vhead, touched) = (&mut self.head, &mut self.vhead, &mut self.touched);
-                cut_segment(
-                    pos,
-                    va,
-                    vb,
-                    &mut cr,
-                    |from, to, from_prov, to_prov, px, py| {
-                        if py < 0.0 || py >= h as f64 || px >= w as f64 {
-                            return;
-                        }
-                        let y = py as usize;
-                        let slot = if px < 0.0 {
-                            &mut vhead[y]
-                        } else {
-                            let mut x = px as usize;
-                            if let Some(inb) = inb {
-                                x = nearest_in_band(inb, w, y, x);
-                            }
-                            let cell = y * w + x;
-                            if head[cell] < 0 {
-                                touched.push(cell);
-                            }
-                            &mut head[cell]
-                        };
-                        pieces.push(Piece {
-                            edge: k as u32,
-                            l: e.left,
-                            r: e.right,
-                            from,
-                            to,
-                            from_prov,
-                            to_prov,
-                            next: *slot,
-                        });
-                        *slot = pieces.len() as i32 - 1;
-                    },
-                );
-            }
-        }
-        self.scratch.cross = cr;
-        self.order_pieces();
-    }
-
-    /// Lay the pieces out in pixel order (rows, then columns; each pixel's pieces
-    /// together), so that the passes over the band read them front to back instead of
-    /// hopping through memory in the order the edges were walked. The lists keep their
-    /// meaning; only the order of the pieces within one pixel changes.
-    fn order_pieces(&mut self) {
-        self.touched.sort_unstable();
-        let mut out: Vec<Piece> = std::mem::take(&mut self.spare);
-        out.clear();
-        out.reserve(self.pieces.len());
-        let relink = |head: &mut i32, pieces: &[Piece], out: &mut Vec<Piece>| {
-            let mut id = *head;
-            if id < 0 {
-                return;
-            }
-            *head = out.len() as i32;
-            while id >= 0 {
-                let mut pc = pieces[id as usize];
-                id = pc.next;
-                pc.next = if id >= 0 { out.len() as i32 + 1 } else { -1 };
-                out.push(pc);
-            }
-        };
-        for y in 0..self.h {
-            relink(&mut self.vhead[y], &self.pieces, &mut out);
-        }
-        for &cell in &self.touched {
-            relink(&mut self.head[cell], &self.pieces, &mut out);
-        }
-        self.spare = std::mem::replace(&mut self.pieces, out);
-    }
-
-    /// The faces either side of piece `i`: (left, right).
-    #[inline]
-    fn sides(&self, i: usize) -> (u16, u16) {
-        let pc = &self.pieces[i];
-        (pc.l, pc.r)
-    }
-
     /// The band term at `pos` (after [`Problem::bucket_band`] on the same `pos`), with its
     /// gradient added into `grad` when asked for, over the active part's runs (or all).
     ///
@@ -313,7 +196,7 @@ impl Problem<'_> {
             bs.piece_g.clear();
             bs.piece_g.resize(self.pieces.len(), [0.0; 4]);
         }
-        if cells < PARALLEL_CELLS {
+        if !(self.shares && share::worth(cells, CELL_NS)) {
             let mut rs = RunScratch::default();
             for (k, &r) in run_ids.iter().enumerate() {
                 let (e, pg) = self.band_run(band, &band.runs[r as usize], &mut rs, with_grad);
@@ -406,7 +289,7 @@ impl Problem<'_> {
         bs.kap.clear();
         bs.cut = 0.0;
         let vstart = if run.x0 == 0 {
-            self.vhead[run.y as usize]
+            self.first_left(run.y as usize)
         } else {
             -1
         };
@@ -427,7 +310,7 @@ impl Problem<'_> {
     fn deposit(&self, faces: &[u16], cell: usize, xr: f64, bs: &mut RunScratch) {
         let nf = faces.len();
         bs.cov[..nf].copy_from_slice(&bs.carry[..nf]);
-        let mut id = self.head[cell];
+        let mut id = self.first_piece(cell);
         while id >= 0 {
             let pc = &self.pieces[id as usize];
             let s = pc.to.y - pc.from.y;
@@ -505,7 +388,7 @@ impl Problem<'_> {
         suf: &[f64],
         out: &mut Vec<(u32, [f64; 4])>,
     ) {
-        let mut id = self.head[cell];
+        let mut id = self.first_piece(cell);
         while id >= 0 {
             let pc = &self.pieces[id as usize];
             let (sl, sr) = (slot(faces, pc.l), slot(faces, pc.r));
@@ -624,9 +507,9 @@ impl Problem<'_> {
         let mut total = 0.0;
         let mut i = 0usize;
         while i < len {
-            if self.head[row + i] < 0 {
+            if self.first_piece(row + i) < 0 {
                 let mut j = i + 1;
-                while j < len && self.head[row + j] < 0 {
+                while j < len && self.first_piece(row + j) < 0 {
                     j += 1;
                 }
                 total += stretch_energy(
@@ -735,68 +618,6 @@ fn stretch_grad(p0: &[f64], p1: &[f64], kap: &[f64], suf: &mut [f64]) {
     }
 }
 
-/// Cut the segment from unknown `va` to `vb` at its gridline crossings and call `f` with
-/// each piece: its ends, their provenance, and the pixel holding its midpoint (rounded,
-/// possibly outside the image). A crossing is put exactly on its gridline, so that the
-/// pieces of a chain crossing a row add up to that row's height exactly.
-fn cut_segment(
-    pos: &[Point],
-    va: u32,
-    vb: u32,
-    cr: &mut Vec<(f64, Prov)>,
-    mut f: impl FnMut(Point, Point, Prov, Prov, f64, f64),
-) {
-    let (a, b) = (pos[va as usize], pos[vb as usize]);
-    super::crossings(a, b, va, vb, cr);
-    let mut t0 = 0.0;
-    let mut from = a;
-    let mut from_prov = Prov::Vertex(va);
-    for idx in 0..=cr.len() {
-        let (t1, to, to_prov) = if idx == cr.len() {
-            (1.0, b, Prov::Vertex(vb))
-        } else {
-            let (t, prov) = cr[idx];
-            let p = match prov {
-                Prov::CrossV { line, .. } => Point::new(line, a.y + (b.y - a.y) * t),
-                Prov::CrossH { line, .. } => Point::new(a.x + (b.x - a.x) * t, line),
-                _ => Point::new(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t),
-            };
-            (t, p, prov)
-        };
-        if t1 - t0 > 1e-9 {
-            let tm = 0.5 * (t0 + t1);
-            let px = (a.x + (b.x - a.x) * tm).round();
-            let py = (a.y + (b.y - a.y) * tm).round();
-            f(from, to, from_prov, to_prov, px, py);
-        }
-        t0 = t1;
-        from = to;
-        from_prov = to_prov;
-    }
-}
-
-/// The band pixel of row `y` nearest to column `x` (`x` itself when it is in the band).
-///
-/// A point moves at most 1 px, so a piece lands at most one pixel outside the pixels the
-/// band was grown from except when its midpoint sits exactly on a pixel border one and a
-/// half pixels away; such a piece is filed under the neighbouring band pixel, which keeps
-/// its carried height, and so every coverage in the row, exact.
-fn nearest_in_band(inb: &[bool], w: usize, y: usize, x: usize) -> usize {
-    let row = &inb[y * w..(y + 1) * w];
-    if row[x] {
-        return x;
-    }
-    for d in 1..4usize {
-        if x >= d && row[x - d] {
-            return x - d;
-        }
-        if x + d < w && row[x + d] {
-            return x + d;
-        }
-    }
-    x
-}
-
 /// Adds `s` to face `f`'s entry of a small carry list.
 fn bump(carry: &mut Vec<(u16, f64)>, f: u16, s: f64) {
     if let Some(c) = carry.iter_mut().find(|c| c.0 == f) {
@@ -825,7 +646,7 @@ fn row_seed(prob: &Problem, y: usize) -> Option<u16> {
             *best = Some((xm, west));
         }
     };
-    let mut id = prob.vhead[y];
+    let mut id = prob.first_left(y);
     while id >= 0 {
         let (l, r) = prob.sides(id as usize);
         if l == OUT || r == OUT {
@@ -835,7 +656,7 @@ fn row_seed(prob: &Problem, y: usize) -> Option<u16> {
         id = prob.pieces[id as usize].next;
     }
     for x in 0..prob.w {
-        let mut id = prob.head[y * prob.w + x];
+        let mut id = prob.first_piece(y * prob.w + x);
         while id >= 0 {
             consider(id, &mut best);
             id = prob.pieces[id as usize].next;
@@ -947,7 +768,7 @@ pub(super) fn build(prob: &Problem, budget: u64) -> Option<Band> {
     for y in 0..h {
         let seed0 = row_seed(prob, y);
         let mut carry: Vec<(u16, f64)> = vec![(seed0.unwrap_or(OUT), 1.0)];
-        carry_list(prob, prob.vhead[y], &mut carry);
+        carry_list(prob, prob.first_left(y), &mut carry);
         let mut x = 0usize;
         while x < w {
             if !band.inb[y * w + x] {
@@ -998,7 +819,7 @@ pub(super) fn build(prob: &Problem, budget: u64) -> Option<Band> {
                 carry = vec![(seed, 1.0)];
             }
             for xx in x0..=x1 {
-                carry_list(prob, prob.head[y * w + xx], &mut carry);
+                carry_list(prob, prob.first_piece(y * w + xx), &mut carry);
             }
             band.runs.push(Run {
                 y: y as u32,
@@ -1039,11 +860,11 @@ fn band_pixels(prob: &Problem) -> Vec<bool> {
             }
         }
     };
-    for &cell in &prob.touched {
+    for cell in prob.touched() {
         mark((cell % w) as i64, (cell / w) as i64);
     }
     for y in 0..h {
-        if prob.vhead[y] >= 0 {
+        if prob.first_left(y) >= 0 {
             mark(-1, y as i64);
         }
     }
@@ -1070,11 +891,11 @@ fn run_faces(prob: &Problem, y: usize, x0: usize, x1: usize, faces: &mut Vec<u16
     for yy in rows {
         let mut ids: Vec<i32> = Vec::new();
         if x0 == 0 {
-            ids.push(prob.vhead[yy]);
+            ids.push(prob.first_left(yy));
         }
         let xa = x0.saturating_sub(REACH as usize);
         let xb = (x1 + REACH as usize).min(w - 1);
-        ids.extend((xa..=xb).map(|xx| prob.head[yy * w + xx]));
+        ids.extend((xa..=xb).map(|xx| prob.first_piece(yy * w + xx)));
         for mut id in ids {
             while id >= 0 {
                 let (l, r) = prob.sides(id as usize);
@@ -1234,10 +1055,10 @@ fn alpha_channels(prob: &Problem, band: &mut Band, index: &[u32]) {
     // Per band pixel: bit 0 an edge within reach separates colours, bit 1 one separates
     // only opacities. Each boundary is judged at the pixel holding its piece.
     let mut flags = vec![0u8; band.total_cells];
-    for &cell in &prob.touched {
+    for cell in prob.touched() {
         let (cx, cy) = ((cell % w) as i64, (cell / w) as i64);
         let (mut high, mut low) = (false, false);
-        let mut id = prob.head[cell];
+        let mut id = prob.first_piece(cell);
         while id >= 0 {
             let pc = &prob.pieces[id as usize];
             let e = &prob.map.edges[pc.edge as usize];
@@ -1327,7 +1148,7 @@ pub(super) fn setup_within(prob: &mut Problem, budget: u64) -> bool {
     let rest: f64 = band.run_const.iter().sum();
     prob.bscratch = bs;
     prob.band_norm = (cut, rest);
-    prob.band = Some(band);
+    prob.band = Some(std::sync::Arc::new(band));
     true
 }
 
@@ -1335,7 +1156,7 @@ pub(super) fn setup_within(prob: &mut Problem, budget: u64) -> bool {
 ///
 /// Two boundaries are in one part when they share an unknown (a junction) or when pieces of
 /// both lie within reach of one run of the band (a piece can only ever land in a run it
-/// was within a pixel of at the start, see `nearest_in_band`). The energy is then the sum of
+/// was within a pixel of at the start, see `pieces::nearest_in_band`). The energy is then the sum of
 /// the parts' energies exactly. Parts without a run (the frame's top, right and bottom,
 /// which no pixel reads) have nothing to solve and are left out. Ordered by their first
 /// boundary, so the result does not depend on hashing.
@@ -1377,11 +1198,11 @@ pub(super) fn components(prob: &Problem) -> Vec<super::lbfgs::Active> {
         for yy in (y - REACH).max(0)..=(y + REACH).min(h as i64 - 1) {
             let mut heads: Vec<i32> = Vec::new();
             if run.x0 == 0 {
-                heads.push(prob.vhead[yy as usize]);
+                heads.push(prob.first_left(yy as usize));
             }
             let xa = (run.x0 as i64 - REACH).max(0) as usize;
             let xb = (run.x1 as i64 + REACH).min(w as i64 - 1) as usize;
-            heads.extend((xa..=xb).map(|x| prob.head[yy as usize * w + x]));
+            heads.extend((xa..=xb).map(|x| prob.first_piece(yy as usize * w + x)));
             for mut id in heads {
                 while id >= 0 {
                     let e = prob.pieces[id as usize].edge;
@@ -1425,4 +1246,4 @@ pub(super) fn components(prob: &Problem) -> Vec<super::lbfgs::Active> {
 
 #[cfg(test)]
 #[path = "band_tests.rs"]
-mod tests;
+pub(super) mod tests;

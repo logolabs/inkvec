@@ -223,7 +223,7 @@ fn interior4(labels: &[u16], w: usize, h: usize, p: usize) -> bool {
 /// A pixel is marked when it is strictly interior to its label ([`interior4`]), beyond the
 /// codec's band on a lossy intake ([`beyond_band`] at [`CODEC_BAND`]), pure (not a blend of
 /// nearby inks, [`fill_evidence`]), its label has a reliable flat colour
-/// ([`region_flat_colours`]), and its residual against the label's fill,
+/// ([`regions_with_a_colour`]), and its residual against the label's fill,
 /// `r = max_ch |c_ch − f_ch(x, y)|` in sRGB, exceeds `max(8σ, CARVE_RESIDUAL)`. Where
 /// `detail_sigma` is given and the pixel's 7x7 neighbourhood is all one label, `σ` is
 /// `detail_sigma` instead of the image noise.
@@ -243,7 +243,7 @@ fn residual_mask(
     // reach and stays eligible.
     let ink_rgb0 = img.inks(fills);
     let pure0 = fill_evidence(rgb, w, h, labels, &ink_rgb0, img.sigma_noise);
-    let flat_colour = region_flat_colours(img, labels, fills.len(), &pure0);
+    let has_colour = regions_with_a_colour(img, labels, fills.len(), &pure0);
     // A pixel is a candidate when the fill the fitter chose does not explain it.
     //
     // Two alternatives were tried and are *not* what ships. Testing the residual against
@@ -255,21 +255,24 @@ fn residual_mask(
     // guards, flat+guards was 82 better / 193 worse in dE00 (+0.0022) and fit+guards
     // 57 / 191 (+0.0031), both at an unchanged objective. The plain rule ships.
     //
-    // The flat colour is still computed and still gates: a region with too few pure
+    // Whether there is a flat colour still gates: a region with too few pure
     // interior pixels to take a median of has no reliable notion of its own colour, and
     // its pixels are skipped rather than carved.
-    let mut mask = vec![false; n];
-    for p in 0..n {
+    // One pixel's answer reads the image and the labels only, so the pixels may be shared
+    // between threads.
+    let stands_out = |p: usize| -> bool {
         let l = labels[p] as usize;
-        let Some(Some(_flat)) = flat_colour.get(l) else {
-            continue;
+        if !has_colour.get(l).copied().unwrap_or(false) {
+            return false;
+        }
+        let Some(f) = fills.get(l) else {
+            return false;
         };
-        let Some(f) = fills.get(l) else { continue };
         if !interior4(labels, w, h, p) || !pure0[p] {
-            continue;
+            return false;
         }
         if img.codec_band > 0 && !beyond_band(labels, w, h, p, img.codec_band) {
-            continue;
+            return false;
         }
         let c = rgb[p];
         let pred = f.model.color_at((p % w) as f64, (p / w) as f64);
@@ -286,57 +289,38 @@ fn residual_mask(
             })
             .map(|s| (8.0 * s).max(CARVE_RESIDUAL) as f32)
             .unwrap_or(thr);
-        if r_fit > interior_thr {
-            mask[p] = true;
-        }
-    }
-    mask
+        r_fit > interior_thr
+    };
+    share::map(n, 19, stands_out)
 }
 
-/// Each label's *flat* colour: the per-channel sRGB median of its pure interior pixels,
-/// or `None` when it has fewer than eight of them. `n_labels` is `fills.len()`.
+/// Per label, whether it has at least eight pure interior pixels: enough to say what its own
+/// colour is. `n_labels` is `fills.len()`.
 ///
-/// Taking the residual against this instead of against the fill the fitter chose was
-/// the original design, on the argument that the chosen fill may be a gradient bought
-/// precisely to explain the feature (ebox's seams) and a residual against that
-/// gradient hides it. It needed a size guard to work, because against a flat colour a
-/// genuine gradient region has residual everywhere and its cluster is the whole
-/// region; and measured on the full set the pair lost more than it won (see the
-/// candidate test in [`residual_mask`]). What survives is the gate: a region with fewer
-/// than eight pure interior pixels has no reliable colour of its own and is left alone.
-fn region_flat_colours(
+/// Taking the residual against the flat colour of those pixels (their per-channel median)
+/// instead of against the fill the fitter chose was the original design, on the argument that
+/// the chosen fill may be a gradient bought precisely to explain the feature (ebox's seams)
+/// and a residual against that gradient hides it. It needed a size guard to work, because
+/// against a flat colour a genuine gradient region has residual everywhere and its cluster is
+/// the whole region; and measured on the full set the pair lost more than it won (see the
+/// candidate test in [`residual_mask`]). What survives is the gate: a region with fewer than
+/// eight pure interior pixels has no reliable colour of its own and is left alone. The gate
+/// needs the count, not the colour.
+fn regions_with_a_colour(
     img: &CarveImage,
     labels: &[u16],
     n_labels: usize,
     pure0: &[bool],
-) -> Vec<Option<[f32; 3]>> {
-    let (rgb, w, h) = (img.rgb, img.w, img.h);
-    let mut med_samples: Vec<[Vec<f32>; 3]> = (0..n_labels)
-        .map(|_| [Vec::new(), Vec::new(), Vec::new()])
-        .collect();
+) -> Vec<bool> {
+    let (w, h) = (img.w, img.h);
+    let mut count = vec![0usize; n_labels];
     for p in 0..w * h {
         let l = labels[p] as usize;
-        if l < med_samples.len() && pure0[p] && interior4(labels, w, h, p) {
-            for k in 0..3 {
-                med_samples[l][k].push(rgb[p][k]);
-            }
+        if l < n_labels && count[l] < 8 && pure0[p] && interior4(labels, w, h, p) {
+            count[l] += 1;
         }
     }
-    med_samples
-        .iter_mut()
-        .map(|ch| {
-            if ch[0].len() < 8 {
-                return None;
-            }
-            let mut c = [0f32; 3];
-            for k in 0..3 {
-                let m = ch[k].len() / 2;
-                let (_, med, _) = ch[k].select_nth_unstable_by(m, |a, b| a.total_cmp(b));
-                c[k] = *med;
-            }
-            Some(c)
-        })
-        .collect()
+    count.into_iter().map(|c| c >= 8).collect()
 }
 
 /// The 4-connected cluster of marked pixels that `start` belongs to, within `start`'s
@@ -507,6 +491,169 @@ fn refit_parents(img: &CarveImage, labels: &[u16], fills: &mut [FillFit], parent
             img.lambda,
         ));
         fills[l] = f;
+    }
+}
+
+#[cfg(test)]
+mod residual_mask_tests {
+    use super::*;
+
+    /// [`residual_mask`] as one loop over the pixels, before the pixels were shared between
+    /// threads.
+    #[allow(clippy::needless_range_loop)]
+    fn mask_in_turn(
+        img: &CarveImage,
+        labels: &[u16],
+        fills: &[FillFit],
+        detail_sigma: Option<f64>,
+    ) -> Vec<bool> {
+        let (rgb, w, h) = (img.rgb, img.w, img.h);
+        let n = w * h;
+        let thr = (8.0 * img.sigma_noise).max(CARVE_RESIDUAL) as f32;
+        let ink_rgb0 = img.inks(fills);
+        let pure0 = fill_evidence(rgb, w, h, labels, &ink_rgb0, img.sigma_noise);
+        let mut samples = vec![0usize; fills.len()];
+        for p in 0..n {
+            if pure0[p] && interior4(labels, w, h, p) {
+                samples[labels[p] as usize] += 1;
+            }
+        }
+        let flat_colour: Vec<Option<()>> =
+            samples.iter().map(|&k| (k >= 8).then_some(())).collect();
+        let mut mask = vec![false; n];
+        for p in 0..n {
+            let l = labels[p] as usize;
+            let Some(Some(_flat)) = flat_colour.get(l) else {
+                continue;
+            };
+            let Some(f) = fills.get(l) else { continue };
+            if !interior4(labels, w, h, p) || !pure0[p] {
+                continue;
+            }
+            if img.codec_band > 0 && !beyond_band(labels, w, h, p, img.codec_band) {
+                continue;
+            }
+            let c = rgb[p];
+            let pred = f.model.color_at((p % w) as f64, (p / w) as f64);
+            let r_fit = (0..3).map(|k| (c[k] - pred[k]).abs()).fold(0f32, f32::max);
+            let interior_thr = detail_sigma
+                .filter(|_| {
+                    let (x, y) = (p % w, p / w);
+                    x >= 3
+                        && y >= 3
+                        && x + 3 < w
+                        && y + 3 < h
+                        && (y - 3..=y + 3)
+                            .all(|yy| (x - 3..=x + 3).all(|xx| labels[yy * w + xx] == labels[p]))
+                })
+                .map(|s| (8.0 * s).max(CARVE_RESIDUAL) as f32)
+                .unwrap_or(thr);
+            if r_fit > interior_thr {
+                mask[p] = true;
+            }
+        }
+        mask
+    }
+
+    /// Counting to eight and stopping answers as counting every pure interior pixel did:
+    /// columns with 0, 7, 8 and 9 of them on a ground with many.
+    #[test]
+    fn a_region_has_a_colour_from_eight_pure_interior_pixels_on() {
+        let (w, h) = (40usize, 16usize);
+        let interior = [0usize, 7, 8, 9];
+        let mut labels = vec![0u16; w * h];
+        for (i, n) in interior.into_iter().enumerate() {
+            for y in 2..2 + n + 2 {
+                for x in 0..3 {
+                    labels[y * w + 4 + 8 * i + x] = i as u16 + 1;
+                }
+            }
+        }
+        // Some of the ground is impure; the columns are not.
+        let pure0: Vec<bool> = (0..w * h).map(|p| labels[p] != 0 || p % 10 != 0).collect();
+        let pal = Palette {
+            rgb: Vec::new(),
+            colors: Vec::new(),
+            weight: Vec::new(),
+            alpha: Vec::new(),
+        };
+        let rgb = vec![[0.5f32; 3]; w * h];
+        let img = CarveImage {
+            rgb: &rgb,
+            w,
+            h,
+            pal: &pal,
+            sigma_noise: 0.01,
+            lambda: 1.0,
+            codec_band: 0,
+        };
+        let mut samples = [0usize; 5];
+        for p in 0..w * h {
+            if pure0[p] && interior4(&labels, w, h, p) {
+                samples[labels[p] as usize] += 1;
+            }
+        }
+        assert_eq!(samples[1..], interior);
+        let want: Vec<bool> = samples.iter().map(|&n| n >= 8).collect();
+        assert_eq!(regions_with_a_colour(&img, &labels, 5, &pure0), want);
+        assert_eq!(want, [true, false, false, true, true]);
+    }
+
+    #[test]
+    fn the_mask_marked_in_parallel_equals_the_loop() {
+        // Two flat regions and a thin third, with noise and a low-contrast stroke in each.
+        let (w, h) = (90usize, 70usize);
+        let inks = [[0.9f32, 0.9, 0.9], [0.2, 0.3, 0.6], [0.5, 0.1, 0.1]];
+        let labels: Vec<u16> = (0..w * h)
+            .map(|p| match p % w {
+                0..=43 => 0,
+                44 | 45 => 2,
+                _ => 1,
+            })
+            .collect();
+        let rgb: Vec<[f32; 3]> = (0..w * h)
+            .map(|p| {
+                let mut c = inks[labels[p] as usize];
+                if (p / w) % 9 == 4 {
+                    c[0] -= 0.12;
+                }
+                c[1] += ((p * 7919) % 13) as f32 / 13.0 * 0.05;
+                c
+            })
+            .collect();
+        let pal = Palette {
+            rgb: inks.to_vec(),
+            colors: inks
+                .iter()
+                .map(|&c| crate::color::rgb_to_oklab(c))
+                .collect(),
+            weight: vec![1.0; 3],
+            alpha: vec![1.0; 3],
+        };
+        let fills: Vec<FillFit> = inks.iter().map(|&c| flat_only(c, 1.0)).collect();
+        for (codec_band, detail) in [(0, None), (2, None), (0, Some(0.001))] {
+            let img = CarveImage {
+                rgb: &rgb,
+                w,
+                h,
+                pal: &pal,
+                sigma_noise: 0.01,
+                lambda: 1.0,
+                codec_band,
+            };
+            let want = mask_in_turn(&img, &labels, &fills, detail);
+            let marked = want.iter().filter(|&&m| m).count();
+            assert!(marked > 100 && marked < w * h / 2, "{marked} marked");
+            for threads in [1, 2, 16] {
+                let pool = rayon::ThreadPoolBuilder::new()
+                    .num_threads(threads)
+                    .build()
+                    .expect("a pool");
+                let got =
+                    pool.install(|| share::always(|| residual_mask(&img, &labels, &fills, detail)));
+                assert!(got == want, "band {codec_band}, {threads} threads");
+            }
+        }
     }
 }
 

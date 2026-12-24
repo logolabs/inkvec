@@ -98,6 +98,8 @@ pub mod regularize;
 // Stroke-drawn faces as centrelines plus one width, in the CLI's colour pipeline
 // (`Options::detect_strokes`, on by default).
 pub mod ribbon;
+#[doc(hidden)]
+pub mod share;
 pub mod softness;
 pub mod symmetry;
 pub mod taper;

@@ -107,6 +107,7 @@ mod band;
 mod folds;
 mod lbfgs;
 mod linesearch;
+mod pieces;
 
 /// How far one point may move in a single step, in pixels.
 const MAX_STEP: f64 = 0.35;
@@ -131,6 +132,7 @@ const MIN_CONTRAST: f32 = 2.0 / 255.0;
 
 /// Where an end of a piece came from, and so how it moves.
 #[derive(Clone, Copy)]
+#[cfg_attr(test, derive(Debug, PartialEq))]
 enum Prov {
     /// A boundary point, moving with its unknown.
     Vertex(u32),
@@ -142,6 +144,7 @@ enum Prov {
 
 /// One piece of one boundary chain, lying inside one pixel.
 #[derive(Clone, Copy)]
+#[cfg_attr(test, derive(Debug, PartialEq))]
 struct Piece {
     /// Index of the edge in the map.
     edge: u32,
@@ -157,6 +160,20 @@ struct Piece {
     /// Next piece in the same pixel's list (a singly linked list threaded through
     /// `Problem::pieces`, headed by `Problem::head` or `Problem::vhead`), or -1.
     next: i32,
+}
+
+impl Piece {
+    /// What a slot of the piece list holds until a piece is laid out in it.
+    const BLANK: Piece = Piece {
+        edge: 0,
+        l: 0,
+        r: 0,
+        from: Point { x: 0.0, y: 0.0 },
+        to: Point { x: 0.0, y: 0.0 },
+        from_prov: Prov::Vertex(0),
+        to_prov: Prov::Vertex(0),
+        next: -1,
+    };
 }
 
 /// The unknowns: one per boundary point, with the endpoints several edges share collapsed
@@ -376,8 +393,10 @@ fn segments_cross(a: Point, b: Point, c: Point, d: Point) -> bool {
 /// Reused scratch, so an energy evaluation allocates little.
 #[derive(Default)]
 struct Scratch {
-    /// Gridline crossings of the segment being cut.
-    cross: Vec<(f64, Prov)>,
+    /// The pieces cut from each share of the segments (`Problem::bucket_band`).
+    cuts: Vec<pieces::Cuts>,
+    /// The bands of rows they were laid out in, with the pixels holding pieces.
+    bands: Vec<pieces::RowBand>,
 }
 
 /// The boundary solve's energy, and everything it needs to evaluate it.
@@ -395,16 +414,20 @@ struct Problem<'a> {
     h: usize,
     /// Chain pieces, each lying in one pixel; rebuilt by `bucket_band`, in pixel order.
     pieces: Vec<Piece>,
-    /// Per pixel, the first of its pieces (-1 for none); the rest follow through
-    /// `Piece::next`.
+    /// Per pixel, one more than the index of the first of its pieces (0 for none, so a fresh
+    /// table is zeroed memory the system hands out page by page as it is touched: every
+    /// thread of the parallel solve has one); the rest follow through `Piece::next`. Holds the
+    /// rows `rows` only.
     head: Vec<i32>,
-    /// Per row, the first of the pieces lying left of the image.
+    /// The rows of the picture `head` covers; a piece outside them is not kept. All of them,
+    /// but for a [`Problem::fork`], which holds the rows of the part it solves.
+    rows: std::ops::Range<usize>,
+    /// Whether one evaluation may be shared between threads. Not in a fork: its thread is
+    /// one of several solving parts, and one that waited for others would start on another
+    /// part meanwhile, with yet another fork.
+    shares: bool,
+    /// Per row, the same for the pieces lying left of the image.
     vhead: Vec<i32>,
-    /// The pixels `head` holds a piece in, ascending once `bucket_band` has run; it clears
-    /// only these.
-    touched: Vec<usize>,
-    /// The previous evaluation's piece buffer, reused.
-    spare: Vec<Piece>,
     scratch: Scratch,
     /// The source's alpha per pixel and each face's opacity, when alpha is a fourth
     /// channel of the data term.
@@ -414,7 +437,7 @@ struct Problem<'a> {
     /// Weight of the anchor prior (see `K_ANCHOR`).
     w_anchor: f64,
     /// The fixed band the data term is summed over (see [`band`]).
-    band: Option<band::Band>,
+    band: Option<std::sync::Arc<band::Band>>,
     /// Scratch for the band term.
     bscratch: band::BandScratch,
     /// The starting residual of the band pixels the boundary cuts (what the prior weights
@@ -424,7 +447,25 @@ struct Problem<'a> {
     active: Option<lbfgs::Active>,
 }
 
-impl Problem<'_> {
+impl<'a> Problem<'a> {
+    /// The same problem -- map, image, band, weights -- with evaluation scratch of its own,
+    /// so another thread can evaluate it, all of it on that thread. Covers no rows until
+    /// [`Problem::cover`] and is restricted to nothing (`active` is `None`).
+    fn fork(&self) -> Problem<'a> {
+        Problem {
+            pieces: Vec::new(),
+            head: Vec::new(),
+            rows: 0..0,
+            shares: false,
+            vhead: vec![0; self.vhead.len()],
+            scratch: Scratch::default(),
+            bscratch: band::BandScratch::default(),
+            band: self.band.clone(),
+            active: None,
+            ..*self
+        }
+    }
+
     /// Kink and anchor terms, and their gradient when asked for.
     ///
     /// ```text
@@ -520,11 +561,10 @@ impl Problem<'_> {
                 None => g.iter_mut().for_each(|p| *p = Point::new(0.0, 0.0)),
             }
         }
-        let band = self.band.take().expect("band mode");
+        let band = self.band.clone().expect("band mode");
         let mut bs = std::mem::take(&mut self.bscratch);
         let d = self.band_data(&band, pos, &mut bs, grad.as_deref_mut());
         self.bscratch = bs;
-        self.band = Some(band);
         let d = d + self.priors(pos, grad.as_deref_mut());
         if let Some(g) = grad {
             let pin = &self.vars.pin;
@@ -669,10 +709,10 @@ pub fn optimise_alpha_capped(
             w,
             h,
             pieces: Vec::with_capacity(4096),
-            head: vec![-1; w * h],
-            vhead: vec![-1; h],
-            touched: Vec::new(),
-            spare: Vec::new(),
+            head: vec![0; w * h],
+            rows: 0..h,
+            shares: true,
+            vhead: vec![0; h],
             scratch: Scratch::default(),
             alpha,
             w_kink: 1.0,
@@ -688,7 +728,7 @@ pub fn optimise_alpha_capped(
             return None;
         }
         let deadline = budget_ms.map(|ms| (Instant::now(), u128::from(ms)));
-        lbfgs::descend(&mut prob, &vars, deadline, max_iters, dbg)?
+        lbfgs::descend(prob, &vars, deadline, max_iters, dbg)?
     };
     let (scaled, scale) = fold_guard_local(map, &vars, &pos, dbg);
     let moved = write_back(map, &vars, &scaled);

@@ -27,6 +27,7 @@ use inkvec_fit::{
     primitives::PrimitiveFit,
     FittedPath,
 };
+use inkvec_trace::share;
 
 use crate::faces::FaceRings;
 use crate::pathdata::{fmt_segments, ring_to_segments};
@@ -316,6 +317,12 @@ fn run_samples(start: Point, segs: &[Segment]) -> Vec<Point> {
     out
 }
 
+/// What the distance from a point to one segment takes, ns.
+const SEGMENT_NS: u64 = 7;
+
+/// Points [`shape_deviation`] measures between two looks at its limit.
+const POINTS_PER_BATCH: usize = 256;
+
 /// How far one drawing of a compound shape strays from another: the largest distance from
 /// a point of either to the nearest ring of the other. Stops counting once past `limit`.
 ///
@@ -328,17 +335,22 @@ fn run_samples(start: Point, segs: &[Segment]) -> Vec<Point> {
 /// which is all a caller comparing against `limit` needs.
 fn shape_deviation(a: &[Vec<Point>], b: &[Vec<Point>], limit: f64) -> f64 {
     let one_way = |from: &[Vec<Point>], to: &[Vec<Point>]| -> f64 {
-        let mut worst: f64 = 0.0;
-        for &p in from.iter().flatten() {
-            let near = to
-                .iter()
+        let near = |p: &Point| -> f64 {
+            to.iter()
                 .filter(|r| r.len() >= 2)
                 .map(|r| {
-                    let q = closest_point_on_closed_polyline(p, r);
+                    let q = closest_point_on_closed_polyline(*p, r);
                     (p.x - q.x).det_hypot(p.y - q.y)
                 })
-                .fold(f64::INFINITY, f64::min);
-            worst = worst.max(near);
+                .fold(f64::INFINITY, f64::min)
+        };
+        let aim: usize = to.iter().map(Vec::len).sum();
+        // A batch of points at a time, so the early exit still saves most of a refused
+        // shape's work.
+        let mut worst: f64 = 0.0;
+        for batch in from.iter().flat_map(|r| r.chunks(POINTS_PER_BATCH)) {
+            let far = share::map(batch.len(), aim as u64 * SEGMENT_NS, |i| near(&batch[i]));
+            worst = far.into_iter().fold(worst, f64::max);
             if worst > limit {
                 break;
             }
@@ -355,6 +367,49 @@ fn shape_deviation(a: &[Vec<Point>], b: &[Vec<Point>], limit: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Two wavy outlines of `n` points, `off` px apart.
+    pub(super) fn waves(n: usize, off: f64) -> [Vec<Point>; 2] {
+        let ring = |r: f64, n: usize| -> Vec<Point> {
+            (0..n)
+                .map(|k| {
+                    let (s, c) = (std::f64::consts::TAU * k as f64 / n as f64).sin_cos();
+                    let r = r + (9.0 * s).sin();
+                    Point::new(80.0 + r * c, 75.0 + 0.8 * r * s)
+                })
+                .collect()
+        };
+        [ring(50.0, n), ring(50.0 + off, n * 3 / 4)]
+    }
+
+    /// Measured in batches on many threads, the distance is the one-point-at-a-time loop's,
+    /// and a limit it passes still refuses.
+    #[test]
+    fn a_deviation_measured_in_batches_is_the_loops() {
+        let [a, b] = waves(900, 0.37);
+        let far = |from: &[Point], to: &[Point]| {
+            from.iter()
+                .map(|&p| {
+                    let q = closest_point_on_closed_polyline(p, to);
+                    (p.x - q.x).det_hypot(p.y - q.y)
+                })
+                .fold(0.0f64, f64::max)
+        };
+        let want = far(&a, &b).max(far(&b, &a));
+        let (a, b) = ([a], [b]);
+        for threads in [1, 2, 16] {
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .expect("a pool");
+            pool.install(|| {
+                share::always(|| {
+                    assert_eq!(shape_deviation(&a, &b, 10.0).to_bits(), want.to_bits());
+                    assert!(shape_deviation(&a, &b, 0.5 * want) > 0.5 * want);
+                });
+            });
+        }
+    }
 
     #[test]
     fn a_consensus_is_held_to_the_member_it_replaces() {

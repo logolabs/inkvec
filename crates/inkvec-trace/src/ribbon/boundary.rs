@@ -261,14 +261,15 @@ impl Boundary {
     /// The width read at every measured point by [`Boundary::across`] along its own
     /// inward normal, `None` where no anti-parallel side lies within `t_max` px.
     pub(crate) fn pair(&self, t_max: f64) -> Vec<Option<f64>> {
-        (0..self.len())
-            .map(|i| {
-                self.across(self.pts[i], self.pt_n[i], i, t_max)
-                    .map(|h| h.0)
-            })
-            .collect()
+        crate::share::map(self.len(), PAIR_NS, |i| {
+            self.across(self.pts[i], self.pt_n[i], i, t_max)
+                .map(|h| h.0)
+        })
     }
 }
+
+/// What walking across the face from one point takes, ns.
+const PAIR_NS: u64 = 300;
 
 /// The stroke width a face's paired widths agree on, and the share of its boundary
 /// points that agree with it.

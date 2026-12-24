@@ -186,14 +186,14 @@ impl Region {
     fn combine(
         &self,
         other: &Self,
-        f: impl Fn(&[(f64, f64)], &[(f64, f64)]) -> Vec<(f64, f64)>,
+        f: impl Fn(&[(f64, f64)], &[(f64, f64)]) -> Spans + Sync,
     ) -> Self {
         let lo = self.lines().start.min(other.lines().start);
         let hi = self.lines().end.max(other.lines().end);
         if hi <= lo {
             return Self::empty();
         }
-        let rows = (lo..hi).map(|k| f(self.line(k), other.line(k))).collect();
+        let rows = by_line(lo..hi, |k| f(self.line(k), other.line(k)));
         Self { k0: lo, rows }.trimmed()
     }
 
@@ -210,6 +210,34 @@ impl Region {
             v.sort_by(|p, q| p.0.total_cmp(&q.0));
             normalized_sorted(v)
         })
+    }
+
+    /// `self = self ∪ other`, touching only the lines `other` holds: a running union over a
+    /// document's faces, most of them small, would otherwise copy every line once per face.
+    pub(crate) fn absorb(&mut self, other: &Self) {
+        if other.is_empty() {
+            return;
+        }
+        if self.is_empty() {
+            *self = other.clone();
+            return;
+        }
+        let above = (self.k0 - other.k0).max(0) as usize;
+        self.rows
+            .splice(..0, std::iter::repeat_n(Vec::new(), above));
+        self.k0 -= above as i32;
+        let first = (other.k0 - self.k0) as usize;
+        let end = first + other.rows.len();
+        if end > self.rows.len() {
+            self.rows.resize(end, Vec::new());
+        }
+        for (mine, theirs) in self.rows[first..end].iter_mut().zip(&other.rows) {
+            if mine.is_empty() {
+                mine.clone_from(theirs);
+            } else if !theirs.is_empty() {
+                *mine = union_sorted(mine, theirs);
+            }
+        }
     }
 
     /// `self ∩ other`.
@@ -232,9 +260,7 @@ impl Region {
         if kb <= ka {
             return Self::empty();
         }
-        let rows = (ka..kb)
-            .map(|k| intersect_spans(self.line(k), &[(x0, x1)]))
-            .collect();
+        let rows = by_line(ka..kb, |k| intersect_spans(self.line(k), &[(x0, x1)]));
         Self { k0: ka, rows }.trimmed()
     }
 
@@ -285,17 +311,15 @@ impl Region {
         // Starts `−(top − 1) ..= n − 1` cover every window; fewer at the lower levels would
         // do, but one index range for all keeps the arithmetic plain.
         let span = n + top - 1;
-        let mut runs: Vec<Vec<(f64, f64)>> = (0..span)
-            .map(|s| widened(s as isize - (top as isize - 1)))
-            .collect();
+        let mut runs = by_line(0..span as i32, |s| widened(s as isize - (top as isize - 1)));
         while p < top {
-            let next: Vec<Vec<(f64, f64)>> = (0..span)
-                .map(|s| match runs.get(s + p) {
+            runs = by_line(0..span as i32, |s| {
+                let s = s as usize;
+                match runs.get(s + p) {
                     Some(later) => union_sorted(&runs[s], later),
                     None => runs[s].clone(),
-                })
-                .collect();
-            runs = next;
+                }
+            });
             p *= 2;
         }
         // Output line `o` (line `lo + o`) unites input lines `o − 2r ..= o`: the runs of
@@ -304,12 +328,10 @@ impl Region {
             runs.get((i + top as isize - 1) as usize)
                 .map_or(&[][..], Vec::as_slice)
         };
-        let rows = (0..n + 2 * r as usize)
-            .map(|o| {
-                let o = o as isize;
-                union_sorted(at(o - 2 * r as isize), at(o + 1 - top as isize))
-            })
-            .collect();
+        let rows = by_line(0..n as i32 + 2 * r, |o| {
+            let o = o as isize;
+            union_sorted(at(o - 2 * r as isize), at(o + 1 - top as isize))
+        });
         Self { k0: lo, rows }.trimmed()
     }
 
@@ -347,18 +369,16 @@ impl Region {
                 .filter_map(|&(a, b)| (b - a > 2.0 * m).then_some((a + m, b - m)))
                 .collect()
         };
-        let rows = (lo..hi)
-            .map(|k| {
-                let mut acc = shrunk(k);
-                for j in (k - r)..=(k + r) {
-                    if j == k || acc.is_empty() {
-                        continue;
-                    }
-                    acc = intersect_spans(&acc, &shrunk(j));
+        let rows = by_line(lo..hi, |k| {
+            let mut acc = shrunk(k);
+            for j in (k - r)..=(k + r) {
+                if j == k || acc.is_empty() {
+                    continue;
                 }
-                acc
-            })
-            .collect();
+                acc = intersect_spans(&acc, &shrunk(j));
+            }
+            acc
+        });
         Self { k0: lo, rows }.trimmed()
     }
 
@@ -398,6 +418,18 @@ impl Region {
         }
         (x0 <= x1).then_some((x0, y0, x1, y1))
     }
+}
+
+/// One line's spans, sorted and disjoint.
+type Spans = Vec<(f64, f64)>;
+
+/// What one line of a region takes, ns: a few allocations.
+const LINE_NS: u64 = 70;
+
+/// `f` of every line of `lines`, in order. A line's result depends on that line alone, so
+/// the lines of a large region are shared between threads.
+fn by_line(lines: std::ops::Range<i32>, f: impl Fn(i32) -> Spans + Sync) -> Vec<Spans> {
+    inkvec_trace::share::map(lines.len(), LINE_NS, |i| f(lines.start + i as i32))
 }
 
 /// Appends `[a, b)` to sorted, disjoint spans, merging with the last when they touch.
@@ -583,6 +615,83 @@ mod tests {
                     bits(&region.dilate_by_sorting(m)),
                     "case {case}, margin {m}"
                 );
+            }
+        }
+    }
+
+    /// On regions tall enough to be shared between threads, every operation gives what it
+    /// gives one line after another: on one thread the lines run in turn.
+    #[test]
+    fn lines_shared_between_threads_give_the_lines_in_turn() {
+        let ring = |cx: f64, cy: f64, r: f64| -> Vec<Point> {
+            (0..61)
+                .map(|k| {
+                    let (s, c) = (std::f64::consts::TAU * k as f64 / 61.0).sin_cos();
+                    let wave = r * (1.0 + 0.2 * (5.0 * s).sin());
+                    Point::new(cx + wave * c, cy + wave * s)
+                })
+                .collect()
+        };
+        let a = Region::from_polygons(
+            &[ring(200.0, 210.0, 170.0), ring(190.0, 200.0, 90.0)],
+            Rule::EvenOdd,
+        );
+        let b = Region::from_polygons(&[ring(280.0, 260.0, 150.0)], Rule::EvenOdd);
+        assert!(a.rows.len() >= 500 && b.rows.len() >= 500);
+        type Bits = (i32, Vec<Vec<(u64, u64)>>);
+        let all = |threads: usize| -> Vec<Bits> {
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .expect("a pool");
+            let every = || {
+                [
+                    a.union(&b),
+                    a.intersect(&b),
+                    a.minus(&b),
+                    a.crop(60.0, 50.0, 301.5, 333.0),
+                    a.dilate(12.0),
+                    a.dilate(0.5),
+                    a.erode(1.75),
+                ]
+            };
+            let out = pool.install(|| inkvec_trace::share::always(every));
+            let row = |v: &Spans| v.iter().map(|&(x, y)| (x.to_bits(), y.to_bits())).collect();
+            out.iter()
+                .map(|r| (r.k0, r.rows.iter().map(row).collect()))
+                .collect()
+        };
+        let in_turn = all(1);
+        assert!(in_turn.iter().all(|r| r.1.len() > 100));
+        let b_line = |k: i32| b.line(k).to_vec();
+        assert_eq!(by_line(b.lines(), b_line), b.rows);
+        for threads in [2, 16] {
+            assert!(all(threads) == in_turn, "{threads} threads");
+        }
+    }
+
+    /// Absorbing a region in place gives the union, whichever of the two reaches further up
+    /// or down, and whether they overlap, touch or lie apart.
+    #[test]
+    fn absorbing_is_the_union() {
+        let at = |x: f64, y: f64, h: f64| {
+            let polys = [
+                square(x, y, x + 6.0, y + h),
+                square(x + 9.0, y, x + 11.0, y + h),
+            ];
+            Region::from_polygons(&polys, Rule::EvenOdd)
+        };
+        let mut all = vec![Region::empty()];
+        for (k, y) in [0.0, -7.3, 4.0, 21.0, 9.9].into_iter().enumerate() {
+            all.push(at(3.0 * k as f64, y, 5.0 + k as f64));
+            all.push(at(3.0, y, 40.0));
+        }
+        for a in &all {
+            for b in &all {
+                let want = a.union(b);
+                let mut got = a.clone();
+                got.absorb(b);
+                assert_eq!((got.k0, got.rows), (want.k0, want.rows));
             }
         }
     }

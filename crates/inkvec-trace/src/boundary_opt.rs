@@ -237,6 +237,21 @@ fn walkable(lo: f64, hi: f64) -> bool {
     lo > -GRID_LIMIT && hi < GRID_LIMIT && hi - lo < GRID_MAX_SPAN
 }
 
+/// `v.ceil()` for a coordinate ([`walkable`]), without the library call it is on x86-64
+/// before SSE4.1, which is what the binaries are built for.
+fn ceil(v: f64) -> f64 {
+    let whole = v as i64 as f64;
+    whole + if whole < v { 1.0 } else { 0.0 }
+}
+
+/// `v.round()` the same way: halves away from zero. The cast saturates far outside any image,
+/// where all that matters is that it stays outside.
+fn nearest(v: f64) -> f64 {
+    let whole = v as i64 as f64;
+    let rest = v - whole;
+    whole + f64::from(i8::from(rest >= 0.5) - i8::from(rest <= -0.5))
+}
+
 /// Gridline crossings of one segment, as parameters in `(0, 1)`, in order.
 ///
 /// Pixel borders are the half-integer lines `x = m + 0.5` and `y = m + 0.5`. For segment
@@ -252,7 +267,7 @@ fn crossings(a: Point, b: Point, va: u32, vb: u32, out: &mut Vec<(f64, Prov)>) {
     let (lo_x, hi_x) = if a.x < b.x { (a.x, b.x) } else { (b.x, a.x) };
     if dx.abs() > 1e-12 && walkable(lo_x, hi_x) {
         let (lo, hi) = (lo_x, hi_x);
-        let mut m = (lo - 0.5).ceil() + 0.5;
+        let mut m = ceil(lo - 0.5) + 0.5;
         while m < hi {
             let t = (m - a.x) / dx;
             if t > 1e-9 && t < 1.0 - 1e-9 {
@@ -271,7 +286,7 @@ fn crossings(a: Point, b: Point, va: u32, vb: u32, out: &mut Vec<(f64, Prov)>) {
     let (lo_y, hi_y) = if a.y < b.y { (a.y, b.y) } else { (b.y, a.y) };
     if dy.abs() > 1e-12 && walkable(lo_y, hi_y) {
         let (lo, hi) = (lo_y, hi_y);
-        let mut m = (lo - 0.5).ceil() + 0.5;
+        let mut m = ceil(lo - 0.5) + 0.5;
         while m < hi {
             let t = (m - a.y) / dy;
             if t > 1e-9 && t < 1.0 - 1e-9 {
@@ -286,6 +301,9 @@ fn crossings(a: Point, b: Point, va: u32, vb: u32, out: &mut Vec<(f64, Prov)>) {
             }
             m += 1.0;
         }
+    }
+    if out.len() < 2 {
+        return;
     }
     out.sort_by(|p, q| p.0.partial_cmp(&q.0).unwrap_or(std::cmp::Ordering::Equal));
 }
@@ -401,9 +419,10 @@ struct Problem<'a> {
     head: Vec<i32>,
     /// Per row, the first of the pieces lying left of the image.
     vhead: Vec<i32>,
-    /// The pixels `head` holds a piece in, ascending once `bucket_band` has run; it clears
-    /// only these.
+    /// The pixels `head` holds a piece in, ascending; `bucket_band` clears only these.
     touched: Vec<usize>,
+    /// The same while the pieces are being filed.
+    cells: band::Cells,
     /// The previous evaluation's piece buffer, reused.
     spare: Vec<Piece>,
     scratch: Scratch,
@@ -446,6 +465,7 @@ impl<'a> Problem<'a> {
             head: vec![-1; w * h],
             vhead: vec![-1; h],
             touched: Vec::new(),
+            cells: band::Cells::new(w, h),
             spare: Vec::new(),
             scratch: Scratch::default(),
             alpha,

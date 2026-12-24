@@ -424,3 +424,23 @@ fn a_boundary_is_written_once_for_each_painted_face_it_outlines() {
         [1, 1, 0, 0]
     );
 }
+
+/// The stage that stays keeps its thread, and with it the progress installed there: a trace
+/// can still be stopped from it while the other one runs.
+#[test]
+fn a_stage_run_beside_another_keeps_its_progress() {
+    use inkvec_core::progress;
+    let me = std::thread::current().id();
+    let mut here = None;
+    let beside = together(|| 7, || here = Some(std::thread::current().id()));
+    assert_eq!((beside, here), (7, Some(me)));
+    let p = std::sync::Arc::new(progress::Progress::new());
+    let stopped = progress::with(p.clone(), || {
+        let stop = || {
+            p.cancel();
+            progress::begin("pieces");
+        };
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| together(|| 7, stop)))
+    });
+    assert!(progress::is_cancelled(&*stopped.expect_err("stopped")));
+}

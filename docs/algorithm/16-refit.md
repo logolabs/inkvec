@@ -175,7 +175,26 @@ Changing the pieces, against the refit alone (with the emitter's seam fix):
 | 512 px, opaque | −12.6 % | 167 / 13 | −8.0 % | −0.5 % | −0.7 % | +0.9 % | +13 % |
 
 The two gaps are distances from the artist's own turning and count, so lower is closer.
-Neither stage runs in Fast mode or on a JPEG.
+Neither stage runs in Fast mode or on a JPEG. The times are on one thread, as the gate takes
+them.
+
+## Time
+
+Both stages work on one thread, and the stroke detection of [chapter 15](15-strokes.md) runs
+beside them on the others (`together`, `crates/inkvec-cli/src/pipeline/refit.rs`): it reads the
+outlines as they were fitted, so neither waits for the other. With one thread they take turns.
+The bytes are the same either way. On four cores that is 8 % less time at 512 px and 5 % at
+128 px (12 icons each), and leaves Quality 21 % and 12 % slower than 0.3.5: more than the gate
+reads on one thread, since the rest of the trace shares its work out better.
+
+Measured at 512 px on four cores and not kept, because nothing was gained:
+
+* Splitting the evaluation of a band over threads below 16384 pixels: 3 % slower at 8192 and
+  8 % at 1024. Waking the threads costs more than they save.
+* Solving the independent parts at the same time: the largest one is 76 % of the work at
+  512 px and 95 % at 128 px.
+* Building the band's tables, or fitting the next few windows of a boundary, on several
+  threads.
 
 ## Switches
 

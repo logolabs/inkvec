@@ -83,8 +83,22 @@ impl Skyline {
     }
 
     /// The position of `(i, j)` in `val`, for `first[i] <= j <= i`.
-    fn at(&self, i: usize, j: usize) -> usize {
+    pub(crate) fn at(&self, i: usize, j: usize) -> usize {
         self.start[i] + (j - self.first[i])
+    }
+
+    /// `val[to[k]] += x[k]` for places [`Skyline::at`] gave.
+    pub(crate) fn add_at(&mut self, to: &[u32], x: &[f64]) {
+        for (&k, x) in to.iter().zip(x) {
+            self.val[k as usize] += x;
+        }
+    }
+
+    /// Become a copy of `from`, keeping the storage.
+    pub(crate) fn copy_from(&mut self, from: &Skyline) {
+        self.first.clone_from(&from.first);
+        self.start.clone_from(&from.start);
+        self.val.clone_from(&from.val);
     }
 
     /// `A[i][j] += x` for `j <= i` inside row `i`'s envelope (the lower triangle; the

@@ -19,6 +19,7 @@ API in particular should be treated as unstable release to release).
 ### Performance
 
 - **Curve fitting no longer finishes sums that cannot matter.** The fitter's search stops at the first run of 8 spans that are all too costly, and to know that, it went on summing the residual of cubics already proven unable to win: 52 % of all points projected, on 30 icons at 512 px. Such a sum is now dropped at once and the question asked again only if the stop depends on it. Paired CPU timing, Quality: 3-7 % less on 35-41 icons at 512 px, 3 % less on 200 at 128 px; Fast unchanged. All 1968 gate traces are byte-identical.
+- **Strokes are looked for while the curves are refitted.** The two do not read each other's result, so with more than one thread they run side by side, and the refit's own tables and normal equations are cheaper to build. On four cores, against the refit without this: 8 % less time at 512 px and 5 % at 128 px (12 icons each); on one, 2 % and nothing. Byte-identical on 382 images in Quality, and on 126 each in Fast, Balanced and with `--editability`.
 
 ### Development
 

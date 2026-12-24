@@ -781,7 +781,7 @@ work cap, `max(2²⁸, 32 per pixel)` units, which is on with a budget too (`MER
 `crates/inkvec-trace/src/gradient/bands.rs:40-71`; [05-gradients.md](05-gradients.md)), and the
 boundary solve stops on its iteration count, and is skipped outright when its band tables
 would pass `max(256 MiB, 32 bytes per pixel)` (`TABLE_BUDGET_FLOOR`, `TABLE_BUDGET_PER_PIXEL`,
-`crates/inkvec-trace/src/boundary_opt/band.rs:852-857`;
+`crates/inkvec-trace/src/boundary_opt/band/tables.rs:9-13`;
 [08-boundary-solve.md](08-boundary-solve.md)). Both caps were set from what images spend,
 "with room, so that it never binds on the gate's" (`bands.rs:42`). Fast mode lists
 `--time-budget` among the options it ignores (`crates/inkvec-cli/src/fast.rs:162`). The two
@@ -959,7 +959,7 @@ let up = if edge > inkvec_trace::color::SOFT_INTAKE_EDGE {
 * min-area `× r²` when the longest side exceeds `R`, else unchanged;
 * lambda `× r` when the longest side exceeds `R` and `r > 1`, else unchanged — through
   `args.lambda_scale`, which `fit_boundaries` multiplies into every boundary's lambda
-  (`crates/inkvec-cli/src/pipeline.rs:691-695`) and the ring repair prices with
+  (`crates/inkvec-cli/src/pipeline.rs:712-716`) and the ring repair prices with
   (`pipeline.rs:895`).
 
 The round trip is not 1 on every native render: it reads 1 for 212 of the 246 screen icons
@@ -1268,7 +1268,7 @@ something other than the image (`layers.rs:62-99`):
 The emitter then paints the recovered layers back to front: the decomposition peels the
 frontmost layer first, and painting in peel order put the front layer underneath
 (`synthetic/stack_overlap`, dE00 0.019 -> 2.90 with `--layers`; `write_layers`,
-`crates/inkvec-cli/src/emit.rs:1318-1335`; see `13-emit.md`). Citations, as the code gives
+`crates/inkvec-cli/src/emit.rs:1303-1320`; see `13-emit.md`). Citations, as the code gives
 them: "Method from" Porter & Duff 1984 (doi:10.1145/800031.808606) and SVG 1.1 §11.7.1; the
 three rules "Not from the literature"; "See also" Richardt et al., EGSR 2014
 (doi:10.1111/cgf.12408).
@@ -1426,7 +1426,7 @@ Since the settings cleanup (CHANGELOG, 0.2.0, *Changed*) the engine reads its en
 | `INKVEC_TOOLS_DIR=<dir>` | the folder holding the packaged SR pre-pass (`inkvec_sr`); when set, the only folder looked in | unset (`tools/` beside the binary or up to three folders above it, then the source checkout) | `crates/inkvec-cli/src/lib.rs:912-922` |
 | `INKVEC_PYTHON=<program>` | the interpreter the packaged SR pre-pass runs with | unset (`python` on Windows, `python3` elsewhere) | `crates/inkvec-sr/src/external.rs:59-68` |
 | `INKVEC_DIAG=1\|json` | structured diagnostic lines on stderr; the intake's are the ICC outcome (`load/icc.rs`) and the soft-intake gate (edge width, ringing, lossy flag) | unset (silent) | `crates/inkvec-trace/src/diag.rs:47-60`; intake lines at `crates/inkvec-trace/src/load/icc.rs:79-147`, `crates/inkvec-trace/src/lib.rs:383-389` |
-| `INKVEC_ALPHADBG` | prints per-face alpha diagnostics and the emitter's face dump to stderr | unset (silent) | `crates/inkvec-cli/src/alpha.rs:1030`, `crates/inkvec-cli/src/emit.rs:636-639` |
+| `INKVEC_ALPHADBG` | prints per-face alpha diagnostics and the emitter's face dump to stderr | unset (silent) | `crates/inkvec-cli/src/alpha.rs:1030`, `crates/inkvec-cli/src/emit.rs:621-624` |
 
 No `INKVEC_*` variable is read in `inkvec-trace/src/load.rs` or `inkvec-trace/src/load/icc.rs`:
 sniffing, the zero-side check, the decode limits, the ICC conversion, the orientation,

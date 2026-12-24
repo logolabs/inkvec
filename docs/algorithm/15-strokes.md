@@ -13,17 +13,18 @@ Cholesky), `bvh.rs` (nearest-piece search), `grid.rs` (bucket grid and ray walks
 (merges, the splits run backwards). The decision and the SVG elements:
 `crates/inkvec-cli/src/ribbons.rs`.
 **Entry points:** `ribbon::fit_face()` (`crates/inkvec-trace/src/ribbon.rs:327`), called per
-candidate face by `ribbons::choose()` (`crates/inkvec-cli/src/ribbons.rs:173`), which
-`ribbons::stage()` (`crates/inkvec-cli/src/ribbons.rs:79`) runs unless
+candidate face by `ribbons::choose()` (`crates/inkvec-cli/src/ribbons.rs:175`), which
+`ribbons::stage()` (`crates/inkvec-cli/src/ribbons.rs:92`) runs unless
 `--no-detect-strokes` / `Options::detect_strokes = false` (`crates/inkvec-cli/src/args.rs:199`,
 `crates/inkvec/src/options.rs:112`) switches it off; for the benchmarks `INKVEC_RIBBONS=0`
 switches it off and `INKVEC_RIBBONS=1` on (`crates/inkvec-cli/src/ribbons.rs:70`).
 **Pipeline position:** Quality mode, colour output only (not `--mode fast`, not
 `--monochrome`): after every boundary is fitted, repaired and mirrored and every face's
-fill and transparency are settled, before the document is written
-(`crates/inkvec-cli/src/pipeline.rs:445`). The emitter drops the faces written as strokes
-from the fill tree and paints the strokes on top (`crates/inkvec-cli/src/emit.rs:181`,
-`write_ribbons`, `crates/inkvec-cli/src/emit.rs:1310`).
+fill and transparency are settled, before the document is written, beside the refit of the
+curves to the pixels ([chapter 16](16-refit.md)), whose result it does not read
+(`crates/inkvec-cli/src/pipeline.rs:426`). The emitter drops the faces written as strokes
+from the fill tree and paints the strokes on top (`crates/inkvec-cli/src/emit.rs:166`,
+`write_ribbons`, `crates/inkvec-cli/src/emit.rs:1295`).
 
 ## What problem this solves
 
@@ -178,14 +179,14 @@ per centreline rather than one compound path costs no numbers (a subpath's move-
 path's) and keeps a reader that walks a path's points as one line from reading the pen
 lifts between strokes as turns.
 
-**Faces that leave with it** (`absorbed_by`, `crates/inkvec-cli/src/ribbons.rs:430`). On an
+**Faces that leave with it** (`absorbed_by`, `crates/inkvec-cli/src/ribbons.rs:432`). On an
 opaque page the inside of a stroked ring is a face of its own, painted the page's colour on
 top of the ring's filled disc. Once the ring is a stroke, that face paints what already
 shows: the face the ring sits in is painted across all of its area underneath. So a child
 the candidate alone encloses, painted exactly the colour of the face the candidate sits in
 (flat, opaque, the same `#rrggbb`), leaves with it, and its outline counts in `k_vanish`.
 The emitter drops it only where its nearest painted ancestor after the drop still has its
-colour and nothing is punched out of it (`crates/inkvec-cli/src/emit.rs:188`). Lucide
+colour and nothing is punched out of it (`crates/inkvec-cli/src/emit.rs:173`). Lucide
 `closed-caption` on white: a black rounded rectangle under a white one (12 parameters)
 becomes one stroked rectangle (7), as the artist drew it.
 

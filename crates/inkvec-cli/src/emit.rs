@@ -126,21 +126,6 @@ impl<'a> ColorDoc<'a> {
     pub(crate) fn with_ribbons(self, ribbons: &'a crate::ribbons::Ribbons) -> ColorDoc<'a> {
         ColorDoc { ribbons, ..self }
     }
-
-    /// The same document with other outlines, where there are any.
-    pub(crate) fn with_outlines(
-        self,
-        outlines: Option<&'a inkvec_trace::boundary_opt::refit::Drawing>,
-    ) -> ColorDoc<'a> {
-        match outlines {
-            Some((fitted, prims)) => ColorDoc {
-                fitted,
-                prims,
-                ..self
-            },
-            None => self,
-        }
-    }
 }
 
 /// How the colour document is written: the output flags that change it.

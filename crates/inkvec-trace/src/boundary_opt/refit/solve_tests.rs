@@ -41,14 +41,14 @@ fn the_pixels_gradient_is_the_difference_quotient() {
         for (l, &i) in part.unknowns.iter().enumerate() {
             work.local[i as usize] = l as u32;
         }
-        let rows = linearise(&mut prob, &params, part, &x, &mut work);
+        let mut rows = Rows::default();
+        linearise(&mut prob, &params, part, &x, &mut work, &mut rows);
         let mut grad = vec![0.0; part.unknowns.len()];
-        let mut from = 0;
-        for (&to, r) in rows.ends.iter().zip(&rows.res) {
-            for (i, v) in rows.idx[from..to].iter().zip(&rows.val[from..to]) {
-                grad[*i as usize] += (0..4).map(|c| v[c] * r[c]).sum::<f64>();
+        for (s, val, r) in rows.pixels() {
+            let set = rows.set(s);
+            for (a, &i) in set.iter().enumerate() {
+                grad[i as usize] += (0..4).map(|c| val[c * set.len() + a] * r[c]).sum::<f64>();
             }
-            from = to;
         }
         for (&i, g) in part.unknowns.iter().zip(&grad) {
             let (i, h) = (i as usize, 1e-5);
@@ -63,6 +63,78 @@ fn the_pixels_gradient_is_the_difference_quotient() {
                 (g - quotient).abs() < 1e-4 * (1.0 + g.abs()),
                 "unknown {i}: {g} against {quotient}"
             );
+        }
+    }
+}
+
+/// The normal equations are the sums over the pixels and the prices that they stand for,
+/// whichever pixels share a set of unknowns and wherever the ordering puts those.
+#[test]
+fn the_normal_equations_are_the_sums() {
+    let n = 7u32;
+    let mut rows = Rows::default();
+    rows.reset(n as usize);
+    let mut plain = (
+        vec![vec![0.0; n as usize]; n as usize],
+        vec![0.0; n as usize],
+    );
+    let order: Vec<u32> = (0..n).map(|i| (i * 3 + 2) % n).collect();
+    let mut add = |row: &[(u32, f64)], r: f64| {
+        for &(i, u) in row {
+            let i = order[i as usize] as usize;
+            plain.1[i] += u * r;
+            for &(j, v) in row {
+                plain.0[i][order[j as usize] as usize] += u * v;
+            }
+        }
+    };
+    let mut k = 0u32;
+    let mut some = || {
+        k += 1;
+        f64::from(k * 7919 % 10_007) / 10_007.0 - 0.5
+    };
+    for p in 0..40u32 {
+        let set: Vec<u32> = (0..1 + p % 4)
+            .map(|a| (p % 5 + a * (1 + p % 2)) % n)
+            .collect();
+        let res: [f64; 4] = std::array::from_fn(|_| some());
+        let mut row: Vec<(u32, [f64; 4])> = Vec::new();
+        // Every unknown in two goes, as from the two pieces either side of a join.
+        for &i in set.iter().chain(&set) {
+            let d: [f64; 4] = std::array::from_fn(|_| some());
+            rows.add(i, d);
+            match row.iter_mut().find(|e| e.0 == i) {
+                Some(e) => (0..4).for_each(|c| e.1[c] += d[c]),
+                None => row.push((i, d)),
+            }
+        }
+        rows.push(res);
+        for c in 0..4 {
+            add(
+                &row.iter().map(|e| (e.0, e.1[c])).collect::<Vec<_>>(),
+                res[c],
+            );
+        }
+    }
+    assert_eq!(rows.ends.len(), 20, "pixels alike share a set");
+    let unit = 0.3;
+    let prices = Prices {
+        rows: vec![vec![(1, 0.5), (6, -0.25)], vec![(3, 1.5)]],
+        values: vec![0.7, -0.2],
+    };
+    for (row, q) in prices.rows.iter().zip(&prices.values) {
+        let root = |e: &(u32, f64)| (e.0, e.1 * f64::sqrt(unit));
+        add(
+            &row.iter().map(root).collect::<Vec<_>>(),
+            q * f64::sqrt(unit),
+        );
+    }
+    let (hess, grad) = normal(&rows, &prices, unit, &order, true);
+    for i in 0..n as usize {
+        assert!((grad[i] - plain.1[i]).abs() < 1e-12, "gradient {i}");
+        for j in 0..=i {
+            let got = hess.get(i, j);
+            assert!((got - plain.0[i][j]).abs() < 1e-12, "{i}, {j}: {got}");
         }
     }
 }

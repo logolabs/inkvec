@@ -39,7 +39,7 @@ use inkvec_trace::{gradient, planar, regroup, trace_bilevel, ColorOptions, Trace
 mod demote;
 mod refit;
 use demote::demote_imperceptible_gradient;
-use refit::{refit_to_pixels, Scene};
+use refit::{refit_to_pixels, together, Scene};
 
 /// The bilevel pipeline (`--bilevel`): the image thresholded to ink and paper, each
 /// contour fitted with straight lines only, and written as one even-odd black path.
@@ -408,9 +408,31 @@ fn finish_color(
         order: &order,
         clear: &alpha.clear,
     };
-    let as_fitted = traced.refit.then(|| {
+    // Stroke detection (on by default, `--no-detect-strokes` off): stroke-drawn faces written
+    // as strokes.
+    let strokes = |fitted: &[FittedPath], prims: &[Option<PrimitiveFit>]| {
+        let drawn = crate::ribbons::Drawn {
+            map: &map,
+            order: &order,
+            fitted,
+            prims,
+            fills: &fills,
+            clear: &alpha.clear,
+            opacity: &alpha.opacity,
+            labels: &traced_labels,
+        };
+        crate::ribbons::stage(args, cfg, fast, drawn)
+    };
+    let ribbons = traced.refit.then(|| {
+        // Strokes are weighed against the outlines on the measured points, which both were
+        // fitted to: so against the outlines as they were fitted, not as the refit leaves
+        // them, and neither has to wait for the other.
+        let (f, p) = (fitted.clone(), prims.clone());
         let drawing = (&mut fitted, &mut prims);
-        refit_to_pixels((img, args, cfg), &scene, drawing, &mut sw)
+        together(
+            || strokes(&f, &p),
+            || refit_to_pixels((img, args, cfg), &scene, drawing, &mut sw),
+        )
     });
     inkvec_core::progress::begin("emit");
 
@@ -439,11 +461,10 @@ fn finish_color(
         h,
         evidence: crate::harmonize::Evidence::kept(&polys, &lambda_scales, cfg),
     };
-    // Stroke detection (on by default, `--no-detect-strokes` off): stroke-drawn faces written as strokes.
-    // They are weighed against the outlines on the measured points, which both were fitted to:
-    // so against the outlines as they were fitted, not as the refit left them.
-    let outlines = doc.with_outlines(as_fitted.as_ref());
-    let ribbons = crate::ribbons::stage(args, cfg, fast, &outlines, &map, &traced_labels);
+    let ribbons = ribbons.unwrap_or_else(|| strokes(&fitted, &prims));
+    if let Some(line) = &ribbons.line {
+        diag::stage(args.quiet, || line.clone());
+    }
     let doc = doc.with_ribbons(&ribbons);
     let (svg, mono_line) = write_document(&doc, &map, &traced_labels, layers, args, fast);
     sw.mark("emit");

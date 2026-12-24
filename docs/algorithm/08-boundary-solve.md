@@ -88,7 +88,7 @@ meeting at a junction share one unknown and move it together. That is what keeps
 partition however far the points move. Unknowns are numbered in edge order, then point
 order, which fixes every summation order downstream.
 
-`band::pin_frame` (`band.rs:1186-1217`) then snaps points lying on the image frame
+`band::pin_frame` (`band.rs:899-922`) then snaps points lying on the image frame
 (within `1e-3` px of `x = −½`, `x = w − ½`, `y = −½` or `y = h − ½`, on an edge against the
 outside) exactly onto it and lets them move only along it. Not from the literature: a
 boundary condition, needed because the coverage accumulation starts from the outside at
@@ -168,13 +168,12 @@ Two details keep the evaluation cheap. Only the pixels holding pieces are render
 one; between two of them the carry is constant, so a stretch of pixels holding no piece is
 summed at once as a quadratic form in the carry vector, `κᵀ(ΣA)κ − 2κᵀ(Σb) + Σc`, from
 per-run prefix sums of the fills fixed at the start (`stretch_energy`, `fill_prefix`;
-`Problem::band_run`, `band.rs:598-695`). Runs are independent, so a band of at least
+`Problem::band_run`, `band.rs:701-786`). Runs are independent, so a band of at least
 `PARALLEL_CELLS` = 16384 pixels is evaluated in parallel with a fixed partition and a fixed
 order of summation, and the result does not depend on the thread count.
 
 The tables those two passes read are filled once, by `fill_colours` and `fill_prefix`
-(`band.rs:1092-1184`), after `band::build` (`band.rs:919-1028`) has found the runs and the
-faces of each: for every run of `len` pixels and the `nf` faces that can appear in it, each
+(`band/tables.rs`), as `tables` finds the runs and the faces of each: for every run of `len` pixels and the `nf` faces that can appear in it, each
 face's colour at each pixel (and its opacity where alpha is a channel), and the run's
 prefix sums, `nf(nf + 1)/2 + nf + 1` of them per pixel. They grow
 as `len · nf²` per run, and `nf` is bounded by nothing but the image (see *The band-table
@@ -185,8 +184,8 @@ line search cannot descend.
 
 ### The band-table budget
 
-`band::build` (`band.rs:919-1028`) counts the tables' bytes run by run as it finds the
-runs, with `table_bytes` (`band.rs:907-917`):
+`tables` (`band/tables.rs:269-353`) counts the tables' bytes run by run as it finds the
+runs, with `table_bytes` (`band/tables.rs:70-74`):
 
 ```rust
 pub(super) fn table_bytes(len: u64, nf: u64, alpha: bool) -> u64 {
@@ -199,22 +198,22 @@ pub(super) fn table_bytes(len: u64, nf: u64, alpha: bool) -> u64 {
 that is `24·nf·len` bytes of colours (three f64 per face per pixel), `8·nf·len` more of
 opacities when alpha is a channel, and `8·(len + 1)·kk` of prefix sums (`kk` per pixel and
 one leading row of zeros), counted in u64 with saturating arithmetic. The budget is
-`table_budget(w, h)` (`band.rs:858-905`):
+`table_budget(w, h)` (`band/tables.rs:58-62`):
 
 ```text
 budget = max(TABLE_BUDGET_FLOOR, TABLE_BUDGET_PER_PIXEL · w · h) = max(256 MiB, 32 B · w · h)
 ```
 
 which is 256 MiB up to about 2900 x 2900 px and 32 bytes a pixel beyond. When the running
-total passes it (`band.rs:981-995`), `build` stops at that run, before any table is
-allocated, and returns `None`; `setup` then returns false (`band.rs:1275-1290`) and
+total passes it (`band/tables.rs:321-324`), `tables` stops at that run, so nothing much larger is
+ever allocated; `setup` then returns false (`band/tables.rs:538-555`) and
 `optimise_alpha_capped` returns `None` (`boundary_opt.rs:668-672`). The solve is skipped and the
 map keeps the boundary `refine_subpixel` and `refine_junctions` measured, as when the solve
 finds nothing to gain. A band of exactly the budget is solved; one byte over is not. The
 count covers the per-run tables, the part that grows with `nf`; the solve's per-pixel
 arrays (one entry per image pixel) are not in it.
 
-Why (`band.rs:864-880`): "On art whose boundaries are dense enough that the band covers
+Why (`band/tables.rs:21-37`): "On art whose boundaries are dense enough that the band covers
 whole rows, a run is a whole row and `nf` is every face the row crosses". One-pixel
 vertical stripes at 512 px made `nf = 513` and asked for a 265 GB prefix table, and the
 process aborted. "What the solve buys on such an image is small (on the stripes it reports
@@ -226,7 +225,7 @@ Not from the literature: "a resource bound on our own data structure. See also: 
 narrow-band level set of D. Adalsteinsson, J. A. Sethian (1995), *A fast level set method
 for propagating interfaces*, J. Comput. Phys. 118, <https://doi.org/10.1006/jcph.1995.1098>,
 whose band is what grows here; the paper bounds the band's width, not the number of regions
-meeting inside it" (`band.rs:896-900`).
+meeting inside it" (`band/tables.rs:53-57`).
 
 Tests (`boundary_opt/band_tests.rs`): `the_table_budget_counts_exactly_what_is_allocated`
 (`boundary_opt/band_tests.rs:90-114`) checks that `table_bytes`, summed over the runs,
@@ -240,17 +239,17 @@ band of exactly the budget is set up and one byte over is refused with nothing s
 sixteenth of the floor.
 
 With `INKVEC_DIAG` set, `build` writes the band's size as a `bopt` line (`band runs=…
-cells=… max_nf=… table_bytes=…`, `band.rs:1021-1026`) and, past the budget, a saturation
-line for `band_table_bytes` marked `AT CAP` and `band over budget at row=… of … max_nf=…:
-solve skipped` (`band.rs:983-993`).
+cells=… max_nf=… table_bytes=…`, `band/tables.rs:412-443`) and, past the budget, a saturation
+line for `band_table_bytes` marked `AT CAP` and `band over its budget of … bytes:
+solve skipped`.
 
 ### Which pixels count
 
-Each band pixel's weight `w_p` is fixed at the start (`band::setup`, `band.rs:1275-1332`):
+Each band pixel's weight `w_p` is fixed at the start (`tables`, `band/tables.rs:269-353`):
 
 - **Zero where the seed is uncertain.** A run whose seed is not a single face with full
-  coverage has weight zero (`band.rs:965-975`).
-- **One everywhere else**, including the pixels where two boundaries meet (`band.rs:1301-1313`).
+  coverage has weight zero (`band/tables.rs:305-315`).
+- **One everywhere else**, including the pixels where two boundaries meet (`band/tables.rs:256-268`).
 
 Pixels holding pieces of two or more boundaries between modelled faces at the start (a
 junction, or both sides of a stroke too thin to have an interior) used to be left out of the
@@ -269,12 +268,12 @@ With alpha (`optimise_alpha` given the source alpha and the faces' opacities), a
 within reach of a boundary whose faces differ in opacity by at least `MIN_CONTRAST` = 2/255
 but in colour by less (white paint on the clear ground, the bands of one fade), and of no
 boundary whose faces differ in colour, also compares the coverage-weighted opacity with the
-source alpha, as a fourth channel (`alpha_channels`, `band.rs:1224-1273`).
+source alpha, as a fourth channel (`contrast`, `band/tables.rs:228-247`).
 
 `setup` also records the starting residual split two ways: the pixels the boundary cuts
 (`data0`, what the prior weights are scaled to) and the rest (`band_norm.1`, the residual
 no boundary can change, which the stopping rule subtracts from the energy it measures
-decreases against; `band.rs:1316-1329`).
+decreases against; `setup_within`).
 
 ### Priors: kink and anchor
 
@@ -298,7 +297,7 @@ so they mean the same thing on a flat two-colour logo and on a crowded emoji.
 
 ### Independent parts
 
-`band::components` (`band.rs:1334-1424`) splits the problem with a union-find: two
+`band::components` (`band.rs:932-1014`) splits the problem with a union-find: two
 boundaries are in one part when they share an unknown (a junction) or when pieces of both
 lie within reach of one band run. The energy is exactly the sum of the parts' energies
 (each run belongs to one part), so each part is minimised on its own and stops when *it*
@@ -442,10 +441,10 @@ reference the tests compare the join with (`folds.rs:121-131`).
 | `GRID_LIMIT` | 1e9 px | `boundary_opt.rs:224` | largest coordinate whose gridlines `crossings` walks; a segment past it contributes no crossings | "far inside the range where `m += 1.0` is exact, and far outside any image" |
 | `GRID_MAX_SPAN` | 2²⁰ gridlines | `boundary_opt.rs:228` | most gridlines `crossings` walks along one axis of one segment | a segment inside the image crosses at most its width or height |
 | `REACH` | 1 px | `band.rs:71` | band width round the pixels the start crosses | follows from `MAX_TOTAL` |
-| `PARALLEL_CELLS` | 16384 band pixels | `band.rs:151` | below it the runs are evaluated on one thread (the result is the same either way) | none |
-| `TABLE_BUDGET_FLOOR` | 256 MiB | `band.rs:852` | floor of the band-table budget `max(TABLE_BUDGET_FLOOR, TABLE_BUDGET_PER_PIXEL · w · h)`; past the budget the solve is skipped | measured: 11 times the gate's largest table (22.2 MB), 2.4 times the largest of 772 stress images (106 MB); the pathological class starts at 116 MB |
-| `TABLE_BUDGET_PER_PIXEL` | 32 bytes a pixel | `band.rs:856` | growth of the budget above its floor (binds above about 2900 x 2900 px) | lets an uncapped 8192 px trace keep twice the masthead's 14 bytes a pixel |
-| frame snap | 1e-3 px | `band.rs:1196` | how close to a frame line a point of a frame edge is snapped onto it and pinned | none |
+| `PARALLEL_CELLS` | 16384 band pixels | `band.rs:149` | below it the runs are evaluated on one thread (the result is the same either way) | none |
+| `TABLE_BUDGET_FLOOR` | 256 MiB | `band/tables.rs:9` | floor of the band-table budget `max(TABLE_BUDGET_FLOOR, TABLE_BUDGET_PER_PIXEL · w · h)`; past the budget the solve is skipped | measured: 11 times the gate's largest table (22.2 MB), 2.4 times the largest of 772 stress images (106 MB); the pathological class starts at 116 MB |
+| `TABLE_BUDGET_PER_PIXEL` | 32 bytes a pixel | `band/tables.rs:13` | growth of the budget above its floor (binds above about 2900 x 2900 px) | lets an uncapped 8192 px trace keep twice the masthead's 14 bytes a pixel |
+| frame snap | 1e-3 px | `band.rs:901` | how close to a frame line a point of a frame edge is snapped onto it and pinned | none |
 | `MEMORY` | 3 | `lbfgs.rs:102` | L-BFGS pairs kept | measured: 3 did as well as 7, 15 or 30 with the Armijo search; with the Wolfe search 7 read −4.26 % against −4.37 % for 3 at 512 px |
 | `MAX_ITERS` | 64 | `lbfgs.rs:110` | iterations per independent part | measured: −4.15 % dE00 at 512 px and −6.35 % at 128 px against −4.37 % and −8.40 % at 128 iterations; whole trace 1.13× v0.2.5 at 512 px against 1.28–1.30× |
 | `FUNC_TOL` | 1e-7 | `lbfgs.rs:116` | stop a part on a relative decrease, of the whole problem's changeable energy at the start | measured: against a part-relative 1e-6, a quarter as many parts run to the cap, −4.35 % against −4.13 % at 512 px |
@@ -513,7 +512,7 @@ Whole-trace times are equal within noise. Fast mode is untouched (246/246 byte-i
 ### Band-table sizes
 
 Largest band tables per image, measured 2026-10-02 with `INKVEC_DIAG` (the `table_bytes`
-of the largest solve per image; `band.rs:884-894`), against the 256 MiB floor:
+of the largest solve per image; `band/tables.rs:39-51`), against the 256 MiB floor:
 
 | set | largest tables |
 |---|---|
@@ -526,7 +525,7 @@ of the largest solve per image; `band.rs:884-894`), against the 256 MiB floor:
 | 772 non-pathological images of the r2-inputs stress set | 106 MB (a 4x bicubic upscale of a dense wordmark at 512 x 313 px) |
 
 The pathological class (measured 2026-10-02 by the r2-inputs research, `bandstats.py`;
-`band.rs:866-875`): one-pixel vertical stripes at 512 px, `nf = 513`, a 265 GB prefix
+`band/tables.rs:26-30`): one-pixel vertical stripes at 512 px, `nf = 513`, a 265 GB prefix
 table asked for (the process aborted on a 34.7 GB allocation after 19.7 GB of working set);
 a 512 px pixel checkerboard 398 MB (`nf = 259`); a baked grey-and-white "transparency"
 checkerboard behind an icon 116–711 MB; a 3.5x nearest-neighbour upscale of a wordmark
@@ -626,7 +625,7 @@ removed and why, is [`docs/internal/env-vars.md`](../internal/env-vars.md).
 |---|---|---|
 | `INKVEC_BOPT` | on | read in `boundary_opt.rs:606` (`env::switch`): `0` disables the whole stage |
 | `INKVEC_BOPTDBG` | off | read in `boundary_opt.rs:645` (`env::flag`): per-iteration `eprintln!` of step, line-search trials, energy, relative decrease, largest move and projected gradient (`lbfgs.rs:273-275`), a line when a part stops on its projected gradient (`lbfgs.rs:247-250`), plus the fold guard's rounds, the edges it backed off and the share of the displacement kept (`boundary_opt.rs:781-786`) |
-| `INKVEC_DIAG` | off | the crate's diagnostics (`diag.rs`); this stage writes the band's size (`bopt` `band runs=… cells=… max_nf=… table_bytes=…`) and, past the table budget, a `band_table_bytes` line marked `AT CAP` and `band over budget … solve skipped` (`band.rs:983-993`, `band.rs:1021-1026`) |
+| `INKVEC_DIAG` | off | the crate's diagnostics (`diag.rs`); this stage writes the band's size (`bopt` `band runs=… cells=… max_nf=… table_bytes=…`) and, past the table budget, a `band_table_bytes` line marked `AT CAP` and `band over budget … solve skipped` (`band/tables.rs:412-443`) |
 
 The former `INKVEC_BOPT_ITERS`, `INKVEC_BOPT_MS`, `INKVEC_BOPT_KINK`,
 `INKVEC_BOPT_ANCHOR`, `INKVEC_BOPT_JUNC`, `INKVEC_BOPT_CHUNKS`, `INKVEC_BOPT_CELLS` and

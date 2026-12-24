@@ -39,16 +39,15 @@ pub(super) struct Scene<'a> {
 /// Fit the finished drawing to the image it was traced from: move its numbers to where it
 /// renders closest ([`inkvec_trace::boundary_opt::refit`]: same segments, same joins, same
 /// count), then give stretches of it other pieces where the pixels are worth the numbers
-/// (`refit::pieces`). Returns the drawing as it was.
+/// (`refit::pieces`).
 pub(super) fn refit_to_pixels(
     (img, args, cfg): (&inkvec_trace::Rgba, &Args, &FitConfig),
     scene: &Scene,
     (fitted, prims): (&mut Vec<FittedPath>, &mut Vec<Option<PrimitiveFit>>),
     sw: &mut inkvec_trace::Stopwatch,
-) -> inkvec_trace::boundary_opt::refit::Drawing {
+) {
     use inkvec_trace::boundary_opt::refit;
     inkvec_core::progress::begin("refit");
-    let as_fitted = (fitted.clone(), prims.clone());
     // The image as the trace saw it.
     let rgb = img.composited([1.0, 1.0, 1.0]);
     let models: Vec<gradient::FillModel> = scene.fills.iter().map(|f| f.model.clone()).collect();
@@ -87,5 +86,20 @@ pub(super) fn refit_to_pixels(
         });
     }
     sw.mark("pieces");
-    as_fitted
+}
+
+/// Run `here` on this thread and `beside` on rayon's workers at the same time, or one after
+/// the other where there is only one of them. `here` keeps the thread, and with it the
+/// progress and the stage sink installed on it, which `rayon::join` would leave behind.
+pub(super) fn together<T: Send>(beside: impl FnOnce() -> T + Send, here: impl FnOnce()) -> T {
+    if rayon::current_num_threads() < 2 {
+        here();
+        return beside();
+    }
+    let mut out = None;
+    rayon::in_place_scope(|s| {
+        s.spawn(|_| out = Some(beside()));
+        here();
+    });
+    out.expect("the scope ends when what it spawned has")
 }

@@ -28,7 +28,7 @@ front end; shares stages 01, 06, 07, 10 and 13; skips 08 (the boundary solve,
 `lib.rs:1141`, `boundary_opt::optimise_for` at `boundary_opt.rs:593-611`; balanced runs it,
 capped at eight iterations, §8) and 09 (decode, `lib.rs:1152`); and replaces 11 (curve fitting) with its own
 fitter, without 12 (repair) or shape harmonization (`repair_fits`,
-`crates/inkvec-cli/src/pipeline.rs:858`; `emit_options`, `pipeline.rs:526-537`).
+`crates/inkvec-cli/src/pipeline.rs:879`; `emit_options`, `pipeline.rs:526-537`).
 
 ## What problem this solves
 
@@ -966,7 +966,7 @@ the parallel pass would take it off the critical path, but needs 8 bytes per adm
 
 **What it computes.** The SVG document, from the fitted paths, the faces' fills and the
 palette: shared with Quality and documented in `13-emit.md`. Fast turns shape harmonization
-off (`emit_options`, `crates/inkvec-cli/src/pipeline.rs:532-543`). An image traced with its
+off (`emit_options`, `crates/inkvec-cli/src/pipeline.rs:553-564`). An image traced with its
 transparency keeps the native-alpha model: inks carry an opacity and the clear ground is an
 ink of its own (`fast/front.rs:14-16`).
 
@@ -1047,7 +1047,7 @@ for 15 % more engine time than 4; 16 buys another 2 points of dE00 and 3 of turn
 24 %. The cap is 8 (`48b0d05`).
 
 **Plumbing.** The cap is a parameter at the solve's call boundary, so the solve itself is
-untouched: `boundary_opt::optimise_alpha_capped` (`crates/inkvec-trace/src/boundary_opt.rs:613-634`)
+untouched: `boundary_opt::optimise_alpha_capped` (`crates/inkvec-trace/src/boundary_opt.rs:633-654`)
 is `optimise_alpha` with `max_iters`, which `lbfgs::descend` clamps to its own ceiling and hands
 to the per-part loop (`boundary_opt/lbfgs.rs:156-171`, `:238`); `None` is `optimise_alpha` bit for
 bit (`boundary_opt/cap_tests.rs`). `ColorOptions::boundary_iters`

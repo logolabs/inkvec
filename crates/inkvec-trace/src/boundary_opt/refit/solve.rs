@@ -93,7 +93,8 @@ const HELD: u32 = u32::MAX;
 /// Buffers shared by the parts.
 pub(super) struct Work {
     pub pos: Vec<Point>,
-    /// Per renderer vertex, its derivative entries' range in `rows`.
+    /// Per renderer vertex, its derivative entries' range in `rows`, whose unknowns are
+    /// numbered as in the part.
     span: Vec<(u32, u32)>,
     rows: Vec<Entry>,
     /// Per unknown, its index in the part being solved, or [`HELD`].
@@ -101,6 +102,7 @@ pub(super) struct Work {
     scratch: BandScratch,
     pub chain: Vec<Point>,
     ends: Vec<u32>,
+    pixels: Rows,
 }
 
 impl Work {
@@ -113,18 +115,111 @@ impl Work {
             scratch: BandScratch::default(),
             chain: Vec::new(),
             ends: Vec::new(),
+            pixels: Rows::default(),
         }
     }
 }
 
-/// The pixels' rows of the Jacobian: `idx[k]`, `val[k]` for `k` in each row's range, and the
-/// residuals.
+/// The pixels' rows of the Jacobian and their residuals.
+///
+/// A pixel's row has an entry for each unknown its curves hang on, and many pixels hang on the
+/// same ones in the same order: those share a set, so that whatever only depends on which
+/// unknowns there are is worked out once a set.
 #[derive(Default)]
 struct Rows {
-    idx: Vec<u32>,
-    val: Vec<[f64; 4]>,
+    /// The sets, one after another, and where each ends.
+    sets: Vec<u32>,
     ends: Vec<usize>,
+    /// Per pixel, its set.
+    of: Vec<u32>,
+    /// Per pixel, the derivatives of red by each unknown of its set, then of green, blue and
+    /// the opacity.
+    val: Vec<f64>,
     res: Vec<[f64; 4]>,
+    /// Per unknown, the last set that begins with it, and per set, the one before it that
+    /// begins with the same: where to look for a set.
+    last: Vec<u32>,
+    older: Vec<u32>,
+    /// The pixel at hand: its unknowns, their derivatives, and where each unknown is.
+    set: Vec<u32>,
+    by: Vec<[f64; 4]>,
+    slot: Vec<u32>,
+}
+
+impl Rows {
+    /// Forget the pixels; `n` unknowns.
+    fn reset(&mut self, n: usize) {
+        self.sets.clear();
+        self.ends.clear();
+        self.of.clear();
+        self.val.clear();
+        self.res.clear();
+        self.older.clear();
+        for v in [&mut self.last, &mut self.slot] {
+            v.clear();
+            v.resize(n, u32::MAX);
+        }
+    }
+
+    /// Set number `s`.
+    fn set(&self, s: usize) -> &[u32] {
+        &self.sets[s.checked_sub(1).map_or(0, |p| self.ends[p])..self.ends[s]]
+    }
+
+    fn all_sets(&self) -> impl Iterator<Item = &[u32]> {
+        (0..self.ends.len()).map(|s| self.set(s))
+    }
+
+    /// Add to the pixel at hand's derivative by unknown `i`.
+    fn add(&mut self, i: u32, d: [f64; 4]) {
+        let at = self.slot[i as usize] as usize;
+        if let Some(by) = self.by.get_mut(at) {
+            for (o, d) in by.iter_mut().zip(d) {
+                *o += d;
+            }
+        } else {
+            self.slot[i as usize] = self.set.len() as u32;
+            self.set.push(i);
+            self.by.push(d);
+        }
+    }
+
+    /// Done with the pixel at hand.
+    fn push(&mut self, res: [f64; 4]) {
+        let Some(&first) = self.set.first() else {
+            return;
+        };
+        let mut s = self.last[first as usize];
+        while s != u32::MAX && self.set(s as usize) != self.set {
+            s = self.older[s as usize];
+        }
+        if s == u32::MAX {
+            s = self.ends.len() as u32;
+            self.older.push(self.last[first as usize]);
+            self.last[first as usize] = s;
+            self.sets.extend_from_slice(&self.set);
+            self.ends.push(self.sets.len());
+        }
+        self.of.push(s);
+        self.res.push(res);
+        for c in 0..4 {
+            self.val.extend(self.by.iter().map(|d| d[c]));
+        }
+        for i in self.set.drain(..) {
+            self.slot[i as usize] = u32::MAX;
+        }
+        self.by.clear();
+    }
+
+    /// The pixels: each one's set, derivatives and residual.
+    fn pixels(&self) -> impl Iterator<Item = (usize, &[f64], &[f64; 4])> {
+        let mut at = 0;
+        self.of.iter().zip(&self.res).map(move |(&s, r)| {
+            let from = at;
+            at += 4 * self.set(s as usize).len();
+            (s as usize, &self.val[from..at], r)
+        })
+    }
 }
 
 /// The half sum of squared residuals of the part's pixels with its edges' chains at
@@ -200,27 +295,44 @@ fn priors(params: &Params, part: &Part, x: &[f64]) -> f64 {
     turns + legs + anchor
 }
 
-/// Linearise the pixels at `x`.
-fn linearise(prob: &mut Problem, params: &Params, part: &Part, x: &[f64], work: &mut Work) -> Rows {
+/// Linearise the pixels at `x`, into `out`.
+fn linearise(
+    prob: &mut Problem,
+    params: &Params,
+    part: &Part,
+    x: &[f64],
+    work: &mut Work,
+    out: &mut Rows,
+) {
     work.rows.clear();
     for &k in &part.active.edges {
         let k = k as usize;
         work.chain.clear();
         work.ends.clear();
-        let mut from = work.rows.len() as u32;
+        // The derivatives by the unknowns that move, numbered as they are in the part.
+        let (mut at, mut to) = (work.rows.len(), work.rows.len());
         params.linear(k, x, &mut work.chain, &mut work.rows, &mut work.ends);
-        for (&v, &to) in prob.vars.var[k].iter().zip(&work.ends) {
-            work.span[v as usize] = (from, to);
-            from = to;
+        for (&v, &end) in prob.vars.var[k].iter().zip(&work.ends) {
+            let from = to;
+            while at < end as usize {
+                let (i, ex, ey) = work.rows[at];
+                let i = work.local[i as usize];
+                if i != HELD {
+                    work.rows[to] = (i, ex, ey);
+                    to += 1;
+                }
+                at += 1;
+            }
+            work.span[v as usize] = (from as u32, to as u32);
         }
+        work.rows.truncate(to);
         place(prob.vars, k, work);
     }
     prob.bucket_band(&work.pos);
-    let mut out = Rows::default();
-    let (pos, span, rows, local) = (&work.pos, &work.span, &work.rows, &work.local);
+    out.reset(part.unknowns.len());
+    let (pos, span, rows) = (&work.pos, &work.span, &work.rows);
     let band = prob.band.as_ref().expect("the band is set up");
     prob.visit_cut(band, |res, pieces| {
-        let from = out.idx.len();
         for (pc, dc) in pieces {
             let (va, vb) = match (pc.from_prov, pc.to_prov) {
                 (Prov::CrossV { a, b, .. } | Prov::CrossH { a, b, .. }, _)
@@ -244,28 +356,12 @@ fn linearise(prob: &mut Problem, params: &Params, part: &Part, x: &[f64], work: 
                 let (s, e) = span[v];
                 for &(i, ex, ey) in &rows[s as usize..e as usize] {
                     let q = w * (nx * ex + ny * ey);
-                    let i = local[i as usize];
-                    if i == HELD {
-                        continue;
-                    }
-                    let add = [q * dc[0], q * dc[1], q * dc[2], q * dc[3]];
-                    if let Some(j) = out.idx[from..].iter().position(|&o| o == i) {
-                        for (o, a) in out.val[from + j].iter_mut().zip(add) {
-                            *o += a;
-                        }
-                    } else {
-                        out.idx.push(i);
-                        out.val.push(add);
-                    }
+                    out.add(i, [q * dc[0], q * dc[1], q * dc[2], q * dc[3]]);
                 }
             }
         }
-        if out.idx.len() > from {
-            out.ends.push(out.idx.len());
-            out.res.push(res);
-        }
+        out.push(res);
     });
-    out
 }
 
 /// A reverse Cuthill–McKee ordering of `n` unknowns coupled by `rows` and `joins`:
@@ -277,15 +373,7 @@ fn ordering(n: usize, rows: &Rows, joins: &[Vec<(u32, f64)>]) -> Vec<u32> {
             adj[i as usize].extend(set.iter().copied().filter(|&j| j != i));
         }
     };
-    let (mut from, mut last) = (0, 0..0);
-    for &to in &rows.ends {
-        // Neighbouring pixels mostly see the same curves.
-        if rows.idx[last.clone()] != rows.idx[from..to] {
-            couple(&rows.idx[from..to]);
-            last = from..to;
-        }
-        from = to;
-    }
+    rows.all_sets().for_each(&mut couple);
     for j in joins {
         let set: Vec<u32> = j.iter().map(|e| e.0).collect();
         couple(&set);
@@ -372,49 +460,106 @@ impl Prices {
     }
 }
 
+/// `out[i] = u[0]·of[0][i] + u[1]·of[1][i] + …` over the first `C` channels.
+#[inline(always)]
+fn products<const C: usize>(u: [f64; C], of: [&[f64]; C], out: &mut [f64]) {
+    let n = out.len();
+    let of = of.map(|v| &v[..n]);
+    for (i, o) in out.iter_mut().enumerate() {
+        let mut sum = u[0] * of[0][i];
+        for c in 1..C {
+            sum += u[c] * of[c][i];
+        }
+        *o = sum;
+    }
+}
+
+/// Add the pixels' `JᵀJ` and `Jᵀr`, over the first `C` channels (the others hold zeros).
+/// `cells` holds, for each set from where `at` says, where in the matrix each pair of its
+/// unknowns goes.
+fn pixels<const C: usize>(
+    rows: &Rows,
+    order: &[u32],
+    (cells, at): (&[u32], &[usize]),
+    hess: &mut Skyline,
+    grad: &mut [f64],
+) {
+    let mut row: Vec<f64> = Vec::new();
+    for (s, val, r) in rows.pixels() {
+        let set = rows.set(s);
+        let m = set.len();
+        let of: [&[f64]; C] = std::array::from_fn(|c| &val[c * m..(c + 1) * m]);
+        let res: [f64; C] = std::array::from_fn(|c| r[c]);
+        row.resize(m.max(row.len()), 0.0);
+        let mut to = &cells[at[s]..];
+        for (a, &i) in set.iter().enumerate() {
+            let u: [f64; C] = std::array::from_fn(|c| of[c][a]);
+            let mut g = u[0] * res[0];
+            for c in 1..C {
+                g += u[c] * res[c];
+            }
+            grad[order[i as usize] as usize] += g;
+            products(u, of, &mut row[..=a]);
+            let (own, rest) = to.split_at(a + 1);
+            to = rest;
+            hess.add_at(own, &row[..=a]);
+        }
+    }
+}
+
 /// The normal equations of the pixels and the prices (`unit` squared residuals to a nat), in
-/// the ordering's places: `JᵀJ` and `Jᵀr`.
-fn normal(rows: &Rows, prices: &Prices, unit: f64, order: &[u32]) -> (Skyline, Vec<f64>) {
+/// the ordering's places: `JᵀJ` and `Jᵀr`. `alpha` is whether the opacity is a channel.
+fn normal(
+    rows: &Rows,
+    prices: &Prices,
+    unit: f64,
+    order: &[u32],
+    alpha: bool,
+) -> (Skyline, Vec<f64>) {
     let n = order.len();
+    let place = |i: u32| order[i as usize] as usize;
     let mut first: Vec<usize> = (0..n).collect();
-    let mut widen = |set: &mut dyn Iterator<Item = u32>| {
-        let places: Vec<usize> = set.map(|i| order[i as usize] as usize).collect();
+    let mut widen = |set: &mut dyn Iterator<Item = u32>, places: &mut Vec<usize>| {
+        places.clear();
+        places.extend(set.map(place));
         if let Some(&lo) = places.iter().min() {
-            for p in places {
+            for &p in places.iter() {
                 first[p] = first[p].min(lo);
             }
         }
     };
-    let mut from = 0;
-    for &to in &rows.ends {
-        widen(&mut rows.idx[from..to].iter().copied());
-        from = to;
+    let mut places = Vec::new();
+    for set in rows.all_sets() {
+        widen(&mut set.iter().copied(), &mut places);
     }
     for t in &prices.rows {
-        widen(&mut t.iter().map(|e| e.0));
+        widen(&mut t.iter().map(|e| e.0), &mut places);
     }
     let mut hess = Skyline::zeros(first);
     let mut grad = vec![0.0; n];
-    let mut from = 0;
-    for (&to, r) in rows.ends.iter().zip(&rows.res) {
-        let (idx, val) = (&rows.idx[from..to], &rows.val[from..to]);
-        for (a, (&i, u)) in idx.iter().zip(val).enumerate() {
-            let pi = order[i as usize] as usize;
-            grad[pi] += u[0] * r[0] + u[1] * r[1] + u[2] * r[2] + u[3] * r[3];
-            for (&j, v) in idx[..=a].iter().zip(val) {
-                let pj = order[j as usize] as usize;
-                let h = u[0] * v[0] + u[1] * v[1] + u[2] * v[2] + u[3] * v[3];
-                hess.add(pi.max(pj), pi.min(pj), h);
-            }
+    let (mut cells, mut at) = (Vec::new(), Vec::with_capacity(rows.ends.len()));
+    for set in rows.all_sets() {
+        at.push(cells.len());
+        for (a, &i) in set.iter().enumerate() {
+            let pi = place(i);
+            cells.extend(set[..=a].iter().map(|&j| {
+                let pj = place(j);
+                hess.at(pi.max(pj), pi.min(pj)) as u32
+            }));
         }
-        from = to;
+    }
+    let to = (&cells[..], &at[..]);
+    if alpha {
+        pixels::<4>(rows, order, to, &mut hess, &mut grad);
+    } else {
+        pixels::<3>(rows, order, to, &mut hess, &mut grad);
     }
     for (t, &q) in prices.rows.iter().zip(&prices.values) {
         for (a, &(i, u)) in t.iter().enumerate() {
-            let pi = order[i as usize] as usize;
+            let pi = place(i);
             grad[pi] += unit * u * q;
             for &(j, v) in &t[..=a] {
-                let pj = order[j as usize] as usize;
+                let pj = place(j);
                 hess.add(pi.max(pj), pi.min(pj), unit * u * v);
             }
         }
@@ -440,11 +585,13 @@ pub(super) fn solve(
     }
     let mut unit = 0.0;
     let mut order: Vec<u32> = Vec::new();
+    let mut rows = std::mem::take(&mut work.pixels);
+    let mut damped = Skyline::zeros(Vec::new());
     let mut mu = 1e-3;
     let mut current = 0.0;
     let mut out = Outcome::default();
     for step in 0..steps {
-        let rows = linearise(prob, params, part, x, work);
+        linearise(prob, params, part, x, work, &mut rows);
         let prices = Prices::new(params, part, x, &work.local);
         if step == 0 {
             let sum: f64 = rows.res.iter().flat_map(|r| r.iter().map(|v| v * v)).sum();
@@ -459,7 +606,7 @@ pub(super) fn solve(
                 break;
             }
         }
-        let (mut hess, mut grad) = normal(&rows, &prices, unit, &order);
+        let (mut hess, mut grad) = normal(&rows, &prices, unit, &order, prob.alpha.is_some());
         for (l, &i) in part.unknowns.iter().enumerate() {
             let (p, i) = (order[l] as usize, i as usize);
             let d2 = params.scale[i] * params.scale[i];
@@ -469,7 +616,7 @@ pub(super) fn solve(
         let keep: Vec<f64> = part.unknowns.iter().map(|&i| x[i as usize]).collect();
         let mut gained = None;
         for _ in 0..8 {
-            let mut damped = hess.clone();
+            damped.copy_from(&hess);
             for p in 0..n {
                 damped.add_diag(p, mu * hess.diag(p));
             }
@@ -500,6 +647,7 @@ pub(super) fn solve(
             _ => break,
         }
     }
+    work.pixels = rows;
     // The next part starts from clean tables: a stretch shares edges and unknowns with others.
     for &i in &part.unknowns {
         work.local[i as usize] = HELD;

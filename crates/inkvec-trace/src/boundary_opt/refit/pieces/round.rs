@@ -35,7 +35,7 @@ impl View {
         let chains = chain_map(map, &params, &written.0, &written.1);
         let vars = build_vars(&chains);
         let mut prob = Problem::new(&chains, &vars, target.rgb, target.fills, target.alpha);
-        if !band::setup(&mut prob) {
+        if !band::setup_pixels(&mut prob) {
             return None;
         }
         let at = &vars.start;
@@ -347,11 +347,10 @@ impl<'a, 'b> Bench<'a, 'b> {
     fn settle(
         &mut self,
         i: usize,
-        e: &Edit,
-        at: &Range<usize>,
+        part: Part,
+        (e, at): (&Edit, &Range<usize>),
         was: (&Drawing, &View),
     ) -> Option<Part> {
-        let part = self.stretch(e.edge, at);
         let before: Vec<f64> = part.unknowns.iter().map(|&i| self.x[i as usize]).collect();
         self.prob.active = Some(part.active.clone());
         solve::solve(
@@ -411,15 +410,21 @@ impl Desk<'_> {
         let chains = chain_map(map, &params, &trial.0, &trial.1);
         let vars = build_vars(&chains);
         let mut prob = Problem::new(&chains, &vars, target.rgb, target.fills, target.alpha);
-        if !band::setup(&mut prob) {
+        if !band::setup_pixels(&mut prob) {
             return None;
         }
         let mut bench = Bench::new(self, &params, &mut prob)?;
-        let mut parts: Vec<Option<Part>> = edits
+        let stretches: Vec<Part> = edits
             .iter()
             .zip(&at)
+            .map(|(e, at)| bench.stretch(e.edge, at))
+            .collect();
+        let runs = stretches.iter().flat_map(|p| p.active.runs.iter().copied());
+        band::fill_prefix(bench.prob, runs);
+        let mut parts: Vec<Option<Part>> = stretches
+            .into_iter()
             .enumerate()
-            .map(|(i, (e, at))| bench.settle(i, e, at, (cur, was)))
+            .map(|(i, part)| bench.settle(i, part, (&edits[i], &at[i]), (cur, was)))
             .collect();
         let mut x = bench.x;
         // What each gained on its own it has to gain among the others; every time round one is

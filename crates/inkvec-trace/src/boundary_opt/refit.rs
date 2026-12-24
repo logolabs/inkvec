@@ -241,11 +241,13 @@ fn refit_some(
     let chains = chain_map(map, &params, &old.0, &old.1);
     let vars = build_vars(&chains);
     let mut prob = Problem::new(&chains, &vars, target.rgb, target.fills, target.alpha);
-    if !band::setup(&mut prob) {
+    if !band::setup_pixels(&mut prob) {
         return None;
     }
     let mut parts = parts(&prob, &params);
     parts.retain(|p| p.edges().any(&of));
+    let runs = parts.iter().flat_map(|p| p.active.runs.iter().copied());
+    band::fill_prefix(&mut prob, runs);
     let trial = Trial {
         twins: Twins::new(&parts, ne, target.symmetry),
         seg_edge: folds::segment_edges(&chains, &vars),

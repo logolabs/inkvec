@@ -170,7 +170,7 @@ No name from an unmerged research branch is listed: only what the code in this t
 | `INKVEC_LAYERS` | flag | off | was crates/inkvec-cli/src/alpha.rs:639 | docs/algorithm/01-intake.md | duplicate of `--layers`. |
 | `INKVEC_LAYER_SIGMA` | number (levels) | 3.0 | was crates/inkvec-cli/src/alpha.rs:668 | docs/algorithm/01-intake.md | `LAYER_SIGMA_SRGB`. |
 | `INKVEC_MATTE` | text | auto | was crates/inkvec-cli/src/alpha.rs:329 | docs/algorithm/01-intake.md | forced the compositing matte; see (c). |
-| `INKVEC_MERGE_BREAK` | number | 2.0 | was crates/inkvec-fit/src/merge.rs:93 | docs/algorithm/11-fitting.md, docs/algorithm/constants.md | now `merge::BREAK_PARAMS` (it was already the default). |
+| `INKVEC_MERGE_BREAK` | number | 2.0 | was crates/inkvec-fit/src/merge.rs:99 | docs/algorithm/11-fitting.md, docs/algorithm/constants.md | now `merge::BREAK_PARAMS` (it was already the default). |
 | `INKVEC_MIN_CONTRAST` | number | 1.0 | was crates/inkvec-trace/src/gradient.rs:1342 | docs/algorithm/05-gradients.md | gradient contrast floor scale. |
 | `INKVEC_NATIVE_GROUND` | number | 0.5 | was crates/inkvec-trace/src/native.rs:83 | nothing | now `native::SECOND_GROUND`. |
 | `INKVEC_NOISE_MEDIAN` | flag | off | was crates/inkvec-trace/src/coverage.rs:260 | nothing | old median noise estimator; the regression test now reads it directly. |
@@ -189,7 +189,7 @@ No name from an unmerged research branch is listed: only what the code in this t
 | `INKVEC_SIGMA_FLAT` | number | unset | was crates/inkvec-trace/src/contour.rs:335 | nothing | flat-sigma experiment; the measurement is kept as a comment in contour.rs. |
 | `INKVEC_SIGMA_FLOOR` | number | 0.0 | was crates/inkvec-trace/src/contour.rs:356 | docs/algorithm/07-subpixel.md | now `contour::SIGMA_FLOOR`. |
 | `INKVEC_SIGMA_SCALE` | number | `MEASURED_SIGMA_SCALE` | was crates/inkvec-trace/src/lib.rs:543 | nothing | measured-noise scale; constant. |
-| `INKVEC_SMOOTH` | number | 0.0 | was crates/inkvec-fit/src/merge.rs:82 | nothing | now `merge::SMOOTH_SLACK`. |
+| `INKVEC_SMOOTH` | number | 0.0 | was crates/inkvec-fit/src/merge.rs:88 | nothing | now `merge::SMOOTH_SLACK`. |
 | `INKVEC_SMOOTH_FRACTION` | number | 0.5 | was crates/inkvec-trace/src/gradient/regions.rs:38 | nothing | now `SMOOTH_FRACTION`. |
 | `INKVEC_SMOOTH_STEP` | number | 3.0 | was crates/inkvec-trace/src/gradient/regions.rs:29 | nothing | now `SMOOTH_STEP`. |
 | `INKVEC_STROKE_TOL` | number | `STROKE_TOL` | was crates/inkvec-cli/src/emit.rs:262 | nothing | annulus-to-stroke tolerance. |

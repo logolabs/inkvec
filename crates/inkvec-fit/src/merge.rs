@@ -69,6 +69,11 @@
 //! process CPU -7 % at 128 px (246 icons, sums), `fit_dp` -4 % and CPU -4 % at 512 px
 //! (51 images); the repair stage, which runs the same pass on refitted rings, -19 % at
 //! 128 px.
+//!
+//! A third module saves whole searches: `hopeless` asks, for about a fourteenth of a
+//! search's time, whether any cubic could come near what the merge needs, and a third of all
+//! runs are turned down there. 7.5 % fewer instructions per trace at 128 px (16 icons) and
+//! 5.1 % at 512 px (10 icons); byte-identical on 1,181 images.
 
 use inkvec_core::math::DetMath;
 use inkvec_core::{Point, Polyline, Vec2};
@@ -77,6 +82,7 @@ use crate::curves::{cubic_self_intersects, eval_cubic, Segment};
 use crate::{FitConfig, FittedPath, PARAMS_LINE};
 
 mod grid;
+mod hopeless;
 mod residual;
 
 pub use residual::chi2;
@@ -159,80 +165,9 @@ use crate::multimodel::MAX_ARM;
 /// `None` for a zero-length chord, fewer than two interior points, a contour of zero
 /// length, or when no admissible cubic was found.
 pub fn free_cubic(poly: &Polyline, a: usize, b: usize, p0: Point, p3: Point) -> Option<[Point; 4]> {
-    free_cubic_scored(poly, a, b, p0, p3).map(|(c, _)| c)
-}
-
-/// [`free_cubic`], also returning the cubic's residual, `chi2(&cubic, poly, a, b)` bit for
-/// bit: the search's last best score is exactly that call on exactly that cubic, so the
-/// merge need not compute it a second time.
-fn free_cubic_scored(
-    poly: &Polyline,
-    a: usize,
-    b: usize,
-    p0: Point,
-    p3: Point,
-) -> Option<([Point; 4], f64)> {
-    let chord = p0.dist(p3);
-    if chord <= 1e-9 || b <= a + 1 {
-        return None;
-    }
-    // Where the contour leaves and arrives, as the centre of the search.
-    let d0 = {
-        let q = poly.points[(a + 2).min(b)];
-        Vec2 {
-            x: q.x - p0.x,
-            y: q.y - p0.y,
-        }
-    };
-    let d1 = {
-        let q = poly.points[b.saturating_sub(2).max(a)];
-        Vec2 {
-            x: p3.x - q.x,
-            y: p3.y - q.y,
-        }
-    };
-    let (n0, n1) = (d0.norm(), d1.norm());
-    if n0 <= 1e-9 || n1 <= 1e-9 {
-        return None;
-    }
-    let base0 = Vec2 {
-        x: d0.x / n0,
-        y: d0.y / n0,
-    };
-    let base1 = Vec2 {
-        x: d1.x / n1,
-        y: d1.y / n1,
-    };
-
-    // Only the total arc length is used below (as a degeneracy guard); the per-index
-    // cumulative lengths this loop used to build into a heap-allocated `Vec` were never
-    // read by anything — the chord-length parametrisation they name in the comment above
-    // is superseded by the grid-and-pattern search below, which works in the rotation/arm
-    // parameters instead. Keeping only the sum removes a dead allocation from every call.
-    let mut acc = 0.0;
-    for i in a..b {
-        acc += poly.points[i].dist(poly.points[i + 1]);
-    }
-    if acc <= 1e-9 {
-        return None;
-    }
-
-    let search = FreeCubicSearch {
-        poly,
-        a,
-        b,
-        p0,
-        p3,
-        chord,
-        base0,
-        base1,
-    };
-    let cur = search.grid()?;
-    let (cur, best) = search.refine(cur);
-    if !best.is_finite() {
-        return None;
-    }
-    Some((search.build(cur[0], cur[1], cur[2], cur[3]), best))
+    FreeCubicSearch::new(poly, a, b, p0, p3)?
+        .solve()
+        .map(|(c, _)| c)
 }
 
 /// The search space of [`free_cubic`]: the measured run `a..=b`, the fixed end points and
@@ -256,7 +191,78 @@ struct FreeCubicSearch<'a> {
     base1: Vec2,
 }
 
+impl<'a> FreeCubicSearch<'a> {
+    /// The search over run `a..=b` from `p0` to `p3`, or `None` where [`free_cubic`] has no
+    /// answer because the run is degenerate.
+    fn new(poly: &'a Polyline, a: usize, b: usize, p0: Point, p3: Point) -> Option<Self> {
+        let chord = p0.dist(p3);
+        if chord <= 1e-9 || b <= a + 1 {
+            return None;
+        }
+        // Where the contour leaves and arrives, as the centre of the search.
+        let d0 = {
+            let q = poly.points[(a + 2).min(b)];
+            Vec2 {
+                x: q.x - p0.x,
+                y: q.y - p0.y,
+            }
+        };
+        let d1 = {
+            let q = poly.points[b.saturating_sub(2).max(a)];
+            Vec2 {
+                x: p3.x - q.x,
+                y: p3.y - q.y,
+            }
+        };
+        let (n0, n1) = (d0.norm(), d1.norm());
+        if n0 <= 1e-9 || n1 <= 1e-9 {
+            return None;
+        }
+        let base0 = Vec2 {
+            x: d0.x / n0,
+            y: d0.y / n0,
+        };
+        let base1 = Vec2 {
+            x: d1.x / n1,
+            y: d1.y / n1,
+        };
+
+        // Only the total arc length is used below (as a degeneracy guard); the per-index
+        // cumulative lengths this loop used to build into a heap-allocated `Vec` were never
+        // read by anything — the chord-length parametrisation they name in the comment above
+        // is superseded by the grid-and-pattern search below, which works in the rotation/arm
+        // parameters instead. Keeping only the sum removes a dead allocation from every call.
+        let mut acc = 0.0;
+        for i in a..b {
+            acc += poly.points[i].dist(poly.points[i + 1]);
+        }
+        if acc <= 1e-9 {
+            return None;
+        }
+
+        Some(FreeCubicSearch {
+            poly,
+            a,
+            b,
+            p0,
+            p3,
+            chord,
+            base0,
+            base1,
+        })
+    }
+}
+
 impl FreeCubicSearch<'_> {
+    /// The best cubic and its residual, `chi2(&cubic, poly, a, b)` bit for bit: the search's
+    /// last best score is exactly that call on exactly that cubic, so the merge need not
+    /// compute it a second time. `None` when no admissible cubic was found.
+    fn solve(&self) -> Option<([Point; 4], f64)> {
+        let (cur, best) = self.refine(self.grid()?);
+        best.is_finite()
+            .then(|| (self.build(cur[0], cur[1], cur[2], cur[3]), best))
+    }
+
     /// The cubic with end directions rotated `r0`, `r1` degrees from the base directions
     /// and arms `d0`, `d1` chords long.
     fn build(&self, r0: f64, r1: f64, d0: f64, d1: f64) -> [Point; 4] {
@@ -528,7 +534,12 @@ fn merge_round(
                 path.segments[m - 1].end()
             };
             let run_end = path.segments[m + run - 1].end();
-            let Some((c, new_chi2)) = free_cubic_scored(poly, a, b, run_start, run_end) else {
+            // A run that no cubic comes near costs a few guided steps, not a whole search.
+            // The merge needs `½·χ² + floor < limit`, hence the residual asked about.
+            let found = FreeCubicSearch::new(poly, a, b, run_start, run_end)
+                .filter(|search| !search.hopeless(2.0 * (limit - floor)))
+                .and_then(|search| search.solve());
+            let Some((c, new_chi2)) = found else {
                 rejected.0.insert(key);
                 continue;
             };

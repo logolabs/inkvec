@@ -7,7 +7,7 @@
 **Source:** `crates/inkvec-fit/src/` — `lib.rs` (the objective, corners, the line-only
 program), `multimodel.rs` and `multimodel/scan.rs` (the dynamic program), `candidates.rs`
 (the per-span fitters), `tangents.rs`, `decimate.rs`, `cost.rs`, `primitives.rs`,
-`curves.rs`, `merge.rs` with `merge/residual.rs`, `merge/grid.rs` and `merge/snap.rs` (the
+`curves.rs`, `merge.rs` with `merge/residual.rs`, `merge/grid.rs`, `merge/hopeless.rs` and `merge/snap.rs` (the
 post-fit passes), `choice.rs` (curve or primitive), `simple.rs` (self-crossing test).
 **Entry point:** `optimal_multimodel()` (`crates/inkvec-fit/src/multimodel.rs:205`), called
 for every boundary of the colour path from `fit_boundaries`
@@ -139,7 +139,7 @@ No line in the repo writes `d = sigma * sqrt(2*lambda*k/n)` as a formula — thi
 derivation, not a quotation — but every quantity in it is pinned to code: the cost function
 is `E = ½·χ² + λ·P` (`lib.rs:11-20`), applied identically to every candidate the dynamic
 program prices (the cost column of `candidates.rs:16-26`), at the merge pass's accept test
-(`merge.rs:425-431`, code at `:501-542`) and at the curve-or-primitive choice
+(`merge.rs:431-437`, code at `:507-553`) and at the curve-or-primitive choice
 (`choice.rs:106-136`); and `chi2` is the sum of squared residuals each weighted by
 `1/sigma^2` (`lib.rs:178-190`, `chi2_line` at `lib.rs:254`). Given those two facts, the
 algebra below is exact, not speculative.
@@ -316,7 +316,7 @@ These bounds keep it tractable:
    forced vertex is cut there, which is exact (every admissible solution has that vertex),
    instead of the two-cut heuristic (`multimodel.rs:1346`). An uncapped forced fit runs the
    post-fit passes with the forced vertices kept (`merge_free_cubics_keeping`,
-   `merge.rs:365`; `multimodel.rs:412`).
+   `merge.rs:371`; `multimodel.rs:412`).
 
 Per-candidate O(1) pricing comes from prefix sums (`Prefix`, `multimodel.rs:486`;
 `CirclePrefix`, `candidates.rs:990`) and a residual-sample cap `MAX_RESIDUAL_SAMPLES = 32`
@@ -438,7 +438,7 @@ unchanged. The cost model is kept so the experiment can be rerun:
    doi:10.1016/0167-8396(91)90007-X; the charge on the cubic's own end tangents, where the
    circle is not known, is not from the literature. Charged in the scan (G1 and free
    cubics), in `segment_cost_direct` and on both sides of the free-cubic merge
-   (`merge.rs:491`, `:540`). `tests/cost_scope.rs` reproduces the collapse on two caps and
+   (`merge.rs:497`, `:551`). `tests/cost_scope.rs` reproduces the collapse on two caps and
    its repair.
 3. **The parameter price scaled 0.8** (in the withdrawn option, applied as `--lambda-scale 0.8`
    on top of the cost model). Without it the arc change trades colour for parameters.
@@ -534,7 +534,7 @@ if max_span == usize::MAX {
 | `merge_free_cubics` | **on** | every uncapped fit (`max_span == usize::MAX`) |
 | `sharpen_corners` | **on** | same |
 | `anchor_extrema` (`extrema.rs`) | **on** | same; see *Nodes at extrema* below |
-| `snap_axis_aligned` | **off** | compiled only with `--features research` (`merge.rs:811-816`), and then only with `INKVEC_AXIS` set |
+| `snap_axis_aligned` | **off** | compiled only with `--features research` (`merge.rs:822-827`), and then only with `INKVEC_AXIS` set |
 | `snap_smooth_joins` | **off** | research builds only, with `INKVEC_G1` set |
 | structural simplifier | **off** | research builds only, with `INKVEC_STRUCTURAL` set |
 
@@ -544,7 +544,7 @@ again and the repair never converged: "1-2 s per round on a 250-point ring at sp
 `merge_free_cubics` and `sharpen_corners` run a second time inside stage 12's ring-level
 repair (`crates/inkvec-cli/src/rings.rs:556-557`), under a segment budget — see `12-repair.md`.
 
-**`merge_free_cubics`** (`merge.rs:351`) replaces short runs of chord/cubic/chord with one
+**`merge_free_cubics`** (`merge.rs:357`) replaces short runs of chord/cubic/chord with one
 free-tangent cubic, because the DP's own cubic is G1 — its tangent *directions* are inherited
 from the vertex estimator, only the arm lengths are fitted — and at a corner the inherited
 tangent is wrong. The module doc (`merge.rs:17-27`) gives measured numbers on a traced
@@ -558,7 +558,7 @@ rounded square:
 ```
 
 "So a free cubic beats the split by about 25% and beats the constrained cubic by more than
-half." Each sweep (`merge_round`, doc at `merge.rs:419-434`) tries, at every segment, runs of
+half." Each sweep (`merge_round`, doc at `merge.rs:425-440`) tries, at every segment, runs of
 `MAX_RUN` (4) down to 2 segments, longest first; a run qualifies if it covers more than three
 and at most `MAX_SPAN` (96) measured points and holds no arc. The first run whose free cubic,
 fitted through the run's actual start and end on the path, satisfies
@@ -569,19 +569,19 @@ fitted through the run's actual start and end on the path, satisfies
 
 and does not cross itself is spliced in. `BREAK_PARAMS = 2.0` charges the two joins the free
 cubic no longer meets smoothly; `SMOOTH_SLACK = 0.0` leaves the objective in charge
-(`merge.rs:84-115`). Up to `MAX_ROUNDS` (6) sweeps run, stopping when one merges nothing; the
+(`merge.rs:90-121`). Up to `MAX_ROUNDS` (6) sweeps run, stopping when one merges nothing; the
 doc of `MAX_ROUNDS` records why one sweep was not enough: "Traced output was 21% curved where
-the ground truth is 78%" (`merge.rs:101-109`). Two pieces of bookkeeping skip work without
+the ground truth is 78%" (`merge.rs:107-115`). Two pieces of bookkeeping skip work without
 changing a merge: a run that already costs no more than the free cubic's parameter floor
-`λ·(params_cubic + BREAK_PARAMS)` is never searched (`merge.rs:512-525`, "the dynamic
+`λ·(params_cubic + BREAK_PARAMS)` is never searched (`merge.rs:518-531`, "the dynamic
 program's own price-floor argument [...] applied to the merge. Not from the literature"),
 and a run turned down once is not tried again with the same vertices (`RejectedRuns`,
-`merge.rs:392-409`, local invalidation after Garland & Heckbert 1997; 2,467 of 12,248
+`merge.rs:398-415`, local invalidation after Garland & Heckbert 1997; 2,467 of 12,248
 attempts on the screen set were such repeats).
 
 ### How the free-cubic search stays fast, exactly
 
-`free_cubic` (`merge.rs:134-160`) searches the cubic from the run's fixed start `P0` to its
+`free_cubic` (`merge.rs:140-166`) searches the cubic from the run's fixed start `P0` to its
 fixed end `P3` over four numbers: the rotations `r0`, `r1` of its end directions away from
 the contour's own directions (chords to the second point in from each end) and the arm
 lengths `d0`, `d1` in chords. A coarse grid picks the basin and a compass search
@@ -642,9 +642,40 @@ costs). Unit tests hold the 0.2.4 implementations as references
 (`lower_term_never_exceeds_the_exact_term`, `merge/residual.rs:347`;
 `cached_samples_are_the_evaluated_ones`, `merge/grid.rs:236`; and `merge/tests.rs`).
 
-**`sharpen_corners`** (`merge.rs:599`) — takes only the path, no polyline or config — replaces
+### Which runs are not searched at all
+
+Six searches in seven end without a merge, and they took nine tenths of the time.
+`merge/hopeless.rs` turns most of that down beforehand. The nearest of the curve's samples is
+never closer than the curve, and the search may use only some control points, so the
+residual to the curve itself, minimised over *all* control points,
+
+```
+F(P1, P2) = Σ_k ( min_t |p_k − B(t)| / σ_k )²
+```
+
+is never above what the search can reach. `F` has a slope, so its minimum takes a few damped
+Gauss-Newton steps in four numbers instead of 2,025 candidates and a compass search. A run is
+turned down when three descents (from the chord-length least-squares cubic and from two
+curves along the contour) all come to rest at more than `MARGIN` (2) times the residual the
+merge needs. The bound is exact; that a descent finds the minimum is only measured: on 1,181
+images, 9,108 merged runs, one rested above what was needed, at 1.29 times it. A third of the
+searches are skipped, every drawing is byte-identical, and a trace executes 7.5 % fewer
+instructions at 128 px (16 icons) and 5.1 % fewer at 512 px (10 icons).
+
+**Letting the descent choose the curve was tried and refused.** It is about 35 times faster than
+the search and comes closer to the traced points nearly every time, but not to the artist's
+file. On 318 icons at 128 px outside the gate's set, seven ways of pricing its merges left the
+colour error between equal and 1.3 % higher, and the turning 0.4 to 8 % further from the
+artist's. On the gate's own icons some of them had looked like gains, which is why icons
+outside it were used to decide.
+
+Literature: the step is "Method from" Wang, Pottmann & Liu 2006 (doi:10.1145/1138450.1138453,
+their tangent distance minimization); using it as a relaxation to turn runs down is "Not from
+the literature".
+
+**`sharpen_corners`** (`merge.rs:610`) — takes only the path, no polyline or config — replaces
 a short cubic bridging two lines with the lines' actual intersection. Its doc
-(`merge.rs:582-598`) explains why the DP produces these chamfer cubics:
+(`merge.rs:593-609`) explains why the DP produces these chamfer cubics:
 
 > "The contour samples around a corner lie on the coverage level set, which rounds the corner
 > off by about a pixel. To the residual those samples *are* a small fillet, so a cubic through
@@ -658,7 +689,7 @@ Guarded geometrically, not by residual: the two lines must turn by at least
 second, and it must sit within a chamfer allowance of the cubic's endpoints. Two shapes are
 recognised: a cubic that *is* the chamfer (chord ≤ `SHARPEN_MAX_CHORD = 2.5`), or a short
 straight edge with a chamfer cubic at each end (chord ≤ `SHARPEN_MAX_EDGE = 8.0`)
-(`merge.rs:565-574`). `SHARPEN_MIN_TURN` *is* `crate::CORNER_TURN_MIN` (`merge.rs:575-580`):
+(`merge.rs:576-585`). `SHARPEN_MIN_TURN` *is* `crate::CORNER_TURN_MIN` (`merge.rs:586-591`):
 "They were independent copies of `PI / 6.0` until 2026-09-08."
 
 ### Nodes at extrema: `extrema.rs`
@@ -919,7 +950,7 @@ are marked **none**. Paths are under `crates/inkvec-fit/src/`.
 | `TANGENT_WINDOW_MAX` | `tangents.rs:26` | 16 | widest one-sided tangent window | none |
 | `MAX_RESIDUAL_SAMPLES` | `candidates.rs:42` | 32 | cubic residual evaluation points (O(1) cap) | none |
 | `NEWTON_STEPS` | `candidates.rs:45` | 3 | Newton steps for point-to-cubic projection | none |
-| `MAX_ARM` | `candidates.rs:48` (used by `merge.rs:132`) | 1.0 | largest control arm as a fraction of chord | derived ("more than a half turn") |
+| `MAX_ARM` | `candidates.rs:48` (used by `merge.rs:138`) | 1.0 | largest control arm as a fraction of chord | derived ("more than a half turn") |
 | `FREE_MAX_SWING` | `candidates.rs:52` | 75.0° | how far a free cubic's tangent may depart from the estimate | none |
 | `DIRECTION_SAMPLES` | `candidates.rs:1137` | 8 | monotone-sweep samples for arc validity | asserted, not derived |
 | `MAX_ASPECT` | `candidates.rs:1298` | 12.0 | most elongated ellipse worth fitting | none |
@@ -936,22 +967,26 @@ are marked **none**. Paths are under `crates/inkvec-fit/src/`.
 | `PARAMS_RECT` | `primitives.rs:49` | 4.0 | plain `<rect>` cost | derived |
 | `MAX_ARC_DEGREES` | `primitives.rs:60` | 120.0 | longest single-arc sweep | derived (conditioning argument) |
 | `MAX_REDUCED_CHI2` | `primitives.rs:416` | 4.0 | primitive acceptance gate | derived (`tau²` at default `tau = 2`) |
-| `BREAK_PARAMS` | `merge.rs:88` | 2.0 | joins a free cubic no longer meets smoothly | derived |
-| `MAX_SPAN` | `merge.rs:92` | 96 | longest merge run attempted, in measured points | motivated (bounds the pass at O(n · span)) |
-| `MAX_RUN` | `merge.rs:99` | 4 | segments a merge run may absorb | none (once overridable, never swept) |
-| `MAX_ROUNDS` | `merge.rs:109` | 6 | merge sweeps | motivated; value none |
-| `SMOOTH_SLACK` | `merge.rs:115` | 0.0 | parameters a merged curve may lose by and still be taken | measured (the `INKVEC_SMOOTH` experiment; the default never moved) |
-| `SAMPLES` | `merge.rs:118` | 96 | curve samples of the residual that decides a merge | none |
-| `SEARCH_DEGREES` | `merge.rs:126` | 100.0 | free-cubic rotation search width | motivated (a 60° clamp put the optimum outside the search); value none |
-| `COARSE_SAMPLES` | `merge.rs:129` | 24 | curve samples while ranking grid candidates | none |
+| `BREAK_PARAMS` | `merge.rs:95` | 2.0 | joins a free cubic no longer meets smoothly | derived |
+| `MAX_SPAN` | `merge.rs:99` | 96 | longest merge run attempted, in measured points | motivated (bounds the pass at O(n · span)) |
+| `MAX_RUN` | `merge.rs:106` | 4 | segments a merge run may absorb | none (once overridable, never swept) |
+| `MAX_ROUNDS` | `merge.rs:116` | 6 | merge sweeps | motivated; value none |
+| `SMOOTH_SLACK` | `merge.rs:122` | 0.0 | parameters a merged curve may lose by and still be taken | measured (the `INKVEC_SMOOTH` experiment; the default never moved) |
+| `SAMPLES` | `merge.rs:125` | 96 | curve samples of the residual that decides a merge | none |
+| `SEARCH_DEGREES` | `merge.rs:133` | 100.0 | free-cubic rotation search width | motivated (a 60° clamp put the optimum outside the search); value none |
+| `COARSE_SAMPLES` | `merge.rs:136` | 24 | curve samples while ranking grid candidates | none |
 | `ANGLES` | `merge/grid.rs:83` | ±90, ±65, ±45, ±22, 0 (°) | the grid's rotations of each end direction | none |
 | `ARMS` | `merge/grid.rs:86` | 0.15, 0.3, 0.45, 0.6, 0.8 | the grid's arm lengths, in chords | none |
+| `MARGIN` | `merge/hopeless.rs:63` | 2.0 | times too large a run's least residual must be to skip its search | measured (highest on 9,108 merged runs: 1.29) |
+| `ARMS` | `merge/hopeless.rs:68` | 0.35, 0.8 | arms, in chords, of the descents that start along the contour | measured (without 0.8, a hairpin was wrongly turned down) |
+| `MAX_STEPS`, `REL_TOL`, `MAX_DAMPING` | `merge/hopeless.rs:71`, `:74`, `:77` | 40, 1e-3, 1e8 | when a descent ends | none |
+| `LOOK`, `FOOT_STEPS` | `merge/hopeless.rs:80`, `:83` | 16, 3 | how a point's nearest place on the curve is found | none |
 | `SCREEN_FLOOR`, `SCREEN_CEIL` | `merge/residual.rs:204`, `:208` | 1e-290, 1e300 | range where the lower-bound screen is used (0 outside) | derived (normal-number range of the error bound) |
 | `SCREEN_SHRINK` | `merge/residual.rs:213` | 1 − 1e-12 | lower-bound margin below the exact term | derived (~4,500 ulp, covers `hypot` errors up to ~2,000 ulp) |
 | `REORDER_MARGIN` | `merge/residual.rs:246` | 1 + 1e-12 | reordered partial sum against the bound | derived (Higham 1993, eq. 2.6) |
-| `SHARPEN_MAX_CHORD` | `merge.rs:569` | 2.5 | chamfer-cubic chord ceiling | semi-derived (chamfer ~1 px per side) |
-| `SHARPEN_MAX_EDGE` | `merge.rs:574` | 8.0 | short-edge-with-chamfers ceiling | none |
-| `SHARPEN_MIN_TURN` | `merge.rs:580` | `CORNER_TURN_MIN` | corner-vs-smooth threshold | shared with `CORNER_TURN_MIN` by design |
+| `SHARPEN_MAX_CHORD` | `merge.rs:581` | 2.5 | chamfer-cubic chord ceiling | semi-derived (chamfer ~1 px per side) |
+| `SHARPEN_MAX_EDGE` | `merge.rs:586` | 8.0 | short-edge-with-chamfers ceiling | none |
+| `SHARPEN_MIN_TURN` | `merge.rs:592` | `CORNER_TURN_MIN` | corner-vs-smooth threshold | shared with `CORNER_TURN_MIN` by design |
 | `FIT.credit` | `extrema.rs:76` | 1.0 | parameters credited per node whose direction the extremum convention fixes | derived (the one coordinate it does not write, R0.2); measured: 2.0 also passed the 30 % sample, with the written count free |
 | `FIT.same_count` | `extrema.rs:77` | true | a re-segmentation must write as many numbers as the run it replaces | measured (free: ratio_gap +0.11 % at quality-128ss, 4 icons closer and 9 further, where the trace already writes fewer numbers than noto's and twemoji's artists) |
 | `RUN_BREAK_DEGREES` | `extrema.rs:82` | 30.0 | a join turning this much ends a smooth run | motivated (the artists' joins between curves are smooth or turn by more, R3.1); not swept |
@@ -979,10 +1014,10 @@ are marked **none**. Paths are under `crates/inkvec-fit/src/`.
   setting (`candidates.rs:60-83`), and a correlated-noise model for the cubic residual made
   turning worse, not better (`multimodel.rs:643-670`).
 - **A merge pass misaligned with its vertices** raised parameters 34 % "on a pass whose whole
-  purpose is to remove segments" before the vertex list was kept in step (`merge.rs:375-378`).
+  purpose is to remove segments" before the vertex list was kept in step (`merge.rs:381-384`).
 - **Fitting a free cubic through the raw contour point** instead of the refined vertex scored
   a curve that is not the one emitted: "DISTS worse on 125 of 180 real emoji, with the
-  parameter count going *up*" (`merge.rs:137-142`).
+  parameter count going *up*" (`merge.rs:143-148`).
 - **`snap_axis_aligned` regressions on `simple-icons/atlassian`** (a moved shared vertex) and
   **`lucide/bath`** (a trend hidden under the aggregate chi2 budget) — why that research pass
   carries three independent guards rather than one chi2 test.

@@ -431,7 +431,7 @@ impl Cubic {
     /// The point at parameter `t`, Bernstein form (the same expression as
     /// [`crate::curves::eval_cubic`], kept inline here for the projection's hot loop).
     #[inline]
-    fn eval(&self, t: f64) -> Point {
+    pub(crate) fn eval(&self, t: f64) -> Point {
         let mt = 1.0 - t;
         let (w0, w1, w2, w3) = (mt * mt * mt, 3.0 * mt * mt * t, 3.0 * mt * t * t, t * t * t);
         Point::new(
@@ -442,7 +442,7 @@ impl Cubic {
 
     /// The derivative `B'(t)` at `t`, unnormalised (px per unit `t`).
     #[inline]
-    fn deriv(&self, t: f64) -> Vec2 {
+    pub(crate) fn deriv(&self, t: f64) -> Vec2 {
         let mt = 1.0 - t;
         let (w0, w1, w2) = (3.0 * mt * mt, 6.0 * mt * t, 3.0 * t * t);
         Vec2 {

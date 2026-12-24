@@ -129,7 +129,7 @@ The pinned refit is `optimal_multimodel_forced` (`multimodel/limits.rs:64-119`):
 with no span allowed to pass over a pin, so it is the optimum among segmentations that keep
 the pins; a closed edge is cut at a pin, exactly; no decimation (a pin is an index of the full
 contour); and, uncapped, the usual merge and sharpening afterwards with the pins kept
-(`merge_free_cubics_keeping`, `crates/inkvec-fit/src/merge.rs:365`). Since the measured
+(`merge_free_cubics_keeping`, `crates/inkvec-fit/src/merge.rs:371`). Since the measured
 boundaries of a partition do not cross, two curves each pinned to a measured point beside
 their crossing are held apart there.
 

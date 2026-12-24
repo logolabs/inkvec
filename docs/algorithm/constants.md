@@ -316,7 +316,7 @@ half-integer lattice points (`inkvec-trace/src/symmetry.rs:19-21,176-186,220,243
 | `TANGENT_WINDOW_MAX` | 16 | `inkvec-fit/src/tangents.rs:26` | widest one-sided tangent window | none |
 | `MAX_RESIDUAL_SAMPLES` | 32 | `inkvec-fit/src/candidates.rs:42` | cubic residual evaluation points (O(1) cap) | none |
 | `NEWTON_STEPS` | 3 | `inkvec-fit/src/candidates.rs:45` | Newton steps for point-to-cubic projection | none |
-| `MAX_ARM` | 1.0 | `inkvec-fit/src/candidates.rs:48` (used by `inkvec-fit/src/merge.rs:132`) | largest admissible control arm, as a fraction of chord | derived |
+| `MAX_ARM` | 1.0 | `inkvec-fit/src/candidates.rs:48` (used by `inkvec-fit/src/merge.rs:138`) | largest admissible control arm, as a fraction of chord | derived |
 | `FREE_MAX_SWING` | 75.0 deg | `inkvec-fit/src/candidates.rs:52` | how far a free cubic's tangent may depart from the estimate | none |
 | `DIRECTION_SAMPLES` | 8 | `inkvec-fit/src/candidates.rs:1137` | monotone-sweep samples for arc validity | none (asserted) |
 | `MAX_ASPECT` | 12.0 | `inkvec-fit/src/candidates.rs:1298` | most elongated ellipse worth fitting | none |
@@ -331,22 +331,26 @@ half-integer lattice points (`inkvec-trace/src/symmetry.rs:19-21,176-186,220,243
 | `MAX_REDUCED_CHI2` | 4.0 | `inkvec-fit/src/primitives.rs:416` | primitive acceptance gate | derived (tau^2 at default tau=2) |
 | `PARAMS_CIRCLE` / `PARAMS_ELLIPSE` / `PARAMS_ROUND_RECT` / `PARAMS_RECT` | 3.0 / 5.0 / 6.0 / 4.0 | `inkvec-fit/src/primitives.rs:42-49` | primitive parameter costs | derived |
 | cost-floor slack | `1e-9·(tr S + Σw·C²)` | `inkvec-fit/src/choice.rs:212` | absolute shrink of the single-line chi² floor that lets the image frame skip its dynamic program | derived (dwarfs the rounding of the scatter and of the sampled chi² below 2^20 points) |
-| `BREAK_PARAMS` | 2.0 | `inkvec-fit/src/merge.rs:88` | joins a free cubic no longer meets smoothly (`INKVEC_MERGE_BREAK` *removed*) | derived |
-| `MAX_SPAN` | 96 | `inkvec-fit/src/merge.rs:92` | longest merge run attempted, in measured points | motivated (bounds the pass at O(n · span)) |
-| `MAX_RUN` | 4 | `inkvec-fit/src/merge.rs:99` | segments a merge run may absorb | none (was overridable, never swept) |
-| `MAX_ROUNDS` | 6 | `inkvec-fit/src/merge.rs:109` | merge sweeps | motivated |
-| `SMOOTH_SLACK` | 0.0 | `inkvec-fit/src/merge.rs:115` | parameters a merged curve may lose by and still be taken | measured (the `INKVEC_SMOOTH` experiment never moved the default) |
-| `SAMPLES` | 96 | `inkvec-fit/src/merge.rs:118` | curve samples of the residual that decides a merge | none |
-| `SEARCH_DEGREES` | 100.0 | `inkvec-fit/src/merge.rs:126` | free-cubic rotation search width | motivated (a 60-degree clamp put the optimum outside the search) |
-| `COARSE_SAMPLES` | 24 | `inkvec-fit/src/merge.rs:129` | curve samples while ranking the coarse grid | none |
+| `BREAK_PARAMS` | 2.0 | `inkvec-fit/src/merge.rs:95` | joins a free cubic no longer meets smoothly (`INKVEC_MERGE_BREAK` *removed*) | derived |
+| `MAX_SPAN` | 96 | `inkvec-fit/src/merge.rs:99` | longest merge run attempted, in measured points | motivated (bounds the pass at O(n · span)) |
+| `MAX_RUN` | 4 | `inkvec-fit/src/merge.rs:106` | segments a merge run may absorb | none (was overridable, never swept) |
+| `MAX_ROUNDS` | 6 | `inkvec-fit/src/merge.rs:116` | merge sweeps | motivated |
+| `SMOOTH_SLACK` | 0.0 | `inkvec-fit/src/merge.rs:122` | parameters a merged curve may lose by and still be taken | measured (the `INKVEC_SMOOTH` experiment never moved the default) |
+| `SAMPLES` | 96 | `inkvec-fit/src/merge.rs:125` | curve samples of the residual that decides a merge | none |
+| `SEARCH_DEGREES` | 100.0 | `inkvec-fit/src/merge.rs:133` | free-cubic rotation search width | motivated (a 60-degree clamp put the optimum outside the search) |
+| `COARSE_SAMPLES` | 24 | `inkvec-fit/src/merge.rs:136` | curve samples while ranking the coarse grid | none |
 | `ANGLES` | ±90, ±65, ±45, ±22, 0 deg | `inkvec-fit/src/merge/grid.rs:83` | the free-cubic grid's rotations of each end direction | none |
 | `ARMS` | 0.15, 0.3, 0.45, 0.6, 0.8 | `inkvec-fit/src/merge/grid.rs:86` | the grid's arm lengths, in chords | none |
+| `MARGIN` | 2.0 | `inkvec-fit/src/merge/hopeless.rs:63` | times too large a run's least residual must be to skip its free-cubic search | measured (highest on 9,108 merged runs: 1.29) |
+| `ARMS` | 0.35, 0.8 | `inkvec-fit/src/merge/hopeless.rs:68` | arms, in chords, of the descents that start along the contour | measured (without 0.8, a hairpin was wrongly turned down) |
+| `MAX_STEPS` / `REL_TOL` / `MAX_DAMPING` | 40 / 1e-3 / 1e8 | `inkvec-fit/src/merge/hopeless.rs:71,74,77` | when such a descent ends | none |
+| `LOOK` / `FOOT_STEPS` | 16 / 3 | `inkvec-fit/src/merge/hopeless.rs:80,83` | how a point's nearest place on the curve is found | none |
 | `SCREEN_FLOOR` / `SCREEN_CEIL` | 1e-290 / 1e300 | `inkvec-fit/src/merge/residual.rs:204,208` | range where the residual's lower-bound screen is used (0 outside) | derived (normal-number range of the error bound) |
 | `SCREEN_SHRINK` | 1 − 1e-12 | `inkvec-fit/src/merge/residual.rs:213` | lower bound's margin below the exact residual term | derived (~4,500 ulp; covers a `hypot` error up to ~2,000 ulp) |
 | `REORDER_MARGIN` | 1 + 1e-12 | `inkvec-fit/src/merge/residual.rs:246` | middle-first partial sum against the bound | derived (Higham 1993, eq. 2.6) |
-| `SHARPEN_MAX_CHORD` | 2.5 | `inkvec-fit/src/merge.rs:569` | chamfer-cubic chord ceiling | motivated (chamfer ~1px/side) |
-| `SHARPEN_MAX_EDGE` | 8.0 | `inkvec-fit/src/merge.rs:574` | short-edge-with-chamfers ceiling | none |
-| `SHARPEN_MIN_TURN` | `CORNER_TURN_MIN` | `inkvec-fit/src/merge.rs:580` | corner-vs-smooth threshold | shared with `CORNER_TURN_MIN` by design since 2026-09-08 |
+| `SHARPEN_MAX_CHORD` | 2.5 | `inkvec-fit/src/merge.rs:581` | chamfer-cubic chord ceiling | motivated (chamfer ~1px/side) |
+| `SHARPEN_MAX_EDGE` | 8.0 | `inkvec-fit/src/merge.rs:586` | short-edge-with-chamfers ceiling | none |
+| `SHARPEN_MIN_TURN` | `CORNER_TURN_MIN` | `inkvec-fit/src/merge.rs:592` | corner-vs-smooth threshold | shared with `CORNER_TURN_MIN` by design since 2026-09-08 |
 | `FIT.credit` | 1.0 | `inkvec-fit/src/extrema.rs:78` | parameters credited per node whose direction the extremum convention fixes | derived (the one coordinate it does not write, R0.2); measured: 2.0 also passed the 30 % sample, with the written count free |
 | `FIT.same_count` | true | `inkvec-fit/src/extrema.rs:79` | a re-segmentation must write as many numbers as the run it replaces | measured (free: ratio_gap +0.11 % at quality-128ss, 4 icons closer and 9 further, where the trace already writes fewer numbers than noto's and twemoji's artists) |
 | `RUN_BREAK_DEGREES` | 30.0 | `inkvec-fit/src/extrema.rs:99` | a join turning this much ends a smooth run | motivated (the artists' joins between curves are smooth or turn by more, R3.1); not swept |

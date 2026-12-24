@@ -381,7 +381,7 @@ fn flood_cluster(
 
 /// Per-channel sRGB median of the pixels `group` (the upper median for an even count).
 /// `group` must not be empty.
-fn median_colour(rgb: &[[f32; 3]], group: &[usize]) -> [f32; 3] {
+pub(crate) fn median_colour(rgb: &[[f32; 3]], group: &[usize]) -> [f32; 3] {
     let mut colour = [0f32; 3];
     for k in 0..3 {
         let mut v: Vec<f32> = group.iter().map(|&p| rgb[p][k]).collect();

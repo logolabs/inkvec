@@ -1012,3 +1012,31 @@ fn a_ramp_whose_centre_is_seen_has_two_stops() {
         "{model:?}"
     );
 }
+
+/// The colour lines of an ellipse far outside a region are straight across it; those of a
+/// circle beside it, or of the ball whose rim it is, are not. `tests/gradient.rs` has the
+/// linear gradient that came back as the first of these.
+#[test]
+fn a_far_ellipse_is_a_linear_gradient() {
+    let square = |x: f64, y: f64| (8.0..88.0).contains(&x) && (8.0..88.0).contains(&y);
+    let ring = |x: f64, y: f64| {
+        let d = (x - 48.0).hypot(y - 48.0);
+        (30.0..40.0).contains(&d)
+    };
+    let radial = |c, r, aspect, angle| FillModel::Radial {
+        c,
+        r,
+        c0: [0.0; 3],
+        c1: [1.0; 3],
+        interp: Interp::Srgb,
+        aspect,
+        angle,
+        mids: vec![(0.2, [0.0; 3])],
+    };
+    let on = |mask: &dyn Fn(f64, f64) -> bool, m: FillModel| {
+        is_straight(&exact_samples(96, 96, mask, |x, _| [x / 96.0; 3]), &m)
+    };
+    assert!(on(&square, radial((163.0, 9.3), 1036.8, 8.0, -0.993)));
+    assert!(!on(&square, radial((163.0, 9.3), 190.0, 1.0, 0.0)));
+    assert!(!on(&ring, radial((48.0, 48.0), 40.0, 1.0, 0.0)));
+}

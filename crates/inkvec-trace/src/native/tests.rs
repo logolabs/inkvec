@@ -1309,3 +1309,43 @@ fn a_thin_face_of_coverage_is_painted_its_ink_and_a_tint_or_a_solid_face_is_not(
         "a face with an interior keeps its fill"
     );
 }
+
+/// A gap the carve cut out of a paint is the clear ground, though its half-covered rim makes
+/// its median colour nearer that paint; a light detail of the same colour is not a gap.
+#[test]
+fn a_carved_gap_is_not_painted_over() {
+    let hair = [0.75f32, 0.62, 0.33];
+    let pal = Palette {
+        rgb: vec![[1.0; 3], hair],
+        colors: vec![rgb_to_oklab([1.0; 3]), rgb_to_oklab(hair)],
+        weight: vec![0.5, 0.5],
+        alpha: vec![0.0, 1.0],
+    };
+    // Four clear pixels and nine of the rim, over white.
+    let gap = [
+        0.0, 0.0, 0.0, 0.0, 0.1, 0.2, 0.3, 0.6, 0.65, 0.65, 0.7, 0.7, 0.7,
+    ];
+    let over_white = |a: &f32| hair.map(|v| 1.0 - a * (1.0 - v));
+    let mut rgb: Vec<[f32; 3]> = gap.iter().map(over_white).collect();
+    rgb.extend([[0.85, 0.77, 0.6]; 13]);
+    let alpha: Vec<f32> = gap.into_iter().chain([1.0; 13]).collect();
+    let labels: Vec<u16> = [2; 13].into_iter().chain([3; 13]).collect();
+    let mut ink = vec![0, 1, 1, 1];
+    let mixed = name_carved_paint(&labels, &rgb, &alpha, &pal, &mut ink, 2);
+    assert_eq!(ink, [0, 1, 0, 1]);
+    assert!(mixed.is_empty());
+
+    // With as many solid pixels beside it as make the whole more paint than not, the gap is
+    // cut out and the rest is painted its own colour.
+    let mut rgb = [rgb, vec![hair; 10]].concat();
+    rgb.drain(13..26);
+    let alpha: Vec<f32> = gap.into_iter().chain([1.0; 10]).collect();
+    let mut labels = vec![2u16; 23];
+    let mut ink = vec![0, 1, 1];
+    let mixed = name_carved_paint(&labels, &rgb, &alpha, &pal, &mut ink, 2);
+    assert_eq!((&ink[..], &mixed[..]), (&[0, 1, 1][..], &[2][..]));
+    let mut fills = vec![gradient::flat_only([0.9; 3], 1.0); 3];
+    cut_carved_gaps(&mut labels, &rgb, &alpha, &pal, &ink, &mut fills, &mixed);
+    assert!(labels[..13].iter().all(|&l| l == 0) && labels[13..].iter().all(|&l| l == 2));
+    assert!(matches!(fills[2].model, FillModel::Flat(c) if c == hair));
+}

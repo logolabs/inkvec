@@ -635,6 +635,62 @@ fn rim_stops(cols: &[[f64; 3]], rho: &[f64], r: f64, space: Interp) -> Stops {
     (from_space(a, space), Vec::new(), from_space(at(r), space))
 }
 
+/// Colour lines that bow by less than this are drawn straight, px.
+const STRAIGHT_BOW: f64 = 1.0;
+
+/// Whether `model`, one of [`fit_radial`]'s and its kin's, is a linear gradient written as a
+/// radial: its ramp starts at the rim ([`rim_stops`]), and across the region its colour lines
+/// bow by less than [`STRAIGHT_BOW`].
+///
+/// An ellipse far outside the region copies any linear ramp, slightly distorted, and where
+/// neither fits to the last grey level the distortion can win by luck. The linear gradient is
+/// a candidate already, and it is what the artist drew.
+///
+/// The bow is `κ·L²/8`, with `L` the region's extent along the colour line through its
+/// centroid and `κ` that line's curvature there. On a ring the centroid is near the centre,
+/// where `κ` is large, so the rim of a ball stays a radial.
+///
+/// Measured: refusing every such radial, those whose centre has a colour of its own too,
+/// lost half of what the rim start gained (29 gate icons at 512 px, 0.974 of the colour
+/// error instead of 0.943).
+pub(super) fn is_straight(s: &Samples, model: &FillModel) -> bool {
+    let FillModel::Radial {
+        c,
+        aspect,
+        angle,
+        mids,
+        ..
+    } = model
+    else {
+        return false;
+    };
+    if mids.is_empty() {
+        return false;
+    }
+    let ((sn, cs), k2) = (angle.det_sin_cos(), aspect * aspect);
+    // Along the long axis and across it, from the centre.
+    let at = |x: f64, y: f64| {
+        let (dx, dy) = (x - c.0, y - c.1);
+        (dx * cs + dy * sn, -dx * sn + dy * cs)
+    };
+    let g = s.centroid();
+    let (u, v) = at(g.0, g.1);
+    // Half the gradient of `u² + k²v²` there, and the direction across it.
+    let n2 = u * u + k2 * k2 * v * v;
+    let n = n2.sqrt();
+    if n < 1e-9 {
+        return false;
+    }
+    let (tu, tv) = (-k2 * v / n, u / n);
+    let along = s.x.iter().zip(&s.y).map(|(x, y)| {
+        let (u, v) = at(*x, *y);
+        u * tu + v * tv
+    });
+    let (lo, hi) = along.fold((f64::MAX, f64::MIN), |(lo, hi), t| (lo.min(t), hi.max(t)));
+    let curvature = k2 * (u * u + k2 * v * v) / (n2 * n);
+    curvature * (hi - lo) * (hi - lo) / 8.0 < STRAIGHT_BOW
+}
+
 /// The residuals a compass search has already scored, keyed by the exact bits of the
 /// point it scored them at.
 ///

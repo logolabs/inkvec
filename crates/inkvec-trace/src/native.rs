@@ -713,7 +713,8 @@ pub fn same_opacity(pal: &Palette) -> impl Fn(u16, u16) -> bool + Sync + '_ {
 const CARVED_PAINT_ALPHA: f32 = 0.5;
 
 /// Name each feature the carve stage minted by an ink that draws something, when the carve
-/// named it by the clear ground although its own pixels are paint.
+/// named it by the clear ground although its own pixels are paint, and by the clear ground
+/// when it is the other way round.
 ///
 /// The carve (`gradient::carve_residual_features_with_detail_noise`) is shared with the
 /// classic path and names a minted feature by the palette entry nearest its median colour
@@ -730,12 +731,15 @@ const CARVED_PAINT_ALPHA: f32 = 0.5;
 /// [`CLEAR_INK_ALPHA`]): take the feature's mean colour over white `W̄` and mean opacity `ā`
 /// over its pixels. When `ā ≥` [`CARVED_PAINT_ALPHA`] the feature is paint, and the label
 /// is renamed to the visible ink nearest the two-ground point of `(W̄, ā)` by
-/// [`Ink2::dist`], ties to the lower index. A feature the carve named by a visible ink, and
-/// a feature that is mostly see-through, keeps its name, so a trace with neither is
-/// unchanged in every byte. Its fill (the feature's own median colour) is not touched.
+/// [`Ink2::dist`], ties to the lower index. A feature named by an opaque ink with `ā` below
+/// that is a gap: it is renamed to the clear ink. Its rim, half paint, can make its median
+/// colour nearer a light paint than white, and it was then painted over (the gap between the
+/// hair and the sleeve of `noto-emoji/emoji_u1f481_1f3fc` at 128 px, 13 px with 4 of them
+/// quite clear). Every other feature keeps its name, so a trace with neither is unchanged in
+/// every byte. Its fill (the feature's own median colour) is not touched.
 ///
-/// Cost: one O(w·h) pass summing the renamed features, and only when a minted label is
-/// named clear; nothing at all without a visible ink. Edge cases: `from` past the end (the
+/// Cost: one O(w·h) pass summing the features, and only when a minted label is named by the
+/// clear ink or an opaque one; nothing at all without a visible ink. Edge cases: `from` past the end (the
 /// carve minted nothing) and an out-of-range ink index (treated as clear) are no-ops.
 ///
 /// Not from the literature: a naming rule for this pipeline's carve stage, because the
@@ -743,6 +747,10 @@ const CARVED_PAINT_ALPHA: f32 = 0.5;
 /// the distinction this module exists to keep (two grounds, see the module docs). See also:
 /// the classic carve in `gradient/carve.rs`, which keeps its sRGB naming, since on an
 /// opaque image every ink is paint.
+///
+/// Returns the features that are paint in part and a gap in part: named by an opaque ink,
+/// `ā` not below [`CARVED_PAINT_ALPHA`], and at least [`CARVED_GAP`] pixels that are
+/// ([`cut_carved_gaps`]).
 fn name_carved_paint(
     labels: &[u16],
     rgb: &[[f32; 3]],
@@ -750,22 +758,26 @@ fn name_carved_paint(
     pal: &Palette,
     label_ink: &mut [usize],
     from: usize,
-) {
+) -> Vec<usize> {
     let clear = |i: usize| pal.alpha.get(i).is_none_or(|&a| a <= CLEAR_INK_ALPHA);
+    let opaque = |i: usize| pal.alpha.get(i).is_some_and(|&a| a >= 1.0);
+    let ground = (0..pal.len()).find(|&i| clear(i));
     let renamed: Vec<usize> = (from..label_ink.len())
-        .filter(|&l| clear(label_ink[l]))
+        .filter(|&l| clear(label_ink[l]) || (ground.is_some() && opaque(label_ink[l])))
         .collect();
     let visible: Vec<usize> = (0..pal.len()).filter(|&i| !clear(i)).collect();
     if renamed.is_empty() || visible.is_empty() {
-        return;
+        return Vec::new();
     }
-    // Per renamed label: Σ colour over white, Σ opacity, pixel count. `slot[l - from]` is
-    // the label's row in `sums`, or `usize::MAX` when it is not being renamed.
+    let mut mixed = Vec::new();
+    // Per renamed label: Σ colour over white, Σ opacity, pixel count, pixels of a gap.
+    // `slot[l - from]` is the label's row in `sums`, or `usize::MAX` when it is not being
+    // renamed.
     let mut slot = vec![usize::MAX; label_ink.len() - from];
     for (k, &l) in renamed.iter().enumerate() {
         slot[l - from] = k;
     }
-    let mut sums = vec![([0.0f64; 3], 0.0f64, 0usize); renamed.len()];
+    let mut sums = vec![([0.0f64; 3], 0.0f64, 0usize, 0usize); renamed.len()];
     for (p, &l) in labels.iter().enumerate() {
         let l = l as usize;
         if l < from || l >= label_ink.len() || slot[l - from] == usize::MAX {
@@ -777,15 +789,24 @@ fn name_carved_paint(
         }
         s.1 += alpha[p] as f64;
         s.2 += 1;
+        s.3 += usize::from(alpha[p] < CARVED_PAINT_ALPHA);
     }
     let inks = ink_points(pal);
     for (k, &l) in renamed.iter().enumerate() {
-        let (sum_w, sum_a, n) = sums[k];
+        let (sum_w, sum_a, n, gap) = sums[k];
         if n == 0 {
             continue;
         }
         let a_mean = (sum_a / n as f64) as f32;
-        if a_mean < CARVED_PAINT_ALPHA {
+        let named_clear = clear(label_ink[l]);
+        if (a_mean < CARVED_PAINT_ALPHA) == named_clear {
+            if !named_clear && ground.is_some() && gap >= CARVED_GAP {
+                mixed.push(l);
+            }
+            continue;
+        }
+        if let (false, Some(ground)) = (named_clear, ground) {
+            label_ink[l] = ground;
             continue;
         }
         let w_mean = sum_w.map(|v| (v / n as f64) as f32);
@@ -801,6 +822,45 @@ fn name_carved_paint(
             }
         }
         label_ink[l] = best;
+    }
+    mixed
+}
+
+/// Fewest pixels of a gap worth cutting out of a carved feature: the fewest the carve mints
+/// a feature from.
+const CARVED_GAP: usize = 4;
+
+/// Cut the gap out of each carved feature that is paint in part ([`name_carved_paint`]'s
+/// result): its quite opaque pixels keep the label, with their own median colour, and the
+/// others go to the clear ground.
+///
+/// The carve takes every connected pixel its region's fill does not explain, over white. A
+/// highlight and the clear gap beside it are then one feature, with a colour of neither: the
+/// gap between the hair and the sleeve of `noto-emoji/emoji_u1f481_1f3fc` at 128 px was
+/// painted a pale blond.
+fn cut_carved_gaps(
+    labels: &mut [u16],
+    rgb: &[[f32; 3]],
+    alpha: &[f32],
+    pal: &Palette,
+    label_ink: &[usize],
+    fills: &mut [gradient::FillFit],
+    mixed: &[usize],
+) {
+    let clear = |&i: &usize| pal.alpha[i] <= CLEAR_INK_ALPHA && label_ink.get(i) == Some(&i);
+    let Some(ground) = (0..pal.alpha.len()).find(clear) else {
+        return;
+    };
+    for &l in mixed {
+        let (paint, gap): (Vec<usize>, Vec<usize>) = (0..labels.len())
+            .filter(|&p| labels[p] as usize == l)
+            .partition(|&p| snap_alpha(alpha[p]) == 1.0);
+        for p in gap {
+            labels[p] = ground as u16;
+        }
+        if !paint.is_empty() {
+            fills[l].model = gradient::FillModel::Flat(gradient::carve::median_colour(rgb, &paint));
+        }
     }
 }
 
@@ -939,7 +999,9 @@ pub fn trace_color(img: &Rgba, opts: &ColorOptions, alpha: &[f32]) -> ColorTrace
         .carve(&mut labels, &mut fills_by_label, &mut label_ink, None)
         .is_some()
     {
-        name_carved_paint(&labels, &rgb, alpha, &pal, &mut label_ink, carved_from);
+        let mixed = name_carved_paint(&labels, &rgb, alpha, &pal, &mut label_ink, carved_from);
+        let fills = &mut fills_by_label;
+        cut_carved_gaps(&mut labels, &rgb, alpha, &pal, &label_ink, fills, &mixed);
     }
     sw.mark("carve");
     inkvec_core::progress::begin("fades");

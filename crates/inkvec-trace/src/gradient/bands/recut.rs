@@ -41,8 +41,8 @@
 //! # Measured
 //!
 //! With the ellipse search and the rim ramp that went in with it (2026-12-24), the 29 gate
-//! icons with gradients at 512 px have 23,061 false-edge pixels instead of 41,191, and 5.2 %
-//! less colour error; 139 others at 128 px 1.3 % less (standard error 1.2 %). Tried and
+//! icons with gradients at 512 px have 23,312 false-edge pixels instead of 41,191, and 5.7 %
+//! less colour error; 139 others at 128 px 2.1 % less (standard error 1.0 %). Tried and
 //! dropped: extending each ramp until it meets the flat beside it (the same false edges, 2 %
 //! more error), and dropping fills whose pixels the others explain (hardly any).
 

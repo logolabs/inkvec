@@ -13,8 +13,8 @@
       },
       "svg": {
         "x86_64-linux-gnu": {
-          "bytes": 7802,
-          "sha256": "3d5a276414848691d5f39781374b460d73d2533e897ffe228a0d942da713262c"
+          "bytes": 8144,
+          "sha256": "ae223a354f466a22ea1fae45612f5edadffa45ed87a41d2ac5341a31a9653959"
         }
       }
     },
@@ -32,8 +32,8 @@
       },
       "svg": {
         "x86_64-linux-gnu": {
-          "bytes": 7802,
-          "sha256": "3d5a276414848691d5f39781374b460d73d2533e897ffe228a0d942da713262c"
+          "bytes": 8144,
+          "sha256": "ae223a354f466a22ea1fae45612f5edadffa45ed87a41d2ac5341a31a9653959"
         }
       }
     },
@@ -53,8 +53,8 @@
       },
       "svg": {
         "x86_64-linux-gnu": {
-          "bytes": 5160,
-          "sha256": "5c69adcb6731ae562c94b3e47b71f131bee1e150c0316c0ffc2b589185c4abb8"
+          "bytes": 5363,
+          "sha256": "d70df2a41015d7e5ed2e7e9af9560141d021a00c63a48f193d2f3626871adb9d"
         }
       }
     },
@@ -71,8 +71,8 @@
       },
       "svg": {
         "x86_64-linux-gnu": {
-          "bytes": 7822,
-          "sha256": "f78667e6f194fc8898f6de2c5ad804fd12e35c8b880ef1524351ca9e7e0bc614"
+          "bytes": 8164,
+          "sha256": "0f9a137daf3cd153ad993b0463b442fcc67d39c1e494e8b4add3a3d6b45c1242"
         }
       }
     },

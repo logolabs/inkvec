@@ -98,7 +98,7 @@ stage's own reference document — this table only summarizes. Paths are relativ
 | `SAME_INK_DE00` | 1.5 (CIEDE2000) | `inkvec-trace/src/color.rs:330-347` | perceptual floor: colours this close are one ink | measured (swept 1.0 -> 0.4140, 1.5 -> 0.4124 on the screen set) |
 | `SOFT_SAME_INK_DE00` | 5.0 | `inkvec-trace/src/color.rs:574-586` | same-ink floor on soft/oversampled intake | measured (a real brand mark upscaled 4x: 76 fills where the drawing has five) |
 | `SOFT_NOISE_SIGMAS` | 3.0 | `inkvec-trace/src/color.rs:490-498` | noise-merge threshold, gated on soft-intake evidence only | measured (costs 10.9% objective if run unconditionally) |
-| `NOISE_SIGMAS` | 0.0 | `inkvec-trace/src/color.rs:744-761` | clean-intake noise-merge threshold, deliberately off; read at `inkvec-trace/src/lib.rs:368-372` and `inkvec-trace/src/native.rs:841-845` | measured (costs 0.4328 -> 0.4451 on the screen set if always on) |
+| `NOISE_SIGMAS` | 0.0 | `inkvec-trace/src/color.rs:744-761` | clean-intake noise-merge threshold, deliberately off; read at `inkvec-trace/src/lib.rs:368-372` and `inkvec-trace/src/native.rs:901-905` | measured (costs 0.4328 -> 0.4451 on the screen set if always on) |
 | `SOFT_INTAKE_EDGE` | 1.75 px | `inkvec-trace/src/color.rs:479-488` | edge width above which the intake is soft | measured (980-raster corpus edge-width survey: native max 1.50) |
 | `SOFT_RINGING` | 0.12 | `inkvec-trace/src/color.rs:500-515` | ringing score above which the intake is soft (images under `RINGING_MIN_DIM`) | measured (240 clean rasters at 128ss: max 0.1023, highest real artwork 0.0370) |
 | `SOFT_RINGING_LARGE` | 0.05 | `inkvec-trace/src/color.rs:517-530` | the same gate when both sides are at least `RINGING_MIN_DIM` | measured (at 512 px: zero false positives, 88-89% of JPEG caught at q85/60/40) |
@@ -153,7 +153,7 @@ stage's own reference document — this table only summarizes. Paths are relativ
 | `PARAMS_STOP` | 4.0 | `inkvec-trace/src/gradient.rs:84-85` | cost of each interior stop | derived |
 | `MAX_MID_STOPS` | 2 | `inkvec-trace/src/gradient.rs:86-88` | most interior stops fitted | measured (corpus stop-count survey) |
 | `MIN_GRADIENT_PIXELS` | 16 | `inkvec-trace/src/gradient.rs:90-91` | fewest interior samples before a gradient is attempted; interior a flat component needs to keep its own colour in the merge write-back | motivated |
-| `BIMODAL_MARGIN` | 0.85 | `inkvec-trace/src/gradient.rs:92-96` | ramp-vs-step decision threshold; a constant (`inkvec-trace/src/gradient.rs:963`), the `INKVEC_BIMODAL` override removed | motivated |
+| `BIMODAL_MARGIN` | 0.85 | `inkvec-trace/src/gradient.rs:92-96` | ramp-vs-step decision threshold; a constant (`inkvec-trace/src/gradient.rs:965`), the `INKVEC_BIMODAL` override removed | motivated |
 | `MIN_VISIBLE_CONTRAST` | 1.5/255 | `inkvec-trace/src/gradient.rs:98-100` | floor on visible contrast for any gradient candidate | motivated |
 | `MIN_RAMP_SUPPORT` | 0.10 | `inkvec-trace/src/gradient.rs:101-107` | least fraction of samples a gradient must visibly shade | motivated (concrete regressions, value not derived) |
 | `QUANT_HALF_STEP` | 0.5/255 | `inkvec-trace/src/gradient.rs:109-110` | residual dead zone from 8-bit quantisation | derived |
@@ -174,8 +174,9 @@ stage's own reference document — this table only summarizes. Paths are relativ
 | `MAX_FIT_SAMPLES` | 4096 | `inkvec-trace/src/gradient/budget.rs:31-33` | most samples one fit scores | none |
 | `FIT_PIXELS_CAP` | 65536 | `inkvec-trace/src/gradient/budget.rs:34-44` | pixels one fit gathers before it is sampled down | measured (identical output to fitting every pixel on two profiling logos at 1024 and 2048 px, `inkvec-trace/src/gradient/bands.rs:629-635`) |
 | `CENTRE_SEARCH_SAMPLES` | 1024 | `inkvec-trace/src/gradient/budget.rs:45-47` | samples a radial or elliptical centre search evaluates per candidate centre | none |
-| `MAX_ASPECT` | 8.0 | `inkvec-trace/src/gradient/fit.rs:667-669` | largest aspect of an elliptical gradient | motivated |
+| `MAX_ASPECT` | 8.0 | `inkvec-trace/src/gradient/fit.rs:723-725` | largest aspect of an elliptical gradient | motivated |
 | `RIM_REACH` | 1 px | `inkvec-trace/src/gradient/fit.rs:616` | how near a sample must be to a radial's centre for the centre's colour to be read off the ramp even past black or white | motivated (one step of the ramp) |
+| `STRAIGHT_BOW` | 1 px | `inkvec-trace/src/gradient/fit.rs:639` | a radial started at its rim whose colour lines bow by less across the region is a linear gradient, and not a candidate | measured (0.5 px: 1 % more colour error at 512 px) |
 | `SPLINE_KNOTS` | 8 | `inkvec-trace/src/gradient/fit.rs:62-67` | knots of the piecewise-linear profile the profile-aware radial search scores geometries under | measured by the round-2 research (`INKVEC_R2_SPLINE`), not tuned |
 | `LM_MAX_EVALS` | 60 | `inkvec-trace/src/gradient/fit/profile.rs:121-124` | most score evaluations of one profile-aware refinement (Levenberg–Marquardt) | measured (mean 14.5 per search on `noto-emoji/emoji_u1f36a`; the compass search it replaced allowed 600 and 824) |
 | `LM_REL_TOL` | 1e-9 | `inkvec-trace/src/gradient/fit/profile.rs:126-128` | relative score decrease below which an accepted refinement step ends the search | none |
@@ -191,6 +192,7 @@ stage's own reference document — this table only summarizes. Paths are relativ
 | `CARVE_MAX` | 64 | `inkvec-trace/src/gradient/carve.rs:21-22` | most features carved from one image | motivated |
 | `CODEC_VARIANT_LEVELS` | 8 levels | `inkvec-trace/src/fast/codec.rs` | on a lossy intake, how close (luma-weighted YCbCr) an ink may lie to a heavier one and be the codec's variant of it | measured as part of the codec clean-up (`quality-web`); the value itself not swept |
 | `CODEC_BAND` | 2 px | `inkvec-trace/src/gradient/carve.rs` | on a lossy intake, how far inside its region a pixel must lie to be carved | measured (`quality-web`, 1/2/3 px: 2 px is the one reach no gated axis reads worse at) |
+| `CARVED_GAP` | 4 px | `inkvec-trace/src/native.rs:831` | fewest see-through pixels for which a carved feature is cut into paint and gap | derived (the fewest a feature is minted from) |
 | `CARVED_PAINT_ALPHA` | 0.5 | `inkvec-trace/src/native.rs:691-700` | mean opacity at or above which a carved feature named by the clear ink is renamed to the nearest visible ink (native-alpha path, `name_carved_paint`) | measured (residue 0.14-0.36, painting it cost dE00 on 5 of 8 icons; paint 0.80-1.00) |
 | `bic_lambda(n)` | 0.5 * ln(n) | `inkvec-trace/src/gradient.rs:320-327` | fill-selection lambda | derived (Bayesian information criterion) |
 | `IRLS_ROUNDS` | 2 | `inkvec-trace/src/gradient/stops.rs:69-70` | Huber reweighting rounds when a stop profile is fitted | none |

@@ -811,7 +811,8 @@ fn ramp_models(s: &Samples, w: usize, space: Interp) -> (Interp, Vec<[f64; 3]>, 
 /// run beside the line-scored fits, and appended to each space's list with the stops
 /// refitted there ([`restop_radial`]). The line-scored candidates come first, so they win
 /// ties in `select`; the extra ones only change a region's fill where they describe it
-/// more cheaply.
+/// more cheaply. A radial that is a linear gradient in disguise is left out
+/// ([`is_straight`]).
 fn ramp_candidates(s: &Samples, w: usize) -> Vec<(Interp, Vec<[f64; 3]>, Vec<FillModel>)> {
     use rayon::prelude::*;
     let (geometry, mut per_space): (Vec<FillModel>, Vec<_>) = rayon::join(
@@ -834,6 +835,7 @@ fn ramp_candidates(s: &Samples, w: usize) -> Vec<(Interp, Vec<[f64; 3]>, Vec<Fil
                 .iter()
                 .filter_map(|g| restop_radial(s, cols, *space, g)),
         );
+        cands.retain(|c| !is_straight(s, c));
     }
     per_space
 }

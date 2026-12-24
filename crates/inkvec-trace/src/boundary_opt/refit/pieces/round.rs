@@ -387,6 +387,24 @@ impl<'a, 'b> Bench<'a, 'b> {
     }
 }
 
+/// Pieces `was` of `p` put between `a` and `b`, the end handles moved with the ends. An edit
+/// that is taken back leaves its ends where the edits around it, or across a junction, put
+/// them: the edges that meet there have to go on meeting.
+fn between(p: &FittedPath, was: &Range<usize>, a: Point, b: Point) -> Vec<Segment> {
+    let by = (a - vertex(p, was.start), b - vertex(p, was.end));
+    let moved = |c: Point, v: Vec2| Point::new(c.x + v.x, c.y + v.y);
+    let mut out = p.segments[was.clone()].to_vec();
+    if let Some(Segment::Cubic(c, ..)) = out.first_mut() {
+        *c = moved(*c, by.0);
+    }
+    match out.last_mut() {
+        Some(Segment::Cubic(_, c, end)) => (*c, *end) = (moved(*c, by.1), b),
+        Some(Segment::Line(end) | Segment::Arc { end, .. }) => *end = b,
+        None => {}
+    }
+    out
+}
+
 impl Desk<'_> {
     /// The pixels within one of a stretch and the pieces either side of it.
     fn around(&self, p: &FittedPath, pieces: &Range<usize>, mut f: impl FnMut(usize)) {
@@ -488,8 +506,9 @@ impl Desk<'_> {
             if parts[i].is_some() {
                 now_at[i] = Some(from..from + at[i].len());
             } else {
-                let old = cur.0[edge].segments[e.was.clone()].iter().cloned();
-                out.0[edge].segments.splice(from..from + at[i].len(), old);
+                let (path, to) = (&mut out.0[edge], from + at[i].len());
+                let old = between(&cur.0[edge], &e.was, vertex(path, from), vertex(path, to));
+                path.segments.splice(from..to, old);
                 shift += e.was.len() as isize - at[i].len() as isize;
             }
         }

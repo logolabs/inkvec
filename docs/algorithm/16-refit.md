@@ -133,8 +133,10 @@ three rounds of:
    rule one of the eight on `twemoji/271d` went and the other seven stayed.
 4. **Verify together.** All that pay are put in one drawing, mirrored pairs made exact,
    and rendered. A change that no longer pays among the others, or is near a crossing that was
-   not there, is taken back, and the rest rendered again. The round stands only if the total,
-   squared error plus the price of the numbers, fell.
+   not there, is taken back, and the rest rendered again. The old pieces go back between
+   where their ends are now, not where they were: another boundary's change may have moved
+   the junction they share, and the ground would show through between the two (`between`).
+   The round stands only if the total, squared error plus the price of the numbers, fell.
 
 So the total falls with every round that changes anything and never rises. Primitives, the
 outline of the image and mirrored copies are not touched. Last, what changed is refitted, up

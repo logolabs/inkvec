@@ -259,6 +259,83 @@ fn the_total_never_rises() {
     assert!(changed >= 16, "only {changed} of 24 drawings changed");
 }
 
+/// Two boundaries that meet at both their ends still do after a round, whichever of its
+/// changes were taken back. One given up next to one that was kept went back to where the
+/// junction had been, and the ground showed through between the shapes on either side
+/// (`noto-emoji/emoji_u1f64b_1f3fe_200d_2640`, 512 px).
+#[test]
+fn boundaries_that_met_still_meet() {
+    let mut rounds = 0;
+    for seed in 1..=30u64 {
+        let mut n = noise(seed);
+        let truth = outline(&leaf(&mut || 0.5 * n()), None);
+        let rgb = image(&coverage(std::slice::from_ref(&truth)));
+        let mut path = sampled(&truth, 8 + 2 * (seed as usize % 6));
+        for s in &mut path.segments {
+            if let Segment::Line(q) = s {
+                (q.x, q.y) = (q.x + 0.5 * n(), q.y + 0.5 * n());
+            }
+        }
+        path.start = path.end();
+        let half = path.segments.len() / 2;
+        let of = |start: Point, pieces: &[Segment]| FittedPath {
+            start,
+            segments: pieces.to_vec(),
+            closed: false,
+        };
+        let one = of(path.start, &path.segments[..half]);
+        let two = of(one.end(), &path.segments[half..]);
+        let mut map = map_of(2);
+        let points = measured(&truth);
+        for (k, e) in map.edges.iter_mut().enumerate() {
+            e.points = points[k * points.len() / 2..(k + 1) * points.len() / 2].to_vec();
+            e.sigma = vec![0.1; e.points.len()];
+            (e.closed, e.start_node, e.end_node) = (false, k as u32, 1 - k as u32);
+        }
+        let mut d: Drawing = (vec![one, two], vec![None, None]);
+        // Every other pair the other way round, so that both the first and the last piece of a
+        // boundary are given up beside a junction that moved.
+        if seed % 2 == 0 {
+            d.0.iter_mut().for_each(|p| *p = p.reversed());
+            for e in &mut map.edges {
+                e.points.reverse();
+                (e.left, e.right) = (e.right, e.left);
+                (e.start_node, e.end_node) = (e.end_node, e.start_node);
+            }
+        }
+        let desk = Desk {
+            map: &map,
+            target: &Target {
+                rgb: &rgb,
+                alpha: None,
+                fills: &[FillModel::Flat(PAPER), FillModel::Flat(INK)],
+                symmetry: &crate::symmetry::detect(&map, &[], &[]),
+                decimals: 2,
+                written: &[1, 1],
+            },
+            cfg: &FitConfig {
+                lambda: LAMBDA,
+                ..FitConfig::default()
+            },
+            mirror: &|_, _| {},
+        };
+        let mut now = View::new(&desk, &d).expect("drawable");
+        for steps in &ROUNDS {
+            let propose = |k| desk.propose(k, &d, &now, steps, &mut HashSet::new());
+            let edits: Vec<Edit> = (0..2).flat_map(propose).collect();
+            let Some(round) = desk.round(&d, &now, &edits) else {
+                continue;
+            };
+            (d, now) = (round.drawing, round.view);
+            rounds += 1;
+            let (one, two) = (&d.0[0], &d.0[1]);
+            let apart = one.end().dist(two.start).max(two.end().dist(one.start));
+            assert!(apart < 1e-9, "{seed}: {apart} px apart");
+        }
+    }
+    assert!(rounds >= 30, "only {rounds} rounds changed anything");
+}
+
 /// A boundary two painted faces share is written twice, and then each number has to be worth
 /// twice as much.
 #[test]
@@ -355,19 +432,4 @@ fn a_change_that_would_cross_is_taken_back() {
     improve(&map, &target, &cfg, &mut d, &[true, true], &|_, _| {});
     let after = View::new(&desk, &d).expect("drawable").crossings();
     assert_eq!((before, after), (0, 0));
-}
-#[test]
-fn zz_show() {
-    let truth = outline(&leaf(&mut || 0.0), None);
-    let rgb = image(&coverage(std::slice::from_ref(&truth)));
-    for n in [12, 16, 20, 24, 30, 40] {
-        let mut d: Drawing = (vec![sampled(&truth, n)], vec![None]);
-        let (was, before) = (numbers(&d.0[0].segments), error(&rgb, &d.0, &d.1));
-        let c = run(&rgb, &truth, &mut d, 1);
-        eprintln!(
-            "SHOW {n} lines: numbers {was} to {}, error {before:.5} to {:.5}, {c:?}",
-            numbers(&d.0[0].segments),
-            error(&rgb, &d.0, &d.1)
-        );
-    }
 }

@@ -429,6 +429,7 @@ fn a_boundary_is_written_once_for_each_painted_face_it_outlines() {
 /// can still be stopped from it while the other one runs.
 #[test]
 fn a_stage_run_beside_another_keeps_its_progress() {
+    use super::refit::together;
     use inkvec_core::progress;
     let me = std::thread::current().id();
     let mut here = None;

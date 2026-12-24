@@ -39,7 +39,7 @@ use inkvec_trace::{gradient, planar, regroup, trace_bilevel, ColorOptions, Trace
 mod demote;
 mod refit;
 use demote::demote_imperceptible_gradient;
-use refit::{refit_to_pixels, together, Scene};
+use refit::{refit_beside_strokes, Scene};
 
 /// The bilevel pipeline (`--bilevel`): the image thresholded to ink and paper, each
 /// contour fitted with straight lines only, and written as one even-odd black path.
@@ -360,9 +360,7 @@ fn finish_color(
     traced: inkvec_trace::ColorTrace,
 ) -> Result<(String, Vec<String>), Stop> {
     let (w, h) = (img.width, img.height);
-    if let Some(stop) = dump_map(&traced, w, h) {
-        return Err(stop);
-    }
+    dump_map(&traced, w, h)?;
     refuse_flat(args, &traced)?;
     let mut sw = inkvec_trace::Stopwatch::start();
     inkvec_core::progress::begin("fit_dp");
@@ -407,32 +405,12 @@ fn finish_color(
         alpha: alpha_src.zip(traced.face_alpha.as_deref()),
         order: &order,
         clear: &alpha.clear,
-    };
-    // Stroke detection (on by default, `--no-detect-strokes` off): stroke-drawn faces written
-    // as strokes.
-    let strokes = |fitted: &[FittedPath], prims: &[Option<PrimitiveFit>]| {
-        let drawn = crate::ribbons::Drawn {
-            map: &map,
-            order: &order,
-            fitted,
-            prims,
-            fills: &fills,
-            clear: &alpha.clear,
-            opacity: &alpha.opacity,
-            labels: &traced_labels,
-        };
-        crate::ribbons::stage(args, cfg, fast, drawn)
+        opacity: &alpha.opacity,
+        labels: &traced_labels,
     };
     let ribbons = traced.refit.then(|| {
-        // Strokes are weighed against the outlines on the measured points, which both were
-        // fitted to: so against the outlines as they were fitted, not as the refit leaves
-        // them, and neither has to wait for the other.
-        let (f, p) = (fitted.clone(), prims.clone());
         let drawing = (&mut fitted, &mut prims);
-        together(
-            || strokes(&f, &p),
-            || refit_to_pixels((img, args, cfg), &scene, drawing, &mut sw),
-        )
+        refit_beside_strokes((img, args, cfg), &scene, drawing, &mut sw)
     });
     inkvec_core::progress::begin("emit");
 
@@ -461,10 +439,8 @@ fn finish_color(
         h,
         evidence: crate::harmonize::Evidence::kept(&polys, &lambda_scales, cfg),
     };
-    let ribbons = ribbons.unwrap_or_else(|| strokes(&fitted, &prims));
-    if let Some(line) = &ribbons.line {
-        diag::stage(args.quiet, || line.clone());
-    }
+    let ribbons = ribbons.unwrap_or_else(|| scene.strokes(args, cfg, (&fitted, &prims)));
+    ribbons.report(args.quiet);
     let doc = doc.with_ribbons(&ribbons);
     let (svg, mono_line) = write_document(&doc, &map, &traced_labels, layers, args, fast);
     sw.mark("emit");
@@ -632,10 +608,12 @@ fn monochrome(
 /// It writes the map in a compact binary form and stops before the curve fit, which is
 /// half the run. Format (little endian): u32 w, h, n_labels, n_edges; then per edge u32
 /// left, right, u8 closed, u32 n, then n x (f32 x, f32 y, f32 sigma), coordinates in px of
-/// the traced raster. Same intake as a trace. Returns the [`Stop`] to hand back -- written,
-/// or the write failed -- or `None` when the variable is not set.
-fn dump_map(traced: &inkvec_trace::ColorTrace, w: usize, h: usize) -> Option<Stop> {
-    let path = inkvec_core::env::path("INKVEC_DUMP_MAP")?;
+/// the traced raster. Same intake as a trace. The [`Stop`] to hand back -- written, or the
+/// write failed -- is the error; nothing happens when the variable is not set.
+fn dump_map(traced: &inkvec_trace::ColorTrace, w: usize, h: usize) -> Result<(), Stop> {
+    let Some(path) = inkvec_core::env::path("INKVEC_DUMP_MAP") else {
+        return Ok(());
+    };
     let mut buf: Vec<u8> = Vec::new();
     let m = &traced.map;
     for v in [w as u32, h as u32, m.n_labels as u32, m.edges.len() as u32] {
@@ -653,7 +631,7 @@ fn dump_map(traced: &inkvec_trace::ColorTrace, w: usize, h: usize) -> Option<Sto
             buf.extend_from_slice(&(s as f32).to_le_bytes());
         }
     }
-    Some(match std::fs::write(&path, buf) {
+    Err(match std::fs::write(&path, buf) {
         Ok(()) => Stop::MapDumped(path),
         Err(e) => Stop::MapDumpFailed(e.to_string()),
     })

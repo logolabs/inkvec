@@ -166,6 +166,15 @@ pub(crate) struct Ribbons {
     pub(crate) shapes: BTreeMap<usize, crate::layers::StrokeShape>,
 }
 
+impl Ribbons {
+    /// The report line, on stderr unless `quiet`.
+    pub(crate) fn report(&self, quiet: bool) {
+        if let Some(line) = &self.line {
+            crate::diag::stage(quiet, || line.clone());
+        }
+    }
+}
+
 /// The geometry a ribbon's strokes paint: centrelines (a primitive centreline as its
 /// primitive), width, cap and join.
 fn stroke_shape(r: &Ribbon) -> crate::layers::StrokeShape {

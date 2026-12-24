@@ -34,6 +34,51 @@ pub(super) struct Scene<'a> {
     pub order: &'a [FaceRings],
     /// Per face, whether it is a hole.
     pub clear: &'a [bool],
+    /// Each face's opacity.
+    pub opacity: &'a [f32],
+    /// The traced label map.
+    pub labels: &'a [u16],
+}
+
+impl Scene<'_> {
+    /// Stroke detection (on by default, `--no-detect-strokes` off): stroke-drawn faces
+    /// written as strokes.
+    pub(super) fn strokes(
+        &self,
+        args: &Args,
+        cfg: &FitConfig,
+        (fitted, prims): (&[FittedPath], &[Option<PrimitiveFit>]),
+    ) -> crate::ribbons::Ribbons {
+        let drawn = crate::ribbons::Drawn {
+            map: self.map,
+            order: self.order,
+            fitted,
+            prims,
+            fills: self.fills,
+            clear: self.clear,
+            opacity: self.opacity,
+            labels: self.labels,
+        };
+        crate::ribbons::stage(args, cfg, fast::on(args), drawn)
+    }
+}
+
+/// [`refit_to_pixels`], with [`Scene::strokes`] run beside it.
+///
+/// Strokes are weighed against the outlines on the measured points, which both were fitted
+/// to: so against the outlines as they were fitted, not as the refit leaves them, and neither
+/// has to wait for the other.
+pub(super) fn refit_beside_strokes(
+    (img, args, cfg): (&inkvec_trace::Rgba, &Args, &FitConfig),
+    scene: &Scene,
+    (fitted, prims): (&mut Vec<FittedPath>, &mut Vec<Option<PrimitiveFit>>),
+    sw: &mut inkvec_trace::Stopwatch,
+) -> crate::ribbons::Ribbons {
+    let (f, p) = (fitted.clone(), prims.clone());
+    together(
+        || scene.strokes(args, cfg, (&f, &p)),
+        || refit_to_pixels((img, args, cfg), scene, (fitted, prims), sw),
+    )
 }
 
 /// Fit the finished drawing to the image it was traced from: move its numbers to where it

@@ -112,9 +112,34 @@ pub type PrimitiveOffer = (Vec<Segment>, Option<PrimitiveFit>, f64);
 /// numbers plus every segment's own. Half of χ² is the Gaussian negative log-likelihood of
 /// the points, so both terms are in nats. A path with no segments costs infinity. O(n +
 /// path length / 0.25 px).
+///
+/// [`curves::chi2`] looks for each point near its own share of the way along the path, so
+/// both have to begin at the same place. A ring's path begins at whichever vertex the
+/// dynamic program cut it at: its points are read from the one nearest that.
 pub fn boundary_cost(poly: &Polyline, path: &FittedPath, cfg: &FitConfig) -> f64 {
-    let chi2 = curves::chi2(&poly.points, &poly.sigma, path.start, &path.segments);
+    let begin = if poly.closed {
+        nearest_point(&poly.points, path.start)
+    } else {
+        0
+    };
+    let chi2 = if begin == 0 {
+        curves::chi2(&poly.points, &poly.sigma, path.start, &path.segments)
+    } else {
+        let (mut points, mut sigma) = (poly.points.clone(), poly.sigma.clone());
+        points.rotate_left(begin);
+        // One that is missing counts as [`curves::chi2`] would have it.
+        sigma.resize(points.len(), 0.5);
+        sigma.rotate_left(begin);
+        curves::chi2(&points, &sigma, path.start, &path.segments)
+    };
     0.5 * chi2 + cfg.lambda * path.params()
+}
+
+/// The index of the point nearest `to`, the first of several; 0 for no points. O(n).
+fn nearest_point(points: &[Point], to: Point) -> usize {
+    let far = |k: &usize| points[*k].dist(to);
+    let nearest = (0..points.len()).min_by(|a, b| far(a).total_cmp(&far(b)));
+    nearest.unwrap_or(0)
 }
 
 /// A lower bound on [`boundary_cost`] over every [`FittedPath`] of `poly` with finite

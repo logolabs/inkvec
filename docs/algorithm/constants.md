@@ -330,7 +330,7 @@ half-integer lattice points (`inkvec-trace/src/symmetry.rs:19-21,176-186,220,243
 | `MAX_ARC_DEGREES` | 120.0 | `inkvec-fit/src/primitives.rs:60` | longest single-arc sweep | derived (conditioning argument) |
 | `MAX_REDUCED_CHI2` | 4.0 | `inkvec-fit/src/primitives.rs:416` | primitive acceptance gate | derived (tau^2 at default tau=2) |
 | `PARAMS_CIRCLE` / `PARAMS_ELLIPSE` / `PARAMS_ROUND_RECT` / `PARAMS_RECT` | 3.0 / 5.0 / 6.0 / 4.0 | `inkvec-fit/src/primitives.rs:42-49` | primitive parameter costs | derived |
-| cost-floor slack | `1e-9·(tr S + Σw·C²)` | `inkvec-fit/src/choice.rs:187` | absolute shrink of the single-line chi² floor that lets the image frame skip its dynamic program | derived (dwarfs the rounding of the scatter and of the sampled chi² below 2^20 points) |
+| cost-floor slack | `1e-9·(tr S + Σw·C²)` | `inkvec-fit/src/choice.rs:212` | absolute shrink of the single-line chi² floor that lets the image frame skip its dynamic program | derived (dwarfs the rounding of the scatter and of the sampled chi² below 2^20 points) |
 | `BREAK_PARAMS` | 2.0 | `inkvec-fit/src/merge.rs:88` | joins a free cubic no longer meets smoothly (`INKVEC_MERGE_BREAK` *removed*) | derived |
 | `MAX_SPAN` | 96 | `inkvec-fit/src/merge.rs:92` | longest merge run attempted, in measured points | motivated (bounds the pass at O(n · span)) |
 | `MAX_RUN` | 4 | `inkvec-fit/src/merge.rs:99` | segments a merge run may absorb | none (was overridable, never swept) |

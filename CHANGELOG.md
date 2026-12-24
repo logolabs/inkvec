@@ -16,6 +16,8 @@ API in particular should be treated as unstable release to release).
 
 - **No hairline of the page along an ellipse's arc.** Where two faces lie side by side, the lower one reaches a little way under the upper one so that the anti-aliased edge does not show the ground. That did not know elliptical arcs, and one of them left its whole run of edges as it was. They now move like circular ones.
 
+- **A closed outline is weighed fairly against a whole shape.** The fitted curve of a ring begins wherever its cut was made, but its distance to the measured points was read as if both began at the same place, so most rings scored more than twice their true cost and a circle or rounded rectangle could win over a curve that described the ring better. The points are now read from where the curve begins. The choice changes on 6 of 1,184 images tried (2 at 128 px, 4 at 512 px), and all six come closer to the artist's drawing, by 8 to 71 %.
+
 ### Performance
 
 - **Curve fitting no longer finishes sums that cannot matter.** The fitter's search stops at the first run of 8 spans that are all too costly, and to know that, it went on summing the residual of cubics already proven unable to win: 52 % of all points projected, on 30 icons at 512 px. Such a sum is now dropped at once and the question asked again only if the stop depends on it. Paired CPU timing, Quality: 3-7 % less on 35-41 icons at 512 px, 3 % less on 200 at 128 px; Fast unchanged. All 1968 gate traces are byte-identical.

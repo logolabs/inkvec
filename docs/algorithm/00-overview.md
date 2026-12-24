@@ -220,7 +220,7 @@ disagreements are where the real design lives:
   circle, ellipse, rounded rectangle, a run of arcs — are a separate fit
   (`primitives::fit_primitive_or_arcs`), and `inkvec_fit::choice` keeps whichever of the two
   descriptions costs less under the shared MDL cost (`choice::choose`,
-  `crates/inkvec-fit/src/choice.rs:211-226`). That is model *selection between* two fits,
+  `crates/inkvec-fit/src/choice.rs:236-251`). That is model *selection between* two fits,
   not primitives as states inside one DP. `choice::describe` (called per boundary from
   `fit_boundaries`, `crates/inkvec-cli/src/pipeline.rs:747`) also orders the work: for
   the image frame it tries the rectangle first and skips the dynamic program when the

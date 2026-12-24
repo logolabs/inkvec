@@ -968,3 +968,47 @@ fn test_gradient_radial_t_derivatives_and_rotational_equivariance() {
         );
     }
 }
+
+/// A ring around a centre it does not reach, as steep as the rim shading of a ball: carried
+/// back to the centre its ramp is far below black. Clamped there it was wrong on the ring,
+/// where it is seen (`noto-emoji/emoji_u1f9dd_1f3fd_200d_2640`: the edge of the turban).
+#[test]
+fn a_ramp_seen_only_at_the_rim_is_right_at_the_rim() {
+    let centre = (24.0, 24.0);
+    let field = |x: f64, y: f64| {
+        let t = (x - centre.0).hypot(y - centre.1) - 15.0;
+        affine([0.06, 0.05, 0.04], [0.11, 0.1, 0.09], t)
+    };
+    let ring = |x: f64, y: f64| (15.0..=20.0).contains(&(x - centre.0).hypot(y - centre.1));
+    let s = exact_samples(48, 48, ring, field);
+    let cols = s.colors(Interp::LinearRgb);
+    let model = fit_radial(&s, &cols, Interp::LinearRgb, 48).expect("a radial fit");
+    let eval = model.eval();
+    for i in 0..s.len() {
+        let c = eval.color_at(s.x[i], s.y[i]);
+        assert!(
+            close3(c, s.srgb[i], 2e-3),
+            "{c:?}, not {:?}: {model:?}",
+            s.srgb[i]
+        );
+    }
+}
+
+/// On a region that holds the centre the ramp keeps its two stops, though rounding may carry
+/// the centre's colour a hair past white (`synthetic/gradient_radial` got a second stop at
+/// 0.4 % of the radius).
+#[test]
+fn a_ramp_whose_centre_is_seen_has_two_stops() {
+    let centre = (24.3, 23.8);
+    let field = |x: f64, y: f64| {
+        let t = (x - centre.0).hypot(y - centre.1);
+        affine([1.0002, 0.9, 0.8], [-0.02, -0.02, -0.02], t)
+    };
+    let s = exact_samples(48, 48, disc(24.0, 24.0, 18.0), field);
+    let cols = s.colors(Interp::LinearRgb);
+    let model = fit_radial(&s, &cols, Interp::LinearRgb, 48).expect("a radial fit");
+    assert!(
+        matches!(&model, FillModel::Radial { mids, .. } if mids.is_empty()),
+        "{model:?}"
+    );
+}

@@ -852,12 +852,21 @@ fn ramp_candidates(s: &Samples, w: usize) -> Vec<(Interp, Vec<[f64; 3]>, Vec<Fil
 ///    visible contrast of `max(3σ, 1.5/255)` and a [`MIN_RAMP_SUPPORT`], plus their
 ///    multi-stop variants ([`fit_mid_stops`]) under the same gates;
 /// 4. the ramp-or-step test: when two flat colours ([`chi2_two_flats`]) fit better than
-///    [`BIMODAL_MARGIN`] times the best gradient's chi², every gradient is dropped.
+///    [`BIMODAL_MARGIN`] times the best gradient's chi², every gradient is dropped. Not
+///    when the caller has seen that the colour never jumps (`smooth`): there is no step
+///    then, and a ramp that is flat at both ends would be taken for one.
 ///
 /// `w` is the image width, needed to find a sample's 4-neighbours by pixel index. The
 /// work is parallel (rayon) but the output order is the serial one, so ties are broken
 /// the same way on any number of threads.
-fn fit_samples(s: &Samples, w: usize, strict: bool, sigma: f64, lambda: f64) -> Vec<FillFit> {
+fn fit_samples(
+    s: &Samples,
+    w: usize,
+    strict: bool,
+    smooth: bool,
+    sigma: f64,
+    lambda: f64,
+) -> Vec<FillFit> {
     let sigma = if sigma > 0.0 { sigma } else { 0.5 / 255.0 };
     // A candidate and its predictions at the scored samples, scored.
     let scored = |model: FillModel, preds: &Predictions| {
@@ -989,7 +998,7 @@ fn fit_samples(s: &Samples, w: usize, strict: bool, sigma: f64, lambda: f64) -> 
     //
     // Where the variation genuinely is a ramp, the gradient wins this comparison and
     // nothing changes.
-    if out.len() > n_flat_only {
+    if out.len() > n_flat_only && !smooth {
         let best_grad = out[n_flat_only..]
             .iter()
             .map(|f| f.chi2)
@@ -1056,11 +1065,14 @@ pub(crate) fn fit_pixels(
     sigma: f64,
     lambda: f64,
 ) -> Vec<FillFit> {
-    fit_pixels_with_lin(rgb, None, w, h, pixels, member, evidence, sigma, lambda)
+    fit_pixels_with_lin(
+        rgb, None, w, h, pixels, member, evidence, false, sigma, lambda,
+    )
 }
 
 /// [`fit_pixels`] with the image's linear decode already made ([`linear_image`] of `rgb`),
-/// for a caller fitting many regions of one image. The same fits, bit for bit.
+/// for a caller fitting many regions of one image. The same fits, bit for bit, unless the
+/// caller knows the region to be `smooth` ([`fit_samples`], step 4).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn fit_pixels_with_lin(
     rgb: &[[f32; 3]],
@@ -1070,6 +1082,7 @@ pub(crate) fn fit_pixels_with_lin(
     pixels: &[usize],
     member: impl Fn(usize) -> bool + Sync,
     evidence: impl Fn(usize) -> bool + Sync,
+    smooth: bool,
     sigma: f64,
     lambda: f64,
 ) -> Vec<FillFit> {
@@ -1085,7 +1098,7 @@ pub(crate) fn fit_pixels_with_lin(
     if inkvec_core::env::flag("INKVEC_EVDBG") {
         let all = collect_samples(rgb, lin_image, w, h, pixels, &member, |_| true, true);
         let fits = if s.len() > 0 {
-            fit_samples(&s, w, true, sigma, lambda)
+            fit_samples(&s, w, true, smooth, sigma, lambda)
         } else {
             Vec::new()
         };
@@ -1129,14 +1142,14 @@ pub(crate) fn fit_pixels_with_lin(
         );
     }
     if s.len() > 0 {
-        return fit_samples(&s, w, true, sigma, lambda);
+        return fit_samples(&s, w, true, smooth, sigma, lambda);
     }
     let s = collect_samples(rgb, lin_image, w, h, pixels, &member, &evidence, false);
     if s.len() > 0 {
-        return fit_samples(&s, w, false, sigma, lambda);
+        return fit_samples(&s, w, false, smooth, sigma, lambda);
     }
     let s = collect_samples(rgb, lin_image, w, h, pixels, &member, |_| true, false);
-    fit_samples(&s, w, false, sigma, lambda)
+    fit_samples(&s, w, false, smooth, sigma, lambda)
 }
 
 /// Every admissible fill model for region `label`, scored; the flat model comes first.

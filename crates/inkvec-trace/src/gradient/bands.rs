@@ -15,6 +15,8 @@
 use super::*;
 use crate::color::Palette;
 
+mod recut;
+
 // ---------------------------------------------------------------------------------------
 // Band merging
 // ---------------------------------------------------------------------------------------
@@ -90,6 +92,10 @@ fn union_work(n: usize) -> u64 {
     };
     gathered as u64 + MODEL_WORK_PER_SAMPLE * gathered.min(MAX_FIT_SAMPLES) as u64
 }
+
+/// Two flat fills further apart than this in some channel (sRGB) are two colours, not two
+/// roundings of one.
+const DISTINCT_FLATS: f32 = 2.5 / 255.0;
 
 /// Gathered pixels one scored sample of a union fit is worth (see [`union_work`]).
 const MODEL_WORK_PER_SAMPLE: u64 = 13;
@@ -265,7 +271,8 @@ fn common_pixel_gain(
 ///    Union fits are cached and only those touching the merged pair are recomputed, so
 ///    with `B` bands at most `O(B²)` fits are performed, each linear in the pixels it
 ///    covers.
-/// 4. Write the result back. A thin flat component keeps its palette label; every
+/// 4. Cut every smooth area again that whole bands could not make gradients of ([`recut`]).
+/// 5. Write the result back. A thin flat component keeps its palette label; every
 ///    component whose fill is a gradient — merged or not — and every flat component
 ///    with an interior of its own gets a fresh label `pal.len() + i`, because a fill is
 ///    a property of one connected region and a palette label may cover several.
@@ -464,12 +471,14 @@ fn merge_bands_budgeted(
         budget,
     };
     merge.run(&live);
+    // 4. Cut the smooth areas again where whole bands could not make their gradients.
+    recut::recut(&mut merge);
 
     if let Some(win) = debug::window() {
         merge.dump(win);
     }
 
-    // 4. Write back.
+    // 5. Write back.
     let (fills, ink) = merge.write_back(labels, pal, n_pal);
     (fills, ink, merge.budget)
 }
@@ -646,6 +655,7 @@ impl UnionFitter<'_> {
             seen,
             member,
             evidence,
+            false,
             self.sigma_noise,
             self.lambda,
         ));
@@ -1226,6 +1236,18 @@ impl Agglomeration<'_> {
         } else {
             legacy_gain
         };
+        // Two flats that each explain their own pixels better than one fill explains both are
+        // two flats. The common pixels add the blends between them, and a steep ramp through
+        // those buys a merge the pixels on either side speak against (`noto-emoji/emoji_u1f377`:
+        // the two greys of a pair of glasses became one ellipse).
+        let gain = match (&fits[a].model, &fits[b as usize].model) {
+            (FillModel::Flat(p), FillModel::Flat(q))
+                if legacy_gain < 0.0 && (0..3).any(|k| (p[k] - q[k]).abs() > DISTINCT_FLATS) =>
+            {
+                legacy_gain
+            }
+            _ => gain,
+        };
         if self.mergedbg && self.common_pixels {
             eprintln!("common: a={a} b={b} legacy={legacy_gain:.3} common={gain:.3}");
         }
@@ -1401,6 +1423,7 @@ impl Agglomeration<'_> {
                     pixels,
                     |p| flat_of[p] as usize == l,
                     |p| pure[p],
+                    false,
                     sigma_noise,
                     lambda,
                 );

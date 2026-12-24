@@ -102,8 +102,10 @@ the same currency the fitter uses — with a fidelity bound on top.
 8. **Score and checks** (`score::score`, `score.rs:154`; `uncovered`, `ribbon.rs:432`;
    `refine::drawable`, `refine.rs:1182`): the chi-squared of the strokes' painted outline
    against every boundary point, the face's interior pixels checked as painted
-   (`MAX_UNCOVERED` = 0.2% of its pixels, `ribbon.rs:425`), and no cusp (no
-   micro-segment or hairpin under miter joins).
+   (`MAX_UNCOVERED` = 0.2% of its pixels, `ribbon.rs:425`), no cusp (no
+   micro-segment or hairpin under miter joins), and no miter tip more than `MAX_STRAY_TIP` =
+   1.5 px outside the face (`has_stray_tip`): the score measures from the boundary to the
+   paint, and a spike past the boundary is on no boundary point's way.
 
 Passes 3-8 run with round joins and round caps first; when the round fit leaves a point
 more than `MITER_TRIGGER` = 0.25 px out (`ribbon.rs:415`) the face is also read under miter
@@ -203,6 +205,7 @@ becomes one stroked rectangle (7), as the artist drew it.
 | `MITER_TRIGGER` | 0.25 px | `ribbon.rs:415` | round fits of round art sit at 0.05-0.3 px |
 | `BUTT_TRIGGER` | 0.1 w | `ribbon.rs:411` | a butt end fitted round misses by up to 0.2 w |
 | `MAX_UNCOVERED` | 0.002 | `ribbon.rs:425` | a blob read as a ring of stroke paints a hole |
+| `MAX_STRAY_TIP` | 1.5 px | `ribbon.rs:435` | a miter tip painted outside the face; 497 of 561 on 300 images are within it, the 49 past 2 px were not strokes |
 | `MAX_PRE_RMS` | 0.15 w | `ribbon.rs:460` | a blob read as a stroke starts a quarter of a width out |
 | `CHAIN_SAMPLES_PER_WIDTH` | 8 | `ribbon.rs:624` | 4 cost 5% more parameters at 512 px |
 | `COARSE_STRIDE`, `COARSE_DECLINE` | 8, 1.25 | `ribbon.rs:627`, `ribbon.rs:647` | calibrated on every reading (see the code) |

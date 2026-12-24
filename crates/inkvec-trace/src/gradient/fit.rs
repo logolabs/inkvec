@@ -593,17 +593,46 @@ pub(super) fn fit_radial(
     if r < 0.5 {
         return None;
     }
-    let (_, a, g) = fit_1d(cols, &rho);
+    let (c0, mids, c1) = rim_stops(cols, &rho, r, space);
     Some(FillModel::Radial {
         c,
         r,
-        c0: from_space(a, space),
-        c1: from_space([a[0] + g[0] * r, a[1] + g[1] * r, a[2] + g[2] * r], space),
+        c0,
+        c1,
         interp: space,
         aspect: 1.0,
         angle: 0.0,
-        mids: Vec::new(),
+        mids,
     })
+}
+
+/// Whether a file can hold the colour `c` (either space).
+pub(super) fn in_gamut(c: &[f64; 3]) -> bool {
+    c.iter().all(|v| (0.0..=1.0).contains(v))
+}
+
+/// A radial's centre is seen when a sample lies this near it, px. The colour carried back to
+/// it then leaves the gamut by no more than one step of the ramp.
+pub(super) const RIM_REACH: f64 = 1.0;
+
+/// A gradient's first colour, interior stops and last colour.
+type Stops = ([f32; 3], Vec<(f64, [f32; 3])>, [f32; 3]);
+
+/// The stops of the least-squares line through `(rho, colour)` over `0..r`.
+///
+/// The centre need not be on the region: on a rim, or a highlight cut off by a neighbour,
+/// the nearest sample can be most of a radius out, and the line carried back from there to
+/// the centre can leave the colours a file can hold. Clamping it bends the ramp where it is
+/// seen. So the ramp then starts at the nearest sample, and the centre takes that colour.
+fn rim_stops(cols: &[[f64; 3]], rho: &[f64], r: f64, space: Interp) -> Stops {
+    let (_, a, g) = fit_1d(cols, rho);
+    let at = |x: f64| -> [f64; 3] { std::array::from_fn(|k| a[k] + g[k] * x) };
+    let near = rho.iter().cloned().fold(f64::MAX, f64::min);
+    if !in_gamut(&at(0.0)) && near > RIM_REACH {
+        let c0 = from_space(at(near), space);
+        return (c0, vec![(near / r, c0)], from_space(at(r), space));
+    }
+    (from_space(a, space), Vec::new(), from_space(at(r), space))
 }
 
 /// The residuals a compass search has already scored, keyed by the exact bits of the
@@ -827,16 +856,16 @@ pub(super) fn fit_radial_elliptic(
     if r < 0.5 {
         return None;
     }
-    let (_, a, g) = fit_1d(cols, &rho);
+    let (c0, mids, c1) = rim_stops(cols, &rho, r, space);
     Some(FillModel::Radial {
         c: (st[0], st[1]),
         r,
-        c0: from_space(a, space),
-        c1: from_space([a[0] + g[0] * r, a[1] + g[1] * r, a[2] + g[2] * r], space),
+        c0,
+        c1,
         interp: space,
         aspect,
         angle: st[2],
-        mids: Vec::new(),
+        mids,
     })
 }
 
@@ -883,16 +912,16 @@ pub(super) fn restop_radial(
     if r < 0.5 {
         return None;
     }
-    let (_, a, g) = fit_1d(cols, &rho);
+    let (c0, mids, c1) = rim_stops(cols, &rho, r, space);
     Some(FillModel::Radial {
         c,
         r,
-        c0: from_space(a, space),
-        c1: from_space([a[0] + g[0] * r, a[1] + g[1] * r, a[2] + g[2] * r], space),
+        c0,
+        c1,
         interp: space,
         aspect,
         angle,
-        mids: Vec::new(),
+        mids,
     })
 }
 

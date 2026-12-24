@@ -247,3 +247,81 @@ fn test_merge_gradient_bands_flat_regions() {
     let fits = merge_gradient_bands(&mut labels, &rgb, w, h, &pal, 1.0 / 255.0, 1.0);
     assert!(!fits.is_empty());
 }
+
+/// `rgb` in as many bands of grey as `inks`, merged: the fill of every pixel, and how many.
+fn merged(rgb: &[[f32; 3]], w: usize, h: usize, inks: &[f32]) -> (Vec<[f32; 3]>, usize) {
+    let inks: Vec<[f32; 3]> = inks.iter().map(|&v| [v; 3]).collect();
+    let near = |c: &[f32; 3]| {
+        let d = |k: &usize| (inks[*k][0] - c[0]).abs();
+        (0..inks.len())
+            .min_by(|a, b| d(a).total_cmp(&d(b)))
+            .unwrap()
+    };
+    let mut labels: Vec<u16> = rgb.iter().map(|c| near(c) as u16).collect();
+    let pal = Palette {
+        colors: inks
+            .iter()
+            .map(|&c| crate::color::rgb_to_oklab(c))
+            .collect(),
+        weight: vec![1.0; inks.len()],
+        alpha: vec![1.0; inks.len()],
+        rgb: inks,
+    };
+    let sigma = 0.5 / 255.0;
+    let fills = merge_gradient_bands(&mut labels, rgb, w, h, &pal, sigma, bic_lambda(w * h));
+    let evals: Vec<_> = fills.iter().map(|f| f.model.eval()).collect();
+    let mut used = labels.clone();
+    used.sort_unstable();
+    used.dedup();
+    let at = |p: usize| evals[labels[p] as usize].color_at((p % w) as f64, (p / w) as f64);
+    ((0..w * h).map(at).collect(), used.len())
+}
+
+/// Two highlights that run into each other over one flat colour. Every band of the palette
+/// goes round both, so no union of bands is one gradient, and whole bands came back as flat
+/// strips with a step between them; cut again, each highlight has its own gradient.
+#[test]
+fn highlights_that_share_their_bands_get_their_own_gradients() {
+    let (w, h) = (96usize, 64usize);
+    let rgb: Vec<[f32; 3]> = (0..w * h)
+        .map(|p| {
+            let (x, y) = ((p % w) as f64, (p / w) as f64);
+            let glow = |cx: f64, r: f64| (1.0 - (x - cx).hypot(y - 32.0) / r).max(0.0);
+            let v = 0.4 + 0.45 * glow(34.0, 24.0).max(glow(62.0, 20.0));
+            [(v * 255.0).round() as f32 / 255.0; 3]
+        })
+        .collect();
+    let inks: Vec<f32> = (0..7).map(|i| 0.4 + 0.07 * i as f32).collect();
+    let (drawn, regions) = merged(&rgb, w, h, &inks);
+    let off = |p: &usize| (drawn[*p][0] - rgb[*p][0]).abs() > 3.0 / 255.0;
+    let wrong = (0..w * h).filter(off).count();
+    assert!(wrong < w * h / 100, "{wrong} px off, {regions} regions");
+    assert!(regions <= 5, "{regions} regions");
+}
+
+/// Two greys with a soft edge between them stay two flats. The blends along a wide edge are a
+/// steep ramp, and bought one gradient for all three that neither side agreed with; along a
+/// narrow one they came back as a strip of their own when the area was cut again.
+#[test]
+fn two_flats_with_a_soft_edge_stay_two() {
+    let (w, h) = (60usize, 40usize);
+    for steps in [1.0f32, 2.0, 3.0, 4.0] {
+        let rgb: Vec<[f32; 3]> = (0..w * h)
+            .map(|p| {
+                let x = (p % w) as f32;
+                let v = 0.55 + 0.05 * ((x - 28.0) / steps).clamp(0.0, 1.0);
+                [(v * 255.0).round() / 255.0; 3]
+            })
+            .collect();
+        let (drawn, regions) = merged(&rgb, w, h, &[rgb[0][0], rgb[w - 1][0]]);
+        // A wide edge may keep fills of its own; it may not swallow the two sides.
+        let right = if steps < 4.0 {
+            regions == 2
+        } else {
+            regions > 1
+        };
+        assert!(right, "{steps} steps: {regions} regions");
+        assert!((drawn[0][0] - rgb[0][0]).abs() < 0.6 / 255.0);
+        assert!((drawn[w - 1][0] - rgb[w - 1][0]).abs() < 0.6 / 255.0);
+    }
+}

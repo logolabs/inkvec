@@ -153,26 +153,37 @@ stage's own reference document — this table only summarizes. Paths are relativ
 | `PARAMS_STOP` | 4.0 | `inkvec-trace/src/gradient.rs:84-85` | cost of each interior stop | derived |
 | `MAX_MID_STOPS` | 2 | `inkvec-trace/src/gradient.rs:86-88` | most interior stops fitted | measured (corpus stop-count survey) |
 | `MIN_GRADIENT_PIXELS` | 16 | `inkvec-trace/src/gradient.rs:90-91` | fewest interior samples before a gradient is attempted; interior a flat component needs to keep its own colour in the merge write-back | motivated |
-| `BIMODAL_MARGIN` | 0.85 | `inkvec-trace/src/gradient.rs:92-96` | ramp-vs-step decision threshold; a constant (`inkvec-trace/src/gradient.rs:954`), the `INKVEC_BIMODAL` override removed | motivated |
+| `BIMODAL_MARGIN` | 0.85 | `inkvec-trace/src/gradient.rs:92-96` | ramp-vs-step decision threshold; a constant (`inkvec-trace/src/gradient.rs:963`), the `INKVEC_BIMODAL` override removed | motivated |
 | `MIN_VISIBLE_CONTRAST` | 1.5/255 | `inkvec-trace/src/gradient.rs:98-100` | floor on visible contrast for any gradient candidate | motivated |
 | `MIN_RAMP_SUPPORT` | 0.10 | `inkvec-trace/src/gradient.rs:101-107` | least fraction of samples a gradient must visibly shade | motivated (concrete regressions, value not derived) |
 | `QUANT_HALF_STEP` | 0.5/255 | `inkvec-trace/src/gradient.rs:109-110` | residual dead zone from 8-bit quantisation | derived |
-| `MIN_SHARED_BOUNDARY` | 3 | `inkvec-trace/src/gradient/bands.rs:22-23` | fewest seam pixel pairs before a union is considered | none |
-| `MERGE_WORK_FLOOR` | 2^28 (268,435,456) units | `inkvec-trace/src/gradient/bands.rs:69-71` | least work cap any image's band merge gets | measured (11x the gate's largest spend, 23.2 M; above all 772 non-pathological stress images, largest 191 M; `inkvec-trace/src/gradient/bands.rs:40-53`) |
-| `MERGE_WORK_PER_PIXEL` | 32 units/px | `inkvec-trace/src/gradient/bands.rs:25-67` | band-merge work cap past about 2900 x 2900 px: `max(MERGE_WORK_FLOOR, 32 * w * h)` | measured (twice the masthead's 16 units/px) |
-| `MODEL_WORK_PER_SAMPLE` | 13 | `inkvec-trace/src/gradient/bands.rs:73-95` | gathered pixels one scored sample of a union fit is charged as (`union_work`) | measured (0.25 us/pixel gather vs 13.4 ms full-sample model selection, 2,243 union fits on `brands/sangchaimeter`) |
+| `MIN_SHARED_BOUNDARY` | 3 | `inkvec-trace/src/gradient/bands.rs:24-25` | fewest seam pixel pairs before a union is considered | none |
+| `DISTINCT_FLATS` | 2.5/255 | `inkvec-trace/src/gradient/bands.rs:98` | two flat fills further apart are merged only if the union explains their own pixels as well as they do | motivated (`noto-emoji/emoji_u1f377`) |
+| `REGION_PARAMS` | 8 | `inkvec-trace/src/gradient/bands/recut.rs:54` | numbers a region of the re-cut is charged for its outline | motivated; measured (4 and 16: no difference) |
+| `MISFIT`, `FLAT_MISFIT` | 1.6/255, 1.01/255 | `inkvec-trace/src/gradient/bands/recut.rs:56` | how close a fill, or a flat, must come to a pixel to explain it | motivated (one level of rounding) |
+| `EDGE_REACH` | 2 px | `inkvec-trace/src/gradient/bands/recut.rs:61` | how far the two flats may be whose soft edge a pixel is | motivated (the evidence radius); measured (3: no difference) |
+| `MIN_MISFIT_COST` | 100 nats | `inkvec-trace/src/gradient/bands/recut.rs:63` | least misfit of a smooth area worth cutting again | none |
+| `UNEXPLAINED` | 0.03 | `inkvec-trace/src/gradient/bands/recut.rs:65` | share of a blob one gradient may leave unexplained | none |
+| `MAX_SPLITS` | 3 | `inkvec-trace/src/gradient/bands/recut.rs:67` | most times a blob is halved, one half inside the other | measured (1, 3, 5: 0.980, 0.978, 0.978 of the colour error) |
+| `MAX_ROUNDS`, `TRIAL_ROUNDS` | 7, 3 | `inkvec-trace/src/gradient/bands/recut.rs:72` | fits of two competing gradients; how many both starts get | measured (trials of 1, 2, 3, 7) |
+| `SEAM_REACH`, `SEAM_PASSES` | 2 px, 4 | `inkvec-trace/src/gradient/bands/recut.rs:81` | neighbourhood a seam is straightened by; passes | measured (0, 2, 3, 5 px) |
+| `MIN_KEPT` | 6 px | `inkvec-trace/src/gradient/bands/recut.rs:75` | fewest leftover pixels that keep an old fill | none |
+| `MERGE_WORK_FLOOR` | 2^28 (268,435,456) units | `inkvec-trace/src/gradient/bands.rs:71-73` | least work cap any image's band merge gets | measured (11x the gate's largest spend, 23.2 M; above all 772 non-pathological stress images, largest 191 M; `inkvec-trace/src/gradient/bands.rs:42-55`) |
+| `MERGE_WORK_PER_PIXEL` | 32 units/px | `inkvec-trace/src/gradient/bands.rs:27-69` | band-merge work cap past about 2900 x 2900 px: `max(MERGE_WORK_FLOOR, 32 * w * h)` | measured (twice the masthead's 16 units/px) |
+| `MODEL_WORK_PER_SAMPLE` | 13 | `inkvec-trace/src/gradient/bands.rs:75-101` | gathered pixels one scored sample of a union fit is charged as (`union_work`) | measured (0.25 us/pixel gather vs 13.4 ms full-sample model selection, 2,243 union fits on `brands/sangchaimeter`) |
 | `MAX_FIT_SAMPLES` | 4096 | `inkvec-trace/src/gradient/budget.rs:31-33` | most samples one fit scores | none |
-| `FIT_PIXELS_CAP` | 65536 | `inkvec-trace/src/gradient/budget.rs:34-44` | pixels one fit gathers before it is sampled down | measured (identical output to fitting every pixel on two profiling logos at 1024 and 2048 px, `inkvec-trace/src/gradient/bands.rs:621-627`) |
+| `FIT_PIXELS_CAP` | 65536 | `inkvec-trace/src/gradient/budget.rs:34-44` | pixels one fit gathers before it is sampled down | measured (identical output to fitting every pixel on two profiling logos at 1024 and 2048 px, `inkvec-trace/src/gradient/bands.rs:629-635`) |
 | `CENTRE_SEARCH_SAMPLES` | 1024 | `inkvec-trace/src/gradient/budget.rs:45-47` | samples a radial or elliptical centre search evaluates per candidate centre | none |
-| `MAX_ASPECT` | 8.0 | `inkvec-trace/src/gradient/fit.rs:638-640` | largest aspect of an elliptical gradient | motivated |
+| `MAX_ASPECT` | 8.0 | `inkvec-trace/src/gradient/fit.rs:667-669` | largest aspect of an elliptical gradient | motivated |
+| `RIM_REACH` | 1 px | `inkvec-trace/src/gradient/fit.rs:616` | how near a sample must be to a radial's centre for the centre's colour to be read off the ramp even past black or white | motivated (one step of the ramp) |
 | `SPLINE_KNOTS` | 8 | `inkvec-trace/src/gradient/fit.rs:62-67` | knots of the piecewise-linear profile the profile-aware radial search scores geometries under | measured by the round-2 research (`INKVEC_R2_SPLINE`), not tuned |
-| `LM_MAX_EVALS` | 60 | `inkvec-trace/src/gradient/fit/profile.rs:112-115` | most score evaluations of one profile-aware refinement (Levenberg–Marquardt) | measured (mean 14.5 per search on `noto-emoji/emoji_u1f36a`; the compass search it replaced allowed 600 and 824) |
-| `LM_REL_TOL` | 1e-9 | `inkvec-trace/src/gradient/fit/profile.rs:117-119` | relative score decrease below which an accepted refinement step ends the search | none |
-| `LM_MU_MAX` | 1e10 | `inkvec-trace/src/gradient/fit/profile.rs:121-122` | damping at which the refinement gives up | none |
-| `LM_STEP_TOL` | 0.01 px, 0.01 px, 0.001 rad, 0.001 | `inkvec-trace/src/gradient/fit/profile.rs:124-126` | accepted step below which (in every coordinate) the refinement ends | motivated (the compass search it replaced stopped at 0.03 px) |
+| `LM_MAX_EVALS` | 60 | `inkvec-trace/src/gradient/fit/profile.rs:121-124` | most score evaluations of one profile-aware refinement (Levenberg–Marquardt) | measured (mean 14.5 per search on `noto-emoji/emoji_u1f36a`; the compass search it replaced allowed 600 and 824) |
+| `LM_REL_TOL` | 1e-9 | `inkvec-trace/src/gradient/fit/profile.rs:126-128` | relative score decrease below which an accepted refinement step ends the search | none |
+| `LM_MU_MAX` | 1e10 | `inkvec-trace/src/gradient/fit/profile.rs:130-131` | damping at which the refinement gives up | none |
+| `LM_STEP_TOL` | 0.01 px, 0.01 px, 0.001, 0.001 | `inkvec-trace/src/gradient/fit/profile.rs:136` | accepted step below which (in every coordinate) the refinement ends | motivated (the compass search it replaced stopped at 0.03 px) |
 | `EDGE_STEP` | 6.0 (OKLab × 100) | `inkvec-trace/src/gradient/regions.rs:49-56` | pixel-pair step above which a seam pair is a discontinuity; a seam with more than half such pairs is an edge no union crosses (`is_edge`) | motivated (Chakraborty et al. 2025's `τ_d` at acda7ac's value for 128 px icons; 4 measured no better) |
 | `IMPERCEPTIBLE_STOP_OKLAB` | 0.02 (OKLab) | `inkvec-trace/src/gradient/score.rs:130-135` | a gradient whose stops all lie closer than this is refused in model selection, because the emitter would paint it flat | derived (equal to the emitter's `JND`, `inkvec-cli/src/pipeline/demote.rs:41`) |
-| `REPARTITION_PASSES` | 1 | `inkvec-trace/src/gradient/stops.rs:78-81` | passes re-placing two interior stops, each with the other held (`repartition`) | measured (the cookie at 512 px 0.126 -> 0.083 dE00; gate quality-512ss −1.99 % -> −3.87 % against v0.2.5); one pass, not swept |
+| `REPARTITION_PASSES` | 1 | `inkvec-trace/src/gradient/stops.rs:79-82` | passes re-placing two interior stops, each with the other held (`repartition`) | measured (the cookie at 512 px 0.126 -> 0.083 dE00; gate quality-512ss −1.99 % -> −3.87 % against v0.2.5); one pass, not swept |
 | `RAMP_STEP_DE00` | 15.0 (CIEDE2000) | `inkvec-trace/src/gradient/regions.rs:24-26` | largest ink difference for two flat bands to be tried as one ramp (region recovery) | none |
 | `SMOOTH_STEP` | 3.0 (CIE76, Lab) | `inkvec-trace/src/gradient/regions.rs:28-34` | largest pixel-pair step inside one smooth region | motivated |
 | `SMOOTH_FRACTION` | 0.5 | `inkvec-trace/src/gradient/regions.rs:36-38` | fraction of a seam's pixel pairs that must be smooth steps | none |
@@ -182,8 +193,8 @@ stage's own reference document — this table only summarizes. Paths are relativ
 | `CODEC_BAND` | 2 px | `inkvec-trace/src/gradient/carve.rs` | on a lossy intake, how far inside its region a pixel must lie to be carved | measured (`quality-web`, 1/2/3 px: 2 px is the one reach no gated axis reads worse at) |
 | `CARVED_PAINT_ALPHA` | 0.5 | `inkvec-trace/src/native.rs:691-700` | mean opacity at or above which a carved feature named by the clear ink is renamed to the nearest visible ink (native-alpha path, `name_carved_paint`) | measured (residue 0.14-0.36, painting it cost dE00 on 5 of 8 icons; paint 0.80-1.00) |
 | `bic_lambda(n)` | 0.5 * ln(n) | `inkvec-trace/src/gradient.rs:320-327` | fill-selection lambda | derived (Bayesian information criterion) |
-| `IRLS_ROUNDS` | 2 | `inkvec-trace/src/gradient/stops.rs:68-69` | Huber reweighting rounds when a stop profile is fitted | none |
-| `MAX_SLIVER_MISFIT` | 4.0 | `inkvec-trace/src/gradient/stops.rs:71-73` (test at `inkvec-trace/src/gradient/stops.rs:486-536`) | rejects a new interior stop when the smaller side of its segment holds under 1/10 of the subsamples *and* its median residual exceeds 4x the other side's (floored at 1/255) | motivated; reachable from both the band merger and `fit_fill` via `fit_pixels` -> `fit_samples` -> `fit_mid_stops`; no stated derivation for 4.0 itself |
+| `IRLS_ROUNDS` | 2 | `inkvec-trace/src/gradient/stops.rs:69-70` | Huber reweighting rounds when a stop profile is fitted | none |
+| `MAX_SLIVER_MISFIT` | 4.0 | `inkvec-trace/src/gradient/stops.rs:72-74` (test at `inkvec-trace/src/gradient/stops.rs:497-547`) | rejects a new interior stop when the smaller side of its segment holds under 1/10 of the subsamples *and* its median residual exceeds 4x the other side's (floored at 1/255) | motivated; reachable from both the band merger and `fit_fill` via `fit_pixels` -> `fit_samples` -> `fit_mid_stops`; no stated derivation for 4.0 itself |
 
 ## 06 — Planar map ([06-planar-map.md](06-planar-map.md))
 

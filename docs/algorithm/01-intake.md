@@ -778,7 +778,7 @@ the writer do not read it. A nonzero budget makes the output depend on the machi
 no budget and a reproducible output. Either way the merge is also bounded by a work cap set
 by the pixel count". Without a budget no clock is read: the merge stops at a deterministic
 work cap, `max(2²⁸, 32 per pixel)` units, which is on with a budget too (`MERGE_WORK_FLOOR`, `MERGE_WORK_PER_PIXEL`,
-`crates/inkvec-trace/src/gradient/bands.rs:40-71`; [05-gradients.md](05-gradients.md)), and the
+`crates/inkvec-trace/src/gradient/bands.rs:42-73`; [05-gradients.md](05-gradients.md)), and the
 boundary solve stops on its iteration count, and is skipped outright when its band tables
 would pass `max(256 MiB, 32 bytes per pixel)` (`TABLE_BUDGET_FLOOR`, `TABLE_BUDGET_PER_PIXEL`,
 `crates/inkvec-trace/src/boundary_opt/band/tables.rs:9-13`;

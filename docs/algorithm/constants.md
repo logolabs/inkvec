@@ -359,7 +359,7 @@ half-integer lattice points (`inkvec-trace/src/symmetry.rs:19-21,176-186,220,243
 | `DEDUP_PX` | 0.25 px | `inkvec-fit/src/extrema.rs:107` | two extrema of one axis this close (arc length) are one | none |
 | `MIN_INTERIOR` | 2 | `inkvec-fit/src/extrema.rs:109` | fewest measured points inside a span | motivated (the arms need points to fit) |
 | `MAX_REACH` | 8 | `inkvec-fit/src/extrema.rs:111` | candidates one span may reach in the search | motivated (bounds the search); not swept |
-| `FAR_PX` | 3.0 px | `inkvec-fit/src/extrema.rs:114` | a path node with no measured point this close leaves the path alone | none |
+| `FAR_PX` | 3.0 px | `inkvec-fit/src/extrema.rs:114` | a path node with no measured point this close leaves the path alone, and the refinement takes no node further off | none |
 | `REFINE_ROUNDS`, `REFINE_STEPS` | 3; 0.5 … 0.03 px | `inkvec-fit/src/extrema.rs:116`, `:118` | the node refinement's compass search | none |
 | `PARAMS_AXIS_LINE` (research) | 1.0 | `inkvec-fit/src/merge/snap.rs:17` | axis-snapped line cost | derived |
 | `MAX_AXIS_DEV_SIGMA` (research) | 3.0 | `inkvec-fit/src/merge/snap.rs:22` | per-sample axis-snap deviation cap | none |

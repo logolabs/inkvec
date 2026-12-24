@@ -763,8 +763,9 @@ parameter, `λ` nats, per anchored node.
    ahead; a cyclic run starts and ends on its first anchored candidate.
 5. *Refinement.* Each chosen interior node is moved where its two spans fit best: a compass
    search over its position, and over its direction when the convention does not fix it
-   (`REFINE_STEPS` 0.5 to 0.03 px, `REFINE_ROUNDS` 3). Each span's arms are then polished on
-   every point (`polish_arms`).
+   (`REFINE_STEPS` 0.5 to 0.03 px, `REFINE_ROUNDS` 3), never further than `FAR_PX` from the
+   measured points, or than it began: at a sharp tip the fit improves without end the further
+   past it the node goes. Each span's arms are then polished on every point (`polish_arms`).
 6. *A line at a kink.* Where a run meets a line at a join turning under 30°, the chain is also
    proposed leaving (or arriving) along the line, which makes that join smooth; the cheaper of
    the two is the proposal.
@@ -995,7 +996,7 @@ are marked **none**. Paths are under `crates/inkvec-fit/src/`.
 | `DEDUP_PX` | `extrema.rs:90` | 0.25 px | two extrema of one axis this close (arc length) are one | none |
 | `MIN_INTERIOR` | `extrema.rs:92` | 2 | fewest measured points inside a span | motivated (the arms need points to fit) |
 | `MAX_REACH` | `extrema.rs:94` | 8 | candidates one span may reach in the search | motivated (bounds the search); not swept |
-| `FAR_PX` | `extrema.rs:97` | 3.0 px | a path node with no measured point this close leaves the path alone | none |
+| `FAR_PX` | `extrema.rs:97` | 3.0 px | a path node with no measured point this close leaves the path alone, and the refinement takes no node further off | none |
 | `REFINE_ROUNDS`, `REFINE_STEPS` | `extrema.rs:99`, `:101` | 3; 0.5 … 0.03 px | the node refinement's compass search | none |
 | `PARAMS_AXIS_LINE` (research) | `merge/snap.rs:17` | 1.0 | axis-snapped line cost | derived |
 | `MAX_AXIS_DEV_SIGMA` (research) | `merge/snap.rs:22` | 3.0 | per-sample axis-snap deviation cap | none |

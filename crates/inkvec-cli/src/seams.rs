@@ -151,7 +151,9 @@ fn oriented(fitted: &[FittedPath], (k, rev): (usize, bool)) -> FittedPath {
 /// itself: 0.55 px on a cubic turning 74 degrees over 78 px (`noto-emoji/emoji_u1f3c4_1f3fe`,
 /// a cubic between two extrema). Where the curve bulges into the lower face, its middle lies
 /// that far inside the polygon, so a span moved the full half pixel outward still read as
-/// cutting into the lower face, and the whole run went unmended.
+/// cutting into the lower face, and the whole run went unmended. The cover's strayed as far
+/// the other way, 3.7 px on a curve of 290 px that bulges out of it, and a span the cover
+/// hides read as showing.
 fn fine_ring(ring: &[(usize, bool)], fitted: &[FittedPath]) -> Vec<Point> {
     let mut out = Vec::new();
     for &e in ring {
@@ -820,6 +822,8 @@ pub(crate) struct Underlap<'a> {
     faces: &'a Faces<'a>,
     /// The faces whose rings hold each edge.
     owners: HashMap<usize, Vec<usize>>,
+    /// Per face that can hide another, the rings that bound it ([`fine_ring`]).
+    covers: Vec<Vec<Vec<Point>>>,
     /// How far to reach, px.
     delta: f64,
 }
@@ -835,9 +839,18 @@ impl<'a> Underlap<'a> {
                 }
             }
         }
+        let covers = (faces.order.iter().enumerate())
+            .map(|(u, face)| match faces.upper_ok.get(u) {
+                Some(true) => (faces.outer[u].iter())
+                    .map(|&k| fine_ring(&face[k], faces.fitted))
+                    .collect(),
+                _ => Vec::new(),
+            })
+            .collect();
         Self {
             faces,
             owners,
+            covers,
             delta,
         }
     }
@@ -865,7 +878,7 @@ impl<'a> Underlap<'a> {
             if area.abs() < 1.0 {
                 continue;
             }
-            // The lower face itself, not the nesting's coarse polygon of it ([`fine_ring`]);
+            // Both faces themselves, not the nesting's coarse polygons of them ([`fine_ring`]);
             // a point on its outline is not inside.
             let fine_v = fine_ring(ring, f.fitted);
             // The upper face across each edge, where that edge needs mending.
@@ -901,8 +914,7 @@ impl<'a> Underlap<'a> {
                 if paths.iter().any(|p| p.segments.is_empty()) {
                     continue;
                 }
-                let inside_u =
-                    |q: Point| f.outer[u].iter().any(|&ko| point_in_ring(q, &f.pts[u][ko]));
+                let inside_u = |q: Point| self.covers[u].iter().any(|r| point_in_ring(q, r));
                 let inside_v = |q: Point| {
                     point_in_ring(q, &fine_v) && ring_distance(q, &fine_v) > 2.0 * FLAT_TOL
                 };
@@ -1177,6 +1189,52 @@ mod tests {
         let (m1, _) = midpoint(a, &b).unwrap();
         assert!((m1.y - m0.y - 0.5).abs() < 1e-9 && (m1.x - m0.x).abs() < 1e-9);
         assert_eq!(b.end(), Point::new(30.0, 0.0));
+    }
+
+    /// The lower face reaches under its cover along one long curve that bulges out of the
+    /// cover: the parting of the hair of `noto-emoji/emoji_u1f64b_1f3fe_200d_2640`, where
+    /// the nesting's polygon of the cover runs 3.7 px inside it and the page showed through.
+    #[test]
+    fn a_long_curve_moves_under_the_cover_it_bulges_out_of() {
+        let (a, b) = (Point::new(144.26, 107.55), Point::new(415.85, 201.91));
+        let path = |start: Point, segments: Vec<Segment>| FittedPath {
+            start,
+            segments,
+            closed: false,
+        };
+        let shared = Segment::Cubic(Point::new(255.57, 2.81), Point::new(382.57, 74.72), b);
+        let by = |y: f64| {
+            let corners = [Point::new(b.x, y), Point::new(a.x, y), a];
+            path(b, corners.map(Segment::Line).to_vec())
+        };
+        // Face 0 above the curve, face 1 below it and painted over face 0.
+        let fitted = [path(a, vec![shared]), by(0.0), by(400.0)];
+        let order: Vec<FaceRings> = vec![
+            vec![vec![(0, false), (1, false)]],
+            vec![vec![(0, false), (2, false)]],
+        ];
+        let pts: Vec<Vec<Vec<Point>>> = (order.iter())
+            .map(|f| (f.iter().map(|r| crate::rings::ring_points(r, &fitted))).collect())
+            .collect();
+        let moved = underlap(
+            &Faces {
+                order: &order,
+                fitted: &fitted,
+                pts: &pts,
+                drawn: &[vec![0], vec![0]],
+                outer: &[vec![0], vec![0]],
+                z: &[Some(0), Some(1)],
+                lower_ok: &[true, true],
+                upper_ok: &[true, true],
+                contrast: &|_, _| 1.0,
+                under: &|_, _| false,
+            },
+            0.5,
+        );
+        let edge = moved.get(&(0, 0)).expect("the shared edge moves");
+        let mid = |e: &FittedPath| midpoint(e.start, &e.segments[0]).unwrap().0;
+        assert!((mid(edge).dist(mid(&fitted[0])) - 0.5).abs() < 1e-6);
+        assert!(mid(edge).y > mid(&fitted[0]).y);
     }
 
     /// The lower face's polygon follows a long, far-turning cubic to within `FLAT_TOL`, where

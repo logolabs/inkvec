@@ -1,0 +1,346 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<title>Inkvec quality history</title>
+<meta name="claude:search" content="Charts of how close Inkvec's traced SVG files come to the files the artists drew, for every release and every change that landed: colour, edges, smoothness, gradient and coordinate counts, file size and speed. Pick an input and an icon family, point at a commit to read it, compare two versions. A dark dashboard of small line charts and two tables.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<!-- One record per commit, from `bench/history.py`, which says what is in it. On the site the
+     page fetches them (`SOURCES`, below); `history.py page` puts them into the page instead. -->
+<style>
+:root{color-scheme:light dark;
+  --paper:light-dark(#faf8f5,#1a1816);--card:light-dark(#fff,#211f1c);--ink:light-dark(#1a1816,#faf8f5);
+  --dim:light-dark(rgba(26,24,22,.8),rgba(250,248,245,.75));--muted:light-dark(rgba(26,24,22,.64),rgba(250,248,245,.55));
+  --rule:light-dark(rgba(26,24,22,.13),rgba(250,248,245,.1));--accent:light-dark(#b05a2f,#c9754a);
+  --accent-text:light-dark(#96461f,#d4896a);--good:light-dark(#0a7047,#34d399);--bad:light-dark(#b92c2c,#f87171);
+  --display:"Playfair Display",Georgia,serif;--body:"Inter",-apple-system,"Segoe UI",sans-serif}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--paper);color:var(--ink);font:16px/1.55 var(--body);overflow-x:clip}
+header,main{max-width:1240px;margin:0 auto;padding:0 clamp(16px,4vw,40px)}
+header{padding-top:clamp(28px,5vw,56px)}
+nav{font-size:14px;margin-bottom:22px}
+h1,h2{font-family:var(--display);font-weight:600;letter-spacing:-.01em;line-height:1.1;margin:0}
+h1{font-size:clamp(32px,5vw,46px)}h2{font-size:24px;margin:52px 0 4px}
+header p,h2+p{max-width:64ch;color:var(--dim);margin:14px 0 0}h2+p{margin-top:4px}
+a{color:var(--accent-text)}
+#finding{font-size:19px;color:var(--ink)}
+form{display:flex;flex-wrap:wrap;gap:12px 20px;margin:28px 0 0}
+label{display:grid;gap:4px;font-size:13px;color:var(--muted)}
+select{font:inherit;font-size:16px;color:var(--ink);background:var(--card);border:1px solid var(--rule);border-radius:8px;
+  min-height:44px;padding:0 12px;max-width:min(100%,340px)}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+#at{position:sticky;top:0;z-index:2;background:var(--paper);border-bottom:1px solid var(--rule);margin:20px 0 0;padding:12px 0;
+  font-size:15px;color:var(--dim);min-height:48px}
+#at b{color:var(--ink);font-weight:600}
+.cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,272px),1fr));gap:16px;margin-top:18px}
+figure{margin:0;background:var(--card);border-radius:12px;padding:16px 16px 10px;display:grid;grid-template-rows:auto auto 1fr}
+figcaption{display:grid;grid-template-columns:1fr auto;gap:0 12px;align-items:baseline}
+figcaption b{font-weight:600}figcaption .v{font-size:22px;font-weight:600}
+figcaption small{font-size:13px;color:var(--muted);line-height:1.35}figcaption .d{text-align:right;white-space:nowrap}
+.up{color:var(--bad)}.down{color:var(--good)}
+svg{display:block;width:100%;height:150px;margin-top:10px;touch-action:pan-y;overflow:visible}
+svg text{fill:var(--muted);font:12px var(--body);font-variant-numeric:tabular-nums}
+.grid{stroke:var(--rule)}.line{fill:none;stroke:var(--accent);stroke-width:2;stroke-linejoin:round;stroke-linecap:round}
+.thin{stroke-width:1;opacity:.6}
+.dot{fill:var(--accent);stroke:var(--card);stroke-width:2}.theirs{stroke:var(--dim);stroke-width:1.5;stroke-dasharray:6 4}
+.from{fill:var(--card);stroke:var(--accent);stroke-width:2}.cross{stroke:var(--muted)}
+.scroll{overflow-x:auto;margin-top:16px}
+table{border-collapse:collapse;width:100%;font-size:14px;font-variant-numeric:tabular-nums}
+th,td{padding:9px 10px;text-align:right;border-bottom:1px solid var(--rule);white-space:nowrap}
+th{font-weight:500;color:var(--muted);font-size:13px;vertical-align:bottom}
+th:first-child,td:first-child{text-align:left}
+td.what{white-space:normal;min-width:190px;max-width:420px}td.what small{color:var(--muted);display:block}
+td small{color:var(--muted);font-size:12px}td small.up{color:var(--bad)}td small.down{color:var(--good)}
+.tag{background:var(--accent);color:light-dark(#fff,#1a1816);border-radius:5px;padding:1px 7px;font-size:13px;font-weight:600}
+footer{margin:52px 0 60px;color:var(--muted);font-size:14px;max-width:72ch}
+@media(max-width:600px){table{font-size:13px}.scroll .what{position:sticky;left:0;width:44vw;min-width:0;background:var(--paper)}}
+</style>
+</head>
+<body>
+<header>
+  <h1>How close to the artist’s file</h1>
+  <p>Every release of Inkvec, and every change that landed, traces the same 246 icons. Each trace is measured
+    against the SVG its artist drew. Zero is the artist’s own file, so lower is better.</p>
+  <p id="finding"></p>
+  <form>
+    <label>Input <select id="condition"></select></label>
+    <label>Icons <select id="family"></select></label>
+    <label>Compared with <select id="base"></select></label>
+  </form>
+</header>
+<main>
+  <p id="at" aria-live="polite">Loading…</p>
+  <h2>What can block a change</h2>
+  <p>The gate stops a pull request that makes any of these worse by more than its margin. Point at a chart to read a
+    commit; the ring is the one it is compared with.</p>
+  <div class="cards" id="blocks"></div>
+  <h2>What the files hold</h2>
+  <p>In all, over the icons shown. The dashed line is what the artists’ files hold.</p>
+  <div class="cards" id="holds"></div>
+  <h2>Speed and the rest</h2>
+  <p>Shown for reading a change; only the time can block one.</p>
+  <div class="cards" id="rest"></div>
+  <h2 id="families-title">Family by family</h2>
+  <p>An average can hide a family that got worse. Change of the commit named above against the one you compare with.</p>
+  <div class="scroll"><table id="families"></table></div>
+  <h2>Every change</h2>
+  <p>Newest first, each against the one before it.</p>
+  <div class="scroll"><table id="changes"></table></div>
+  <footer>Numbers of two releases can differ by about 1&nbsp;% by chance alone where many icons move. Times are of one thread and
+    chained: each version was timed side by side with an earlier one, on the same icons. How the numbers are made:
+    <a href="https://github.com/logolabs/inkvec/blob/main/bench/README.md">bench/README.md</a>.</footer>
+</main>
+<script type="application/jsonl" id="data">
+</script>
+<script>
+{
+const REPO = 'https://github.com/logolabs/inkvec';
+const SOURCES = ['releases.jsonl', 'https://raw.githubusercontent.com/logolabs/inkvec/gate-history/history.jsonl'];
+const INPUTS = {'quality-512ssop': 'Quality, 512 px on white', 'quality-512ss': 'Quality, 512 px transparent',
+  'quality-128ss': 'Quality, 128 px transparent', 'quality-web': 'Quality, small JPEG',
+  'fast-512ssop': 'Fast, 512 px on white', 'fast-512ss': 'Fast, 512 px transparent',
+  'fast-128ss': 'Fast, 128 px transparent', 'fast-web': 'Fast, small JPEG'};
+// A distance between counts is a mean |ln ratio|: as a share off the artist's count.
+const off = v => 100 * (Math.exp(v) - 1);
+const places = n => v => v.toLocaleString('en', {minimumFractionDigits: n, maximumFractionDigits: n});
+const share = v => Math.round(v) + '\u00a0%', whole = places(0);
+// Which box a measure goes in, and how it reads. `total`: summed over the families, not averaged;
+// `points`: already a percentage, so a change of it is said in points.
+const MEASURES = [
+  {id: 'de00', box: 'blocks', name: 'Colour error', what: 'CIEDE2000, on a white page', show: places(3)},
+  {id: 'geom', box: 'blocks', name: 'Edge distance', what: 'between our edges and theirs, px', show: places(3)},
+  {id: 'turning_gap', box: 'blocks', name: 'Smoothness', what: 'how much more or less our outlines turn', show: places(2)},
+  {id: 'steps', box: 'blocks', name: 'False steps', what: 'sharp changes in smooth shading, grey levels', show: places(3)},
+  {id: 'holes', box: 'blocks', name: 'Holes', what: 'page showing through, millionths of the picture', show: places(1)},
+  {id: 'ratio_gap', box: 'blocks', name: 'Coordinates', what: 'count, off the artist’s', of: off, points: 1, show: share},
+  {id: 'gradient_gap', box: 'blocks', name: 'Gradients', what: 'count, off the artist’s', of: off, points: 1, show: share},
+  {id: 'colour_gap', box: 'blocks', name: 'Wrong colours', what: 'made up, or the artist’s not found', of: v => 100 * v, points: 1, show: share},
+  {id: 'gradients', box: 'holds', name: 'Gradients', what: 'in all', total: 1, show: whole},
+  {id: 'colours', box: 'holds', name: 'Colours', what: 'in all, those of gradients too', total: 1, show: whole},
+  {id: 'stops', box: 'holds', name: 'Gradient stops', what: 'in all', total: 1, show: whole},
+  {id: 'subpaths', box: 'holds', name: 'Shapes', what: 'outlines and lines drawn', total: 1, show: whole},
+  {id: 'elements', box: 'holds', name: 'Elements', what: 'what the shapes are grouped into', total: 1, show: whole},
+  {id: 'bytes', box: 'holds', name: 'File size', what: 'all files, kB', total: 1, of: v => v / 1000, show: whole},
+  {id: 'coordinates', box: 'holds', name: 'Coordinates', what: 'times the artist’s, typical icon', theirs: 1, show: places(2)},
+  {id: 'time', box: 'rest', name: 'Tracing time', what: 'one thread, seconds per icon', show: places(2)},
+  {id: 'peak_mb', box: 'rest', name: 'Memory', what: 'the largest of the set, MB', show: whole},
+  {id: 'geom_far', box: 'rest', name: 'Missing or invented', what: 'edges over a pixel from any of theirs, px', show: places(4)},
+];
+const FAMILIES = {'lucide': 'Lucide', 'material-icons': 'Material icons', 'noto-emoji': 'Noto emoji',
+  'openmoji': 'OpenMoji', 'simple-icons': 'Simple Icons', 'synthetic': 'Synthetic', 'twemoji': 'Twemoji'};
+const $ = id => document.getElementById(id);
+const el = (tag, attrs = {}, ...kids) => {
+  const e = tag in {svg: 1, path: 1, line: 1, circle: 1, text: 1}
+    ? document.createElementNS('http://www.w3.org/2000/svg', tag) : document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) if (v != null) e.setAttribute(k, v);
+  e.append(...kids);
+  return e;
+};
+let all = [], shown = [], at = 0, charts = [];
+
+const parse = text => text.split('\n').filter(l => l.trim()).map(l => JSON.parse(l.replaceAll('<\\/', '</')));
+/** Records arrive from the page itself or from each source in turn. Of a commit, the one of the
+    newest scorer is kept: it has the most measures. */
+const kept = new Map();
+function take(records) {
+  for (const r of records) if (!(kept.get(r.commit)?.scorer >= r.scorer)) kept.set(r.commit, r);
+  if (!kept.size) return;
+  all = [...kept.values()].sort((a, b) => a.date < b.date ? -1 : 1);
+  const chosen = $('condition').value, has = Object.keys(INPUTS).filter(k => all.some(r => r.conditions[k]));
+  $('condition').replaceChildren(...has.map(k => el('option', {value: k}, INPUTS[k])));
+  $('condition').value = has.includes(chosen) ? chosen : has[0];
+  show();
+}
+async function load() {
+  take(parse($('data').textContent));
+  if (kept.size) return;
+  await Promise.allSettled(SOURCES.map(async url => {
+    const r = await fetch(url, {cache: 'no-cache'});
+    if (r.ok) take(parse(await r.text()));
+  }));
+  if (!kept.size) $('at').textContent = 'No results could be read.';
+}
+
+const label = r => r.release ?? (r.pr ? '#' + r.pr : r.commit.slice(0, 7));
+const day = r => new Date(r.date).toLocaleDateString('en-GB', {day: 'numeric', month: 'short', year: 'numeric'});
+const mean = xs => xs.reduce((a, b) => a + b, 0) / xs.length;
+
+/** The value of measure `m` of record `r` for the icons chosen, or null. */
+function value(r, m, family = $('family').value) {
+  const c = r.conditions[$('condition').value];
+  if (!c) return null;
+  if (m.id === 'time') return seconds(r, family);
+  if (!(m.id in c)) return null;
+  if (!Array.isArray(c[m.id])) return c[m.id];
+  const i = Object.keys(r.families).indexOf(family);
+  const v = i >= 0 ? c[m.id][i] : m.total ? c[m.id].reduce((a, b) => a + b, 0)
+    : m.id === 'coordinates' ? Math.exp(mean(c[m.id].map(Math.log))) : mean(c[m.id]);
+  return m.of ? m.of(v) : v;
+}
+/** Seconds per icon, on the scale of the first version timed: each was timed against another. */
+function seconds(r, family) {
+  const name = $('condition').value, i = Object.keys(r.families).indexOf(family);
+  let times = 1;
+  for (let steps = 0; r && steps < all.length; steps++) {
+    const c = r.conditions[name];
+    if (!c) return null;
+    if (!c.time) return c.seconds && (steps || r === all.find(x => x.conditions[name]?.seconds)) ? times * c.seconds : null;
+    times *= i >= 0 ? c.time[i] : Math.exp(mean(c.time.map(Math.log)));
+    r = all.find(x => x.commit === r.against);
+  }
+  return null;
+}
+/** What the artists' files hold of measure `m`, where that is a number to reach. */
+function theirs(r, m) {
+  if (m.theirs != null) return m.theirs;
+  if (m.box !== 'holds') return null;
+  const i = Object.keys(r.families).indexOf($('family').value), t = r.artist[m.id];
+  const v = i >= 0 ? t[i] : t.reduce((a, b) => a + b, 0);
+  return m.of ? m.of(v) : v;
+}
+/** [text, class] of a change of measure `m`; a count with a number to reach is better when closer. */
+function change(m, now, then, goal) {
+  if (now == null || then == null) return ['', ''];
+  if (now === then) return ['same', ''];
+  if (then === 0 && !m.points) return ['from 0', 'up'];
+  const by = m.points ? now - then : 100 * (now / then - 1), size = Math.abs(by);
+  if (size < 0.05) return ['same', ''];
+  const worse = goal == null ? now > then : Math.abs(now - goal) > Math.abs(then - goal);
+  return [(by > 0 ? '+' : '−') + (size >= 9.95 ? whole : places(1))(size) + (m.points ? '\u00a0points' : '\u00a0%'),
+    worse ? 'up' : 'down'];
+}
+const mark = cls => cls === 'up' ? 'worse ' : cls === 'down' ? 'better ' : '';
+
+function draw(chart) {
+  const {svg, m} = chart, w = svg.clientWidth, h = 150, left = 40, right = 10, top = 8, bottom = 22;
+  const values = shown.map(r => value(r, m)), goal = shown.length ? theirs(shown.at(-1), m) : null;
+  const most = Math.max(...values.filter(v => v != null), goal ?? 0) || 1;
+  const step = [1, 2, 2.5, 5, 10].map(k => k * 10 ** Math.floor(Math.log10(most / 2))).find(k => 2 * k >= most * 0.98) ?? most / 2;
+  const x = i => left + (shown.length < 2 ? 0.5 : i / (shown.length - 1)) * (w - left - right);
+  const y = v => top + (1 - v / Math.max(2 * step, most)) * (h - top - bottom);
+  chart.x = x;
+  const tick = v => +v.toPrecision(3) >= 1e4 ? v / 1000 + 'K' : String(+v.toPrecision(3));
+  const parts = [0, step, 2 * step].flatMap(v => [
+    el('line', {class: 'grid', x1: left, x2: w - right, y1: y(v), y2: y(v)}),
+    el('text', {x: left - 6, y: y(v) + 4, 'text-anchor': 'end'}, tick(v))]);
+  if (goal != null) parts.push(el('line', {class: 'theirs', x1: left, x2: w - right, y1: y(goal), y2: y(goal)}));
+  const measured = values.flatMap((v, i) => v == null ? [] : [[i, `${x(i).toFixed(1)} ${y(v).toFixed(1)}`]]);
+  // A thin line crosses the commits that lack the measure.
+  parts.push(el('path', {class: 'line thin', d: 'M' + (measured.map(([, p]) => p).join('L') || '0 0')}),
+    el('path', {class: 'line', d: measured.map(([i, p], n) => (n && measured[n - 1][0] === i - 1 ? 'L' : 'M') + p).join('') || 'M0 0'}));
+  let end = -Infinity;
+  const named = shown.map((r, i) => [i, r.release]).filter(([, t]) => t);
+  const last = named.at(-1), room = last ? x(last[0]) - 44 : Infinity;
+  for (const [i, tag] of named) if (i === last[0] || (x(i) > end && x(i) < room)) {
+    end = x(i) + 44;
+    const near = x(i) > w - right - 20 ? 'end' : x(i) < left + 20 ? 'start' : 'middle';
+    parts.push(el('text', {x: near === 'end' ? w - right : near === 'start' ? left : x(i), y: h - 4, 'text-anchor': near}, tag));
+  }
+  const from = shown.findIndex(r => r.commit === $('base').value);
+  if (values[from] != null) parts.push(el('circle', {class: 'from', cx: x(from), cy: y(values[from]), r: 4}));
+  if (values[at] != null) parts.push(el('line', {class: 'cross', x1: x(at), x2: x(at), y1: top, y2: h - bottom}),
+    el('circle', {class: 'dot', cx: x(at), cy: y(values[at]), r: 5}));
+  svg.replaceChildren(...parts);
+  const base = shown[from], now = values[at];
+  chart.v.textContent = now == null ? '–' : m.show(now);
+  const [said, cls] = base && base !== shown[at] ? change(m, now, value(base, m), goal) : ['', ''];
+  chart.d.textContent = said;
+  chart.d.className = 'd ' + cls;
+  chart.d.setAttribute('aria-label', said && `${mark(cls)}${said} against ${label(base)}`);
+  chart.what.textContent = m.what + (goal != null && m.theirs == null ? `; the artists’: ${m.show(goal)}` : '');
+  svg.setAttribute('aria-label', `${m.name}: ${now == null ? 'not measured' : m.show(now)} at ${shown[at] ? label(shown[at]) : ''}`);
+}
+
+function point(i) {
+  at = Math.max(0, Math.min(shown.length - 1, i));
+  const r = shown[at];
+  if (!r) return;
+  charts.forEach(draw);
+  $('at').replaceChildren(el('b', {}, label(r)), ` ${r.release && r.pr ? `#${r.pr} ` : ''}${r.title} · ${day(r)}`,
+    ...(r.passed ? [] : [' · ', el('span', {class: 'up'}, 'the gate failed')]),
+    ...(r.pr ? [' · ', el('a', {href: `${REPO}/pull/${r.pr}`}, 'pull request')] : []),
+    ...(r.run ? [' · ', el('a', {href: `${REPO}/actions/runs/${r.run}`}, 'gate report')] : []));
+  families();
+}
+
+const heads = MEASURES.filter(m => m.box === 'blocks' || m.id === 'time');
+function families() {
+  const now = shown[at], base = shown.find(r => r.commit === $('base').value);
+  if (!now || !base) return;
+  $('families-title').textContent = `Family by family: ${label(now)} against ${label(base)}`;
+  const row = (name, family) => el('tr', {}, el('td', {}, name), ...heads.map(m => {
+    const v = value(now, m, family), [said, cls] = change(m, v, value(base, m, family));
+    return v == null ? el('td', {}, '–') : el('td', {}, m.show(v) + ' ', el('small', {class: cls, 'aria-label': mark(cls) + said}, said));
+  }));
+  $('families').replaceChildren(el('thead', {}, el('tr', {}, el('th', {}, 'Icons'), ...heads.map(m => el('th', {}, m.name)))),
+    el('tbody', {}, ...Object.keys(now.families).map(f => row(FAMILIES[f] ?? f, f)), row('All families', 'all')));
+}
+function changes() {
+  const rows = shown.map((r, i) => {
+    const before = shown.slice(0, i).findLast(b => value(b, MEASURES[0]) != null);
+    return el('tr', {}, el('td', {class: 'what'}, r.release ? el('span', {class: 'tag'}, r.release) : '', ' ',
+      r.pr ? el('a', {href: `${REPO}/pull/${r.pr}`}, r.title) : r.title, el('small', {}, day(r) + (r.passed ? '' : ' · the gate failed'))),
+      ...heads.map(m => {
+        const v = value(r, m), [said, cls] = before ? change(m, v, value(before, m)) : ['', ''];
+        return v == null ? el('td', {}, '–') : el('td', {}, m.show(v), el('br'), el('small', {class: cls, 'aria-label': mark(cls) + said}, said));
+      }));
+  });
+  $('changes').replaceChildren(el('thead', {}, el('tr', {}, el('th', {}, 'Change'), ...heads.map(m => el('th', {}, m.name)))),
+    el('tbody', {}, ...rows.reverse()));
+}
+/** The three largest moves of the whole history, in words. */
+function finding() {
+  const first = shown[0], last = shown.at(-1);
+  if (!first || first === last) return;
+  const moved = ['de00', 'geom', 'turning_gap', 'steps', 'ratio_gap', 'gradient_gap'].map(id => MEASURES.find(m => m.id === id))
+    .map(m => [m, value(first, m, 'all'), value(last, m, 'all')]).filter(([, a, b]) => a && b != null)
+    .sort(([, a, b], [, c, d]) => Math.abs(Math.log((d || 1e-9) / c)) - Math.abs(Math.log((b || 1e-9) / a))).slice(0, 3)
+    .map(([m, a, b]) => `${m.name.toLowerCase()}${m.points ? ' off the artist’s count' : ''} ${change(m, b, a)[0]}`);
+  $('finding').textContent = `From ${label(first)} to ${label(last)}: ${moved.join(', ')}.`;
+}
+function show() {
+  const before = at < shown.length - 1 ? shown[at].commit : null, base = $('base').value;
+  shown = all.filter(r => r.conditions[$('condition').value]);
+  $('base').replaceChildren(...shown.map(r => el('option', {value: r.commit}, label(r) + (r.release ? '' : ' ' + r.title.slice(0, 40)))).reverse());
+  const fallback = shown.slice(0, -1).findLast(r => r.release) ?? shown[0];
+  $('base').value = shown.some(r => r.commit === base) ? base : fallback?.commit;
+  charts.forEach(c => { c.box.hidden = !shown.some(r => value(r, c.m) != null); });
+  const i = shown.findIndex(r => r.commit === before);
+  finding();
+  changes();
+  point(i < 0 ? shown.length - 1 : i);
+}
+
+for (const m of MEASURES) {
+  const v = el('span', {class: 'v'}), d = el('small', {class: 'd'}), what = el('small');
+  const svg = el('svg', {role: 'img', tabindex: 0});
+  const box = el('figure', {}, el('figcaption', {}, el('b', {}, m.name), v, what, d), svg);
+  const chart = {m, svg, v, d, what, box};
+  const follow = e => {
+    const left = svg.getBoundingClientRect().left;
+    let near = 0;
+    shown.forEach((_, i) => { if (Math.abs(chart.x(i) - e.clientX + left) < Math.abs(chart.x(near) - e.clientX + left)) near = i; });
+    if (near !== at) point(near);
+  };
+  svg.addEventListener('pointermove', follow);
+  svg.addEventListener('pointerdown', follow);
+  svg.addEventListener('keydown', e => {
+    const to = {ArrowLeft: at - 1, ArrowRight: at + 1, Home: 0, End: shown.length - 1}[e.key];
+    if (to != null) { e.preventDefault(); point(to); }
+  });
+  charts.push(chart);
+  $(m.box).append(box);
+}
+$('family').append(el('option', {value: 'all'}, 'All families'), ...Object.entries(FAMILIES).map(([k, name]) => el('option', {value: k}, name)));
+$('condition').addEventListener('change', show);
+$('family').addEventListener('change', show);
+$('base').addEventListener('change', () => point(at));
+document.forms[0].addEventListener('submit', e => e.preventDefault());
+const redraw = new ResizeObserver(() => charts.forEach(draw));
+redraw.observe($('blocks'));
+load();
+}
+</script>
+</body>
+</html>

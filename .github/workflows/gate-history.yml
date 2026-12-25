@@ -1,0 +1,56 @@
+name: gate history
+
+# Keeps what the regression gate measured on every commit of main, and names the releases among
+# them, in one file on a branch of its own. bench/history.py says what is kept and why there;
+# docs/history/index.html draws it.
+on:
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
+    branches: [main]
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gate-history
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    # A pull request from a fork's `main` also matches the branch above; it is not a push.
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.event == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write           # to push to the branch `gate-history`
+      actions: read             # to read the results that CI stored
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 0        # the commits, the tags, and the branch with the file
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+      - run: pip install numpy scipy pillow scikit-image resvg_py svgelements
+      - name: add what is new
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          kept="$RUNNER_TEMP/kept"
+          if git rev-parse --quiet --verify origin/gate-history > /dev/null; then
+            git worktree add --quiet "$kept" gate-history
+          else
+            git worktree add --quiet --orphan -b gate-history "$kept"
+          fi
+          python bench/history.py sync --file "$kept/history.jsonl"
+          git -C "$kept" add history.jsonl
+          if git -C "$kept" diff --cached --quiet; then exit 0; fi
+          git -C "$kept" -c user.name="github-actions[bot]" \
+            -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit --quiet -m "The gate's results up to $(git rev-parse --short origin/main)"
+          git -C "$kept" push --quiet origin gate-history

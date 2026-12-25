@@ -21,6 +21,7 @@ impl FillModel {
     pub(crate) fn t_at(&self, x: f64, y: f64) -> f64 {
         match *self {
             FillModel::Flat(_) => 0.0,
+            FillModel::Glazed { ref base, .. } => base.t_at(x, y),
             FillModel::Linear { p0, p1, .. } => super::linear_t(x, y, p0, p1),
             FillModel::Radial {
                 c,
@@ -33,7 +34,7 @@ impl FillModel {
     }
 
     /// The same geometry with the colour profile replaced (sRGB stops, `mids` sorted by
-    /// offset). A flat fill is returned unchanged.
+    /// offset). A flat fill is returned unchanged; under glazes the base takes them.
     pub(crate) fn with_stops(
         &self,
         c0: [f32; 3],
@@ -43,6 +44,7 @@ impl FillModel {
         let mut m = self.clone();
         match &mut m {
             FillModel::Flat(_) => {}
+            FillModel::Glazed { base, .. } => **base = base.with_stops(c0, mids, c1),
             FillModel::Linear {
                 c0: a,
                 c1: b,

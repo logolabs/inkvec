@@ -120,6 +120,7 @@ pub(crate) fn extract(
     merge_distance: f32,
     max_colors: usize,
     ev: PaletteEvidence,
+    known: &[[f32; 3]],
 ) -> Palette {
     let modes = frequency_modes(view);
     let colours = view.img.colours();
@@ -153,7 +154,18 @@ pub(crate) fn extract(
             walk.accept(c);
         }
     }
-    let mut colors = walk.colors;
+    // What the picture holds beyond doubt takes the place of an ink that is the same colour.
+    let same = |ink: &Oklab, sure: &[f32; 3]| {
+        let ink = oklab_to_rgb(*ink);
+        (0..3).all(|k| (ink[k] - sure[k]).abs() <= super::plateaus::SAME)
+    };
+    let mut colors: Vec<Oklab> = known.iter().map(|&c| rgb_to_oklab(c)).collect();
+    let sure = colors.clone();
+    colors.extend(
+        walk.colors
+            .iter()
+            .filter(|c| !known.iter().any(|k| same(c, k))),
+    );
     if colors.is_empty() {
         colors.push(modes.first().map(|m| m.2).unwrap_or(Oklab {
             l: 1.0,
@@ -162,6 +174,7 @@ pub(crate) fn extract(
         }));
     }
     let weight = refine_to_members(view, &mut colors, merge_distance, total_px);
+    colors[..sure.len()].copy_from_slice(&sure);
     let rgb_out: Vec<[f32; 3]> = colors.iter().map(|&c| oklab_to_rgb(c)).collect();
     let alpha = vec![1.0; colors.len()];
     Palette {

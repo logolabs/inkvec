@@ -10,8 +10,8 @@
 **Entry points:** `emit_color()` (`crates/inkvec-cli/src/emit.rs:151`); post-processing via
 `post_process()` (`crates/inkvec-cli/src/post.rs:451`).
 **Pipeline position:** after fill assignment (stage mark `"fills"`,
-`crates/inkvec-cli/src/pipeline.rs:393`), through the stage mark `"emit"`
-(`crates/inkvec-cli/src/pipeline.rs:473`); `post_process` then runs separately, outside the
+`crates/inkvec-cli/src/pipeline.rs:396`), through the stage mark `"emit"`
+(`crates/inkvec-cli/src/pipeline.rs:476`); `post_process` then runs separately, outside the
 timed pipeline, just before the file is written.
 
 Crate header, `crates/inkvec-cli/src/lib.rs:6-21`, gives the whole pipeline shape:
@@ -374,9 +374,11 @@ the pieces of one colour as one compound path":
 > nine to two. Gate PASS."
 
 The "under 1.5x author paths" project rule is recorded only in that commit narrative, not
-enforced as a hard gate: `bench/ci_gate.py`'s `MARGINS` (`ci_gate.py:138`) caps the
-parameter-vs-artist *ratio's regression* at 3% relative, judged at the one-sided 95% upper
-bound of a paired bootstrap, which is a change-detection gate, not an absolute ceiling.
+enforced as a hard gate: `AXES` in `bench/gate_axes.py` caps the growth of the distance from
+the artist's coordinate count (`ratio_gap`) at 3% relative, judged at the one-sided 95% upper
+bound of a paired bootstrap, which is a change-detection gate, not an absolute ceiling. Paths
+themselves are shown and not judged (`element_gap`), save for one icon that comes back with
+many times its shapes (`CLUTTER`, `bench/ci_gate.py`).
 
 ### Whole shapes, and the order that allows them
 
@@ -415,7 +417,16 @@ A face that is not completed reaches half a pixel under its neighbours, so that 
 not show through their shared edge (`crates/inkvec-cli/src/seams.rs`). There too, one piece that
 cannot move without cutting into the face used to leave the whole edge where it was, with the page
 showing all along it (`twemoji/1f91c-1f3fe`, round the thumb). Now that piece is asked for half
-the reach, then keeps its ends, and the pieces beside it taper to it.
+the reach, then keeps its ends, and the pieces beside it taper to it. A run that cannot move at
+the full reach is tried whole at half of it.
+
+A run ends at junctions, which do not move, so it has to come off them. A straight edge gets one
+more point twelve reaches in (`TAPER`), or two or four times as far where the neighbour comes to
+a point there and the first pixels hide nothing. A curve needs no point: its control point beside
+the junction moves out by itself, and further than the rest, so the curve is out at full reach
+within the first tenth of its length instead of only at its far end. Before, on
+`noto-emoji/emoji_u1f468_1f3ff_200d_1f393` at 512 px, the page showed through along the last 40
+of 130 px of hair, and along all 212 px of the flat side of a lens under the cap.
 
 ### Gradient and fill emission
 
@@ -424,12 +435,18 @@ under a recovered layer, the ground colour; a fade traced natively, written by
 `gradient::fade_to_svg` (id `f{i}`); an alpha ramp, written as the gradient an editor would
 use — one colour, two `stop-opacity` values, along the axis the fade was measured to run (id
 `a{i}`, endpoints at two decimals and opacities at three, `emit.rs:762`); its fill model,
-delegated to `gradient::fill_to_svg` (`crates/inkvec-trace/src/gradient/svg.rs:74`); and with
-no fill model, its palette ink, else black. A translucent face's flat colour is "un-matted"
+delegated to `gradient::fill_to_svg` (`crates/inkvec-trace/src/gradient/svg.rs:92`); and with
+no fill model, its palette ink, else black. Faces of one fill share one definition: a gradient
+or an alpha ramp whose text was written before is referred to and not written again
+(`Defs`, `emit.rs`), so a shape that an arm cuts in two is one gradient to edit. A translucent face's flat colour is "un-matted"
 before writing, since it was measured over the compositing matte. `fill_to_svg` returns a
 `(defs fragment, fill attribute)` pair: `FillModel::Flat` needs no defs;
 `FillModel::Linear`/`Radial` write a `<linearGradient>`/`<radialGradient>` with
-`gradientUnits="userSpaceOnUse"`. No empty `<defs>` block is written when there is nothing to
+`gradientUnits="userSpaceOnUse"`. A `FillModel::Glazed` face, one with see-through layers over
+its fill, is written by `Writer::glazed`: its outline once, in a `<clipPath>`, and a group that
+clips one page-sized `<rect>` for the fill and one per layer to it. Drawn once per layer instead,
+the outline's soft edge adds up and the shape grows: 4 to 6 % more error on five of six icons. A
+translucent face's opacity goes on the group. No empty `<defs>` block is written when there is nothing to
 put in it (`emit.rs:259-263`).
 
 Which gradients reach this point is decided in the `fills` mark (below): a gradient whose
@@ -547,10 +564,12 @@ Both stage marks are inside `finish_color` (`pipeline.rs:350`), timed by a `Stop
 **`fills`** (`pipeline.rs:394-396`) times the mirror-symmetry reconciliation after repair
 (`apply_mirrors`, `pipeline.rs:947`: one boundary's fit reflected onto its mirror) and
 `final_fills` (`pipeline.rs:985-1019`): `--no-gradients` paints every face its palette ink, and
-otherwise `demote_imperceptible_gradient` (`crates/inkvec-cli/src/pipeline/demote.rs:38`)
+otherwise `demote_imperceptible_gradient` (`crates/inkvec-cli/src/pipeline/demote.rs:45`)
 paints flat a gradient no viewer could see. The test is the profile's colour range, the
 largest OKLab distance between *any two of its stops*, ends and interior stops alike, against
-`JND = 0.02`; a demoted gradient is painted the mean of its two ends. Until 2026-10 only the two
+`LEAST_SEEN = 0.01`; a demoted gradient is painted the mean of its two ends. Until 2026-12 the
+limit was twice that, a just-noticeable difference, which holds for two colours side by side; a
+slow ramp over a large shape shows below it. Until 2026-10 only the two
 ends were compared, which painted flat a light-dark-light shading — a highlight across a cheek,
 a crease in a sleeve — whose contrast is all in the middle: on the 168 corpus icons with artist
 gradients, 18 of the 49 demoted gradient faces had interior stops, and keeping the ones whose
@@ -600,9 +619,12 @@ let pays = pl < pf && bl <= bf;  // fewer shapes AND not more bytes
 | `EVENODD` | `emit/winding.rs:102` | ` fill-rule="evenodd"` | written only on a `d` the winding pass cannot read | the old output as a fallback |
 | `CANVAS_TOL` | `post.rs:186` | 0.25 px | `--no-background` rect match | motivated (a fitted canvas rect lands 0.01-0.02 px off) |
 | margin viewBox precision | `post.rs:393` | 2 decimals | `--margin` growth | no stated derivation |
-| `JND` | `pipeline/demote.rs:41` | 0.02 (OKLab) | gradient demotion | "a conservative multiple of a just-noticeable difference" |
+| `LEAST_SEEN` | `pipeline/demote.rs:10` | 0.01 (OKLab) | gradient demotion | half a just-noticeable difference; measured: 0.02 took two of the artists' gradients at 512 px and no false one |
+| `UNDERLAP` | `seams.rs:54` | 0.5 px | how far a face reaches under its neighbour | derived: leaves at most 6 % of the ground at the traced size, nothing at twice that |
+| `TAPER` | `seams.rs:64` | 12 reaches | where a straight edge is out at full reach, from the junction; twice and four times where that is too thin | measured (4 reaches: 3.3 % more coordinates, 12: 1.8 %) |
+| `FAINT_SEAM` | `seams.rs:69` | 0.12 (RGB) | a seam over a ground this near its two colours is left alone | derived: the most it can show is a quarter of that |
 | `LAYER_MAX_DE00` | `alpha/layers.rs:32` | 1.0 dE00 | `--layers` reproduction guard | about one just-noticeable difference, the tolerance the merge after it already spends |
-| `ci_gate.py` ratio margin | `bench/ci_gate.py:138` | 3% relative, at the one-sided 95% upper bound | regression gate on parameter count vs artist | change detection, not the 1.5x absolute rule cited in commit history |
+| gate margin on coordinates | `bench/gate_axes.py` `AXES` | 3% relative, at the one-sided 95% upper bound | regression gate on parameter count vs artist | change detection, not the 1.5x absolute rule cited in commit history |
 
 ## Failure modes and edge cases
 

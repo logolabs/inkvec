@@ -140,11 +140,9 @@ pub(super) fn visible_contrast(model: &FillModel, s: &Samples) -> f64 {
 // What the emitter will draw
 // ---------------------------------------------------------------------------------------
 
-/// Largest OKLab distance between any two stops of a gradient that the emitter still
-/// paints flat (`demote_imperceptible_gradient` in `inkvec-cli/src/pipeline/demote.rs`,
-/// whose `JND` this is: "a conservative multiple of a just-noticeable difference in
-/// OKLab"). The two must stay equal; the emitter can call [`imperceptible`] instead of
-/// keeping its own copy.
+/// Largest OKLab distance between any two stops of a gradient that is too faint to be worth
+/// fitting to one region. It must not be below the emitter's own limit, under which a gradient
+/// is painted flat (`LEAST_SEEN` in `inkvec-cli/src/pipeline/demote.rs`, half of this).
 pub const IMPERCEPTIBLE_STOP_OKLAB: f32 = 0.02;
 
 /// Whether the emitter would paint `model` flat: it is a gradient and every pair of its
@@ -169,7 +167,7 @@ pub const IMPERCEPTIBLE_STOP_OKLAB: f32 = 0.02;
 /// its emitter. Complexity O(stops²), at most four stops.
 pub fn imperceptible(model: &FillModel) -> bool {
     let (c0, c1, mids) = match model {
-        FillModel::Flat(_) => return false,
+        FillModel::Flat(_) | FillModel::Glazed { .. } => return false,
         FillModel::Linear { c0, c1, mids, .. } | FillModel::Radial { c0, c1, mids, .. } => {
             (*c0, *c1, mids)
         }

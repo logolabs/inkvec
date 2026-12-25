@@ -22,9 +22,9 @@ switches it off and `INKVEC_RIBBONS=1` on (`crates/inkvec-cli/src/ribbons.rs:70`
 `--monochrome`): after every boundary is fitted, repaired and mirrored and every face's
 fill and transparency are settled, before the document is written, beside the refit of the
 curves to the pixels ([chapter 16](16-refit.md)), whose result it does not read
-(`crates/inkvec-cli/src/pipeline.rs:426`). The emitter drops the faces written as strokes
+(`crates/inkvec-cli/src/pipeline.rs:429`). The emitter drops the faces written as strokes
 from the fill tree and paints the strokes on top (`crates/inkvec-cli/src/emit.rs:168`,
-`write_ribbons`, `crates/inkvec-cli/src/emit.rs:1311`).
+`write_ribbons`, `crates/inkvec-cli/src/emit.rs:1393`).
 
 ## What problem this solves
 

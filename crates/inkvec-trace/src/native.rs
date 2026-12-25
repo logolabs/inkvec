@@ -66,7 +66,7 @@ mod palette;
 use fade::merge_fades;
 pub use fade::Fade;
 #[cfg(test)]
-use fade::{alpha_params, fade_chi2, fit_colour_stops, fit_opacity, model_stops, solve};
+use fade::{alpha_params, fade_chi2, fit_colour_stops, fit_opacity, solve};
 #[cfg(test)]
 use palette::{claim_spread, interior_fraction, straddle_fraction};
 
@@ -758,7 +758,7 @@ fn name_carved_paint(
     pal: &Palette,
     label_ink: &mut [usize],
     from: usize,
-) -> Vec<usize> {
+) -> Vec<(usize, f32)> {
     let clear = |i: usize| pal.alpha.get(i).is_none_or(|&a| a <= CLEAR_INK_ALPHA);
     let opaque = |i: usize| pal.alpha.get(i).is_some_and(|&a| a >= 1.0);
     let ground = (0..pal.len()).find(|&i| clear(i));
@@ -801,7 +801,7 @@ fn name_carved_paint(
         let named_clear = clear(label_ink[l]);
         if (a_mean < CARVED_PAINT_ALPHA) == named_clear {
             if !named_clear && ground.is_some() && gap >= CARVED_GAP {
-                mixed.push(l);
+                mixed.push((l, gap as f32 / n as f32));
             }
             continue;
         }
@@ -995,14 +995,15 @@ pub fn trace_color(img: &Rgba, opts: &ColorOptions, alpha: &[f32]) -> ColorTrace
     sw.mark("merge_bands");
     inkvec_core::progress::begin("carve");
     let carved_from = fills_by_label.len();
-    if stages
-        .carve(&mut labels, &mut fills_by_label, &mut label_ink, None)
-        .is_some()
-    {
-        let mixed = name_carved_paint(&labels, &rgb, alpha, &pal, &mut label_ink, carved_from);
-        let fills = &mut fills_by_label;
-        cut_carved_gaps(&mut labels, &rgb, alpha, &pal, &label_ink, fills, &mixed);
-    }
+    stages.carve(&mut labels, &mut fills_by_label, &mut label_ink, None);
+    // The merge cuts out what its gradients leave as well, and knows no opacity either. Its
+    // other regions have a rim of half clear pixels, and no gap.
+    let mixed = name_carved_paint(&labels, &rgb, alpha, &pal, &mut label_ink, pal.len());
+    let fills = &mut fills_by_label;
+    let flat = |l: usize| matches!(fills[l].model, gradient::FillModel::Flat(_));
+    let holds = |&(l, share): &(usize, f32)| l >= carved_from || (flat(l) && share >= 0.25);
+    let gaps: Vec<usize> = mixed.iter().filter(|m| holds(m)).map(|m| m.0).collect();
+    cut_carved_gaps(&mut labels, &rgb, alpha, &pal, &label_ink, fills, &gaps);
     sw.mark("carve");
     inkvec_core::progress::begin("fades");
     let fade_of_label = if opts.gradients {

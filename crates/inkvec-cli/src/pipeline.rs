@@ -31,8 +31,11 @@ use crate::uncertainty;
 use crate::units::{content_scale, in_content_units};
 use inkvec_core::Point;
 use inkvec_fit::{
-    adjust_vertices, choice, curves::Segment, multimodel, optimal_polygon,
-    primitives::PrimitiveFit, FitConfig, FittedPath, Segmentation,
+    adjust_vertices, choice,
+    curves::Segment,
+    multimodel, optimal_polygon,
+    primitives::{primitive_outline, PrimitiveFit, PrimitiveKind, PARAMS_RECT},
+    FitConfig, FittedPath, Segmentation,
 };
 use inkvec_trace::{gradient, planar, regroup, trace_bilevel, ColorOptions, TraceOptions};
 
@@ -533,8 +536,37 @@ fn fit_and_repair(
     // stage too, so that a boundary the repair refitted was polished afterwards.)
     let order = planar::face_edge_order(map);
     let repaired = repair_fits(&order, &mut fits, args, cfg, fast);
+    if args.lossy == inkvec_sr::Mode::On && !args.restored {
+        square_corners(&mut fits);
+    }
     sw.mark("repair");
     (order, fits, repaired)
+}
+
+/// The deepest corner radius, px, that a right angle comes back with where the boundary solve
+/// has not run: an outline read off the pixels cuts half a pixel from every corner, as a radius
+/// of `0.5 / (√2 − 1)` = 1.2 px does. On the gate's 246 icons as JPEGs, 26 rectangles of 15
+/// icons had one of 0.9 to 1.5 px, their artists' none, and the next larger radius was 3.0 px.
+const CUT_CORNER: f64 = 1.5;
+
+/// Give rectangles whose corners are only cut by the pixels ([`CUT_CORNER`]) right angles.
+fn square_corners(fits: &mut Fits) {
+    for (path, prim) in fits.fitted.iter_mut().zip(&mut fits.prims) {
+        let Some(PrimitiveKind::RoundRect { rx, .. }) = prim.as_mut().map(|p| &mut p.kind) else {
+            continue;
+        };
+        if *rx > 0.0 && *rx <= CUT_CORNER {
+            *rx = 0.0;
+            let outline: Vec<Point> = std::iter::once(path.start)
+                .chain(path.segments.iter().map(|s| s.end()))
+                .collect();
+            let forward = crate::seams::signed_area(&outline) > 0.0;
+            if let Some(p) = prim {
+                p.params = PARAMS_RECT;
+                *path = primitive_outline(&p.kind, path.start, forward);
+            }
+        }
+    }
 }
 
 /// The colour pipeline's report: fast or balanced mode's line first when the Fast engine

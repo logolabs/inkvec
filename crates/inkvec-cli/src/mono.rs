@@ -278,7 +278,7 @@ pub(crate) fn decide(ev: &Evidence) -> Ground {
 
 /// The colours a face shows: one for a flat fill, every stop of a gradient.
 fn face_stops(f: usize, fills: &[FillFit], face_color: &[usize], pal: &Palette) -> Vec<[f32; 3]> {
-    match fills.get(f).map(|x| &x.model) {
+    match fills.get(f).map(|x| x.model.base()) {
         Some(FillModel::Flat(c)) => vec![*c],
         Some(FillModel::Linear { c0, c1, mids, .. } | FillModel::Radial { c0, c1, mids, .. }) => {
             let mut v = vec![*c0];
@@ -286,6 +286,8 @@ fn face_stops(f: usize, fills: &[FillFit], face_color: &[usize], pal: &Palette) 
             v.push(*c1);
             v
         }
+        // `base` is never glazed.
+        Some(FillModel::Glazed { .. }) => Vec::new(),
         None => face_color
             .get(f)
             .and_then(|&ci| pal.rgb.get(ci))

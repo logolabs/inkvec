@@ -1,4 +1,4 @@
-//! Smooth areas cut again, from the whole down.
+//! Smooth areas painted again, one shape to an area instead of one to a band.
 //!
 //! Runs once after the greedy merge ([`Agglomeration::run`]) and rewrites its components in
 //! place, before they are written back to labels.
@@ -6,83 +6,88 @@
 //! # The problem
 //!
 //! The merger builds gradients from the bands the palette cut them into, so it can only put
-//! whole bands together. Where an artist laid several fading highlights over one flat shape
-//! (most of Noto's hair), one band runs through all of them: it is the set of pixels of one
-//! colour, and each highlight passes through that colour. No union of such bands is one
-//! gradient, so the hair came back in flat strips with a visible step at every seam: on 23 of
-//! the 29 gate icons whose files have gradients, 41,191 px of false edge at 512 px.
+//! whole bands together. Where an artist laid several see-through highlights over one shape
+//! (most of Noto's hair, the peach), no union of bands is one gradient, and the shape came
+//! back in strips with a visible step at every seam. Cutting such a shape into regions of one
+//! gradient each, wherever the cuts go, does not help either: where two highlights overlap
+//! the colour is neither's, so the overlap is one more region and its edges are drawn by
+//! rounding. They were jagged, and no part of what the artist drew.
 //!
 //! # The method
 //!
 //! An *area* is a set of components joined by smooth seams ([`regions::is_smooth`]): inside
-//! it the colour never jumps, so its cuts are ours and not the artist's. Each area whose
-//! fills miss enough is cut again without looking at the bands:
+//! it the colour hardly ever jumps. Each area whose fills miss enough is painted again:
 //!
-//! 1. **Flats**: the colours that really are flat ([`Area::flats`]) keep their pixels.
-//! 2. **Ramps**: what is left falls into connected blobs. Each takes one gradient, or two
-//!    where one does not explain it ([`Area::solve`]): two fits compete for the pixels, each
-//!    refitted to those it explains better, and the halves are tried again in turn.
-//! 3. **Seams**: every pixel then goes to a fill that explains it ([`Area::settle`]), so the
-//!    seams lie where the fills meet and not where a band ended. Highlights lie over the
-//!    flat, so where several fills explain a pixel the lightest takes it, or the darkest for
-//!    shadows; both are tried. Then the seams are straightened within what explains the
-//!    pixels ([`Area::straighten`]).
-//! 4. **Leftovers**: pixels only their old fill explained keep it.
+//! 1. **Edges** ([`Area::walls`]): the few places where the colour does jump, a step that is
+//!    over within two pixels, cut the area into parts.
+//! 2. **Fills** ([`Area::glaze`]): each part takes one fill, a base under as many see-through
+//!    layers as pay ([`glaze::solve`]).
+//! 3. **The edges' own pixels** go to whichever fill around fits them best ([`Area::place`]).
+//! 4. **Lost shapes** ([`Area::missing`]): what is then still far from its fill, and no blend
+//!    of two, is a shape of its own again: a line, or the gap between two bristles. It is one
+//!    flat colour if its outline can be the reason for the rest ([`Area::soft_flat`]).
 //!
-//! The cut replaces the components only if it is cheaper by the merger's own cost, with every
-//! region also charged [`REGION_PARAMS`] numbers for the outline it needs.
+//! The new paint replaces the components only if it is cheaper by the merger's own cost, with
+//! every region and layer also charged [`Agglomeration::shape_price`], and no pixel more than
+//! writing it out as it is ([`VERBATIM`]). A fill whose colour changes as fast as an edge does
+//! is an edge that was missed, and is refused ([`FillModel::has_edge`]).
 //!
 //! Inspired by: S. Chakraborty et al. (2025), Image Vectorization via Gradient
 //! Reconstruction, Computer Graphics Forum 44(2), doi:10.1111/cgf.70055, whose regions are
-//! also bounded by colour jumps first and given gradients second. The competing refits are
-//! Lloyd's iteration with gradients for centres: P. S. Bradley, O. L. Mangasarian (2000),
-//! k-Plane Clustering, J. Global Optim. 16(1):23–32, doi:10.1023/A:1008324625522.
+//! also bounded by colour jumps first and given gradients second; one gradient each there.
 //!
 //! # Measured
 //!
-//! With the ellipse search and the rim ramp that went in with it (2026-12-24), the 29 gate
-//! icons with gradients at 512 px have 23,312 false-edge pixels instead of 41,191, and 5.7 %
-//! less colour error; 139 others at 128 px 2.1 % less (standard error 1.0 %). Tried and
-//! dropped: extending each ramp until it meets the flat beside it (the same false edges, 2 %
-//! more error), and dropping fills whose pixels the others explain (hardly any).
+//! On the gate's 29 icons with gradients, with this step and without it: false steps inside the
+//! artist's shading (`bench/inkvec_bench/steps.py`) 4.0 against 5.4 grey levels at 128 px,
+//! 2.8 against 4.7 at 512 px and 6.7 against 9.3 on JPEGs; colour error -5 %, -3 % and -8 %.
 
 use super::*;
 use crate::gradient::eval::FillEval;
+use crate::gradient::glaze;
 use rayon::prelude::*;
 
-/// Numbers a region is charged besides its fill's: roughly the outline it needs.
+/// Least colour step of a real edge, in the channel that steps most.
+const WALL_STEP: f32 = 4.0 / 255.0;
+/// Most of an edge's step that the pixel pairs two to either side of it may still take.
+const WALL_FALL: f32 = 0.4;
+/// Smallest share of a part, 1 / this, for a flat patch in it to be a layer's solid core,
+/// and how many are tried at most.
+const MIN_CORE: usize = 66;
+const MAX_CORES: usize = 4;
+/// Numbers a region or a layer is charged besides its fill's: roughly the outline it needs.
 const REGION_PARAMS: f64 = 8.0;
+/// What it is charged on top, nats per pixel of the image: a shape has to be seen to be worth
+/// its place. Removing one level from a 600th of the image pays for it, or three levels from a
+/// 5400th, at any size.
+const SHAPE_PRICE: f64 = 0.01;
+/// Difference no one sees, which costs a fill nothing, sRGB units: a level, and the rounding.
+const FORGIVEN: f64 = 1.5 / 255.0;
+/// Most that one pixel's misfit can cost, nats: written out as it is, it takes 24 bits. On a
+/// clean image that is for the nine of its square, because only a pixel with no edge beside it
+/// is looked at ([`UnionFitter::is_evidence`]), and what is lost there is lost around it.
+const VERBATIM: f64 = 24.0 * std::f64::consts::LN_2;
+const VERBATIM_SQUARE: f64 = 9.0 * VERBATIM;
 /// A pixel is explained by a fill within this of it in every channel, before the noise.
 const MISFIT: f64 = 1.6 / 255.0;
 /// The same for a flat colour: one level of rounding.
 const FLAT_MISFIT: f64 = 1.01 / 255.0;
-/// How far from a pixel the two flats may be whose soft edge it is part of, px: the reach of
-/// the evidence test everywhere else ([`blend_partners`]). 3 gave the same colour error.
+/// What drawing one see-through layer adds to a pixel's error, sRGB units: a renderer rounds
+/// after every layer.
+const LAYER_ROUNDING: f32 = 0.3 / 255.0;
+/// How many pixels a real edge's step takes, and how many more until the colour is level
+/// again; and the same where a codec blurred it, which stores chroma at half the resolution.
+const SHARP: (usize, usize) = (1, 1);
+const BLURRED: (usize, usize) = (4, 2);
+/// How far from a pixel the two colours may be whose soft edge it is part of, px: the reach
+/// of the evidence test everywhere else ([`blend_partners`]).
 const EDGE_REACH: usize = 2;
-/// Areas whose fills miss by less than this many nats in all are left alone.
-const MIN_MISFIT_COST: f64 = 100.0;
-/// One gradient is enough for a blob when it leaves less than this share unexplained.
-const UNEXPLAINED: f64 = 0.03;
-/// Most times a blob is halved, one half inside the other.
-const MAX_SPLITS: usize = 3;
-/// Times two fits that compete for a blob are fitted, at most, and how many of those both of
-/// the starts get. Racing the starts for 1, 2, 3 rounds or all 7 gave 0.970, 0.971, 0.944 and
-/// 0.948 of the merger's colour error on the 29 icons at 512 px, and 0.970, 0.969, 0.970 and
-/// 0.979 at 128 px.
-const MAX_ROUNDS: usize = 7;
-const TRIAL_ROUNDS: usize = 3;
-/// Fewest leftover pixels that keep an old fill.
-const MIN_KEPT: usize = 6;
-/// How far around a pixel on a seam its neighbours' paints are counted, px, and how often.
-/// Reach and passes of 0, 2 and 4, 3 and 8, 5 and 16, colour error over the merger's alone:
-/// 0.947, 0.948, 0.961, 0.988 on the 29 icons at 512 px and 0.995, 0.986, 0.980, 0.967 on 34
-/// others at 128 px, numbers 1.012, 1.002, 1.006, 1.013 and 1.006, 1.001, 1.003, 1.007. From 3
-/// on, single icons get a third to twice worse.
-const SEAM_REACH: usize = 2;
-const SEAM_PASSES: usize = 4;
-/// Fits a pixel can take part in: one of its blob, and at each split the rounds of both starts
-/// and one of its part.
-const FITS_PER_PIXEL: u64 = ((MAX_ROUNDS + TRIAL_ROUNDS + 1) * MAX_SPLITS + 1) as u64;
+/// How much a pixel just past a part counts ([`Area::rim`]), a pixel in it counting 1.
+const RIM_WEIGHT: f64 = 0.1;
+/// Fewest pixels of a lost shape.
+const MIN_LOST: usize = 6;
+/// Fits an area is charged for: those of the bases, and what the layers cost beside them.
+const FITS_PER_AREA: u64 = 8;
 
 /// One smooth area.
 struct Area<'a> {
@@ -96,7 +101,9 @@ struct Area<'a> {
     evidence: Vec<bool>,
     /// The noise beyond rounding, sRGB units, three deviations.
     noise: f64,
-    /// Past this no further split is tried.
+    /// What a region or a layer costs ([`Agglomeration::shape_price`]).
+    price: f64,
+    /// Past this no further layer is tried.
     deadline: Option<inkvec_core::clock::Instant>,
 }
 
@@ -105,36 +112,33 @@ struct Paint {
     model: FillModel,
     /// Ascending.
     at: Vec<usize>,
-    /// It is a component's old fill, kept for the pixels nothing new explains.
-    kept: bool,
 }
 
-/// A region of the new cut.
+/// A region of the new paint.
 struct Piece {
     px: Vec<usize>,
     fit: FillFit,
     label: u16,
 }
 
-/// Cut every smooth area of the merged components again (module docs). Charged to the
+/// Paint every smooth area of the merged components again (module docs). Charged to the
 /// merger's budget by area, and skipped once that has run out.
 pub(super) fn recut(m: &mut Agglomeration) {
     if m.budget.stop.is_some() || m.budget.out_of_time() {
         return;
     }
-    let mut areas = smooth_areas(m);
+    let mut areas = missed_areas(m, smooth_areas(m));
     areas.retain(|a| {
         let n: usize = a.iter().map(|&c| m.members[c].len()).sum();
-        m.budget
-            .charge(FITS_PER_PIXEL.saturating_mul(union_work(n)))
+        m.budget.charge(FITS_PER_AREA.saturating_mul(union_work(n)))
     });
     if areas.is_empty() {
         return;
     }
     m.fitter.lin.get_or_init(|| linear_image(m.fitter.rgb));
     let merged = &*m;
-    let cuts: Vec<Option<Vec<Piece>>> = areas.par_iter().map(|a| cut(merged, a)).collect();
-    for (area, pieces) in areas.iter().zip(cuts) {
+    let new: Vec<Option<Vec<Piece>>> = areas.par_iter().map(|a| repaint(merged, a)).collect();
+    for (area, pieces) in areas.iter().zip(new) {
         let Some(pieces) = pieces else { continue };
         for &c in area {
             m.alive[c] = false;
@@ -153,7 +157,33 @@ pub(super) fn recut(m: &mut Agglomeration) {
     }
 }
 
-/// The components joined by smooth seams, as lists of two or more, each ascending.
+/// The areas whose fills miss by more than one more shape would cost. Most do not, and this
+/// reads their pixels once, where [`Area`] marks up the whole image.
+fn missed_areas(m: &Agglomeration, mut areas: Vec<Vec<usize>>) -> Vec<Vec<usize>> {
+    let f = &m.fitter;
+    let mut of = vec![usize::MAX; m.members.len()];
+    for (k, area) in areas.iter().enumerate() {
+        area.iter().for_each(|&c| of[c] = k);
+    }
+    let missed: Vec<bool> = areas
+        .par_iter()
+        .enumerate()
+        .map(|(k, area)| {
+            let inside = |p: usize| of.get(m.group[p] as usize) == Some(&k);
+            let missed = area.iter().map(|&c| {
+                let eval = m.fits[c].model.eval();
+                let seen = m.members[c].iter().filter(|&&p| f.is_evidence(p, inside));
+                seen.map(|&p| f.misfit(&eval, p)).sum::<f64>()
+            });
+            missed.sum::<f64>() >= m.shape_price()
+        })
+        .collect();
+    let mut keep = missed.iter();
+    areas.retain(|_| keep.next() == Some(&true));
+    areas
+}
+
+/// The components joined by smooth seams, as lists, each ascending.
 fn smooth_areas(m: &Agglomeration) -> Vec<Vec<usize>> {
     let n = m.members.len();
     let mut seen: Vec<bool> = m.alive.iter().map(|a| !a).collect();
@@ -167,93 +197,132 @@ fn smooth_areas(m: &Agglomeration) -> Vec<Vec<usize>> {
             let a = area[at];
             at += 1;
             for (&b, &shared) in &m.adj[a] {
-                let smooth = shared >= MIN_SHARED_BOUNDARY
+                // A speck shares little with anything, and is rarely one of the artist's.
+                let speck = m.members[b as usize].len() < 2 * MIN_GRADIENT_PIXELS;
+                let smooth = (speck || shared >= MIN_SHARED_BOUNDARY)
                     && regions::is_smooth(&m.adj, &m.smooth, a, b as usize);
                 if smooth && !std::mem::replace(&mut seen[b as usize], true) {
                     area.push(b as usize);
                 }
             }
         }
-        if area.len() > 1 {
-            area.sort_unstable();
-            out.push(area);
-        }
+        area.sort_unstable();
+        out.push(area);
     }
     out
 }
 
-/// The new cut of the components `comps`, or `None` where the old one is as cheap.
-fn cut(m: &Agglomeration, comps: &[usize]) -> Option<Vec<Piece>> {
+/// The new paint of the components `comps`, or `None` where the old one is as cheap.
+fn repaint(m: &Agglomeration, comps: &[usize]) -> Option<Vec<Piece>> {
     let mut area = Area::of(m, comps);
-    let mut paints = area.flats(m, comps);
-    let lambda = m.fitter.lambda;
-    let price = |fill: &FillModel| lambda * (fill.params() + REGION_PARAMS);
+    let flats = area.flats(m, comps);
+    let (lambda, shape) = (m.fitter.lambda, m.shape_price());
+    let price = |fill: &FillModel| {
+        let shapes = 1.0 + fill.glazes().len() as f64;
+        lambda * fill.params() + shape * shapes
+    };
     let old: HashMap<u32, FillEval> = comps
         .iter()
         .map(|&c| (c as u32, m.fits[c].model.eval()))
         .collect();
     let missed: f64 = area
         .seen()
-        .map(|p| 0.5 * area.miss(&old[&m.group[p]], p).chi2)
+        .map(|p| m.fitter.misfit(&old[&m.group[p]], p))
         .sum();
-    if missed < MIN_MISFIT_COST {
+    if missed < shape {
         return None;
     }
     let old_cost = missed + comps.iter().map(|&c| price(&m.fits[c].model)).sum::<f64>();
 
-    let ramps: Vec<_> = area
-        .blobs(&paints)
-        .into_par_iter()
-        .flat_map(|px| {
-            let one = area.fit(&px);
-            area.solve(px, one, MAX_SPLITS)
-        })
-        .collect();
-    paints.extend(ramps.into_iter().map(|(at, fit)| Paint {
-        model: fit.model,
-        at,
-        kept: false,
-    }));
-    let mut settled = area.settle(&paints)?;
-    let kept = area.leftovers(m, &old, &paints, &settled.0);
-    if !kept.is_empty() {
-        paints.extend(kept);
-        settled = area.settle(&paints)?;
-    }
-    let (to, chi2) = settled;
-    let mut used = vec![false; paints.len()];
-    for &p in &area.all {
-        used[to[p] as usize] = true;
-    }
-    let fills = paints.iter().zip(&used).filter(|q| *q.1);
-    let cost = 0.5 * chi2 + fills.map(|q| price(&q.0.model)).sum::<f64>();
+    // Every part takes a fill, and none is cheaper than a flat colour that misses nothing.
+    let most = (old_cost / price(&FillModel::Flat([0.0; 3]))).ceil() as usize;
+    let (paints, to) = area.paint(m, &old, &flats, most)?;
+    let evals: Vec<FillEval> = paints.iter().map(|p| p.model.eval()).collect();
+    let left: f64 = area
+        .seen()
+        .map(|p| m.fitter.misfit(&evals[to[p] as usize], p))
+        .sum();
+    drop(evals);
+    let cost = left + paints.iter().map(|p| price(&p.model)).sum::<f64>();
     if m.mergedbg {
         eprintln!(
-            "  recut {} components, {} px: cost {old_cost:.0} -> {cost:.0} with {} fills",
+            "  recut {} components, {} px: cost {old_cost:.0} -> {cost:.0} with {} fills, {} layers",
             comps.len(),
             area.all.len(),
-            used.iter().filter(|u| **u).count()
+            paints.len(),
+            paints.iter().map(|p| p.model.glazes().len()).sum::<usize>()
         );
     }
     (cost < old_cost).then(|| area.pieces(m, paints, &to))
 }
 
 /// How far a fill is from a pixel.
-struct Miss {
-    /// Its term in the χ², half a level of rounding forgiven per channel.
-    chi2: f64,
+pub(super) struct Miss {
+    /// Its term in the χ², what no one sees forgiven ([`FORGIVEN`]).
+    pub(super) chi2: f64,
     /// The largest channel difference, sRGB units.
     most: f64,
 }
 
-/// One gradient per side of a halved blob, with the pixels each took.
-type Halves = [(Vec<usize>, FillFit); 2];
+impl Agglomeration<'_> {
+    /// What one more region, layer or gradient costs.
+    pub(super) fn shape_price(&self) -> f64 {
+        let f = &self.fitter;
+        f.lambda * REGION_PARAMS + SHAPE_PRICE * (f.w * f.h) as f64
+    }
+}
 
-/// Where two competing gradients got to.
-struct Rounds {
-    halves: Halves,
-    /// The sides the next round starts from; `None` once no pixel changes sides.
-    next: Option<Vec<bool>>,
+impl UnionFitter<'_> {
+    /// Whether pixel `p` is evidence for the fills of an area, `inside` being its pixels:
+    /// interior to it, and no blend with a colour outside it.
+    pub(super) fn is_evidence(&self, p: usize, inside: impl Fn(usize) -> bool) -> bool {
+        let (w, h) = (self.w, self.h);
+        let (x, y) = (p % w, p / w);
+        x > 0
+            && x + 1 < w
+            && y > 0
+            && y + 1 < h
+            && around(p, w, h).all(&inside)
+            && (self.spoilt.get(p) != Some(&true) || self.beyond_codec_band(p, &inside))
+            && (self.pure[p] || regions::all_inside(&self.partner[p], inside))
+    }
+
+    /// What it costs, nats, that `fill` is not the picture at pixel `p`.
+    fn misfit(&self, fill: &FillEval, p: usize) -> f64 {
+        let most = if self.spoilt.is_empty() {
+            VERBATIM_SQUARE
+        } else {
+            VERBATIM
+        };
+        (0.5 * self.miss(fill, p, self.rgb[p]).chi2).min(most)
+    }
+
+    /// How far `fill` is at pixel `p` from the colour `own`.
+    pub(super) fn miss(&self, fill: &FillEval, p: usize, own: [f32; 3]) -> Miss {
+        let (x, y) = ((p % self.w) as f64, (p / self.w) as f64);
+        let c = fill.color_at(x, y);
+        let rounded = LAYER_ROUNDING * fill.blends_at(x, y) as f32;
+        let sigma = self.sigma_noise.max(QUANT_HALF_STEP);
+        let mut miss = Miss {
+            chi2: 0.0,
+            most: 0.0,
+        };
+        for k in 0..3 {
+            let d = ((own[k] - c[k]).abs() + rounded) as f64;
+            miss.most = miss.most.max(d - f64::from(rounded));
+            miss.chi2 += ((d - FORGIVEN).max(0.0) / sigma).powi(2);
+        }
+        miss
+    }
+
+    /// Whether every pixel within the codec's band of `p` ([`carve::CODEC_BAND`]) is `inside`.
+    fn beyond_codec_band(&self, p: usize, inside: impl Fn(usize) -> bool) -> bool {
+        let (w, h, band) = (self.w, self.h, carve::CODEC_BAND);
+        let (x, y) = (p % w, p / w);
+        let row =
+            |v: usize| (x.saturating_sub(band)..=(x + band).min(w - 1)).map(move |u| v * w + u);
+        (y.saturating_sub(band)..=(y + band).min(h - 1)).all(|v| row(v).all(&inside))
+    }
 }
 
 impl<'a> Area<'a> {
@@ -271,13 +340,7 @@ impl<'a> Area<'a> {
         }
         let mut evidence = vec![false; w * h];
         for &p in &all {
-            let (x, y) = (p % w, p / w);
-            evidence[p] = x > 0
-                && x + 1 < w
-                && y > 0
-                && y + 1 < h
-                && around(p, w, h).all(|q| inside[q])
-                && (f.pure[p] || regions::all_inside(&f.partner[p], |q| inside[q]));
+            evidence[p] = f.is_evidence(p, |q| inside[q]);
         }
         Area {
             fitter: f,
@@ -285,6 +348,7 @@ impl<'a> Area<'a> {
             inside,
             evidence,
             noise: 3.0 * (f.sigma_noise - QUANT_HALF_STEP).max(0.0),
+            price: m.shape_price(),
             deadline: m.budget.deadline,
         }
     }
@@ -294,25 +358,9 @@ impl<'a> Area<'a> {
         self.all.iter().copied().filter(|&p| self.evidence[p])
     }
 
-    /// Whether `m` is close enough to a pixel to explain it.
-    fn explains(&self, m: &Miss) -> bool {
-        m.most <= MISFIT + self.noise
-    }
-
+    /// How far `fill` is from pixel `p`.
     fn miss(&self, fill: &FillEval, p: usize) -> Miss {
-        let w = self.fitter.w;
-        let c = fill.color_at((p % w) as f64, (p / w) as f64);
-        let sigma = self.fitter.sigma_noise.max(QUANT_HALF_STEP);
-        let mut miss = Miss {
-            chi2: 0.0,
-            most: 0.0,
-        };
-        for k in 0..3 {
-            let d = (self.fitter.rgb[p][k] - c[k]).abs() as f64;
-            miss.most = miss.most.max(d);
-            miss.chi2 += ((d - QUANT_HALF_STEP).max(0.0) / sigma).powi(2);
-        }
-        miss
+        self.fitter.miss(fill, p, self.fitter.rgb[p])
     }
 
     /// The χ² of `px` under `fill`, from at most about [`FIT_PIXELS_CAP`] of them.
@@ -332,6 +380,451 @@ impl<'a> Area<'a> {
             params,
             cost: 0.5 * chi2 + self.fitter.lambda * params,
         }
+    }
+
+    /// One fill for `px` (ascending): a base with see-through layers over it. The base starts
+    /// as the best gradient of them all, as the flat colour most of them have, and as the best
+    /// gradient of those that are not flat.
+    fn glaze(&self, px: &[usize], flats: &[Paint]) -> FillFit {
+        let mut cores: Vec<(usize, glaze::Core)> = Vec::new();
+        let mut flat = vec![false; px.len()];
+        for f in flats {
+            let at: Vec<usize> =
+                f.at.iter()
+                    .filter_map(|p| px.binary_search(p).ok())
+                    .collect();
+            if at.len() < MIN_GRADIENT_PIXELS.max(px.len() / MIN_CORE) {
+                continue;
+            }
+            at.iter().for_each(|&i| flat[i] = true);
+            let xy = |i: usize| {
+                (
+                    (px[i] % self.fitter.w) as f64,
+                    (px[i] / self.fitter.w) as f64,
+                )
+            };
+            let n = at.len() as f64;
+            let mean =
+                |g: &dyn Fn((f64, f64)) -> f64| at.iter().map(|&i| g(xy(i))).sum::<f64>() / n;
+            let (cx, cy) = (mean(&|q| q.0), mean(&|q| q.1));
+            let spread = (
+                mean(&|q| (q.0 - cx) * (q.0 - cx)),
+                mean(&|q| (q.0 - cx) * (q.1 - cy)),
+                mean(&|q| (q.1 - cy) * (q.1 - cy)),
+            );
+            let color = f.model.representative();
+            cores.push((
+                at.len(),
+                glaze::Core {
+                    color,
+                    at: (cx, cy),
+                    spread,
+                },
+            ));
+        }
+        cores.sort_by_key(|c| std::cmp::Reverse(c.0));
+        cores.truncate(MAX_CORES);
+        let cores: Vec<glaze::Core> = cores.into_iter().map(|c| c.1).collect();
+        let bare: Vec<usize> = px
+            .iter()
+            .zip(&flat)
+            .filter(|q| !q.1)
+            .map(|q| *q.0)
+            .collect();
+        let mut starts = vec![self.fit(px).model];
+        if let Some(c) = cores.first() {
+            starts.push(FillModel::Flat(c.color));
+            if bare.len() >= 4 * MIN_GRADIENT_PIXELS {
+                starts.push(self.fit(&bare).model);
+            }
+        }
+        let layer = self.price;
+        let rim = self.rim(px);
+        let narrowest = least_ramp(self.fitter.sigma_noise);
+        let cost = |f: &FillModel| {
+            if f.has_edge(narrowest) {
+                return f64::INFINITY;
+            }
+            let eval = f.eval();
+            let past: f64 = rim
+                .iter()
+                .map(|&(p, c)| self.fitter.miss(&eval, p, c).chi2)
+                .sum();
+            self.priced(f.clone(), px).cost
+                + 0.5 * RIM_WEIGHT * past
+                + layer * f.glazes().len() as f64
+        };
+        let late = || {
+            self.deadline
+                .is_some_and(|d| inkvec_core::clock::Instant::now() >= d)
+        };
+        let seen = glaze::Seen {
+            rgb: self.fitter.rgb,
+            size: (self.fitter.w, self.fitter.h),
+            px,
+            rim: &rim,
+            rim_weight: RIM_WEIGHT,
+        };
+        let least = layer + self.fitter.lambda * Glaze::LEAST_PARAMS;
+        self.priced(glaze::solve(&seen, &starts, &cores, cost, least, late), px)
+    }
+
+    /// The pixels just past `px` (ascending), each with the colour the inside goes on to. They
+    /// are blends, so no evidence of their own, but the fill is drawn there too: on
+    /// `noto-emoji/emoji_u1f9d1_1f3fd_200d_1f393` one was twice as light a pixel past the last
+    /// it had been fitted to.
+    fn rim(&self, px: &[usize]) -> Vec<(usize, [f32; 3])> {
+        let (w, h) = (self.fitter.w as isize, self.fitter.h as isize);
+        let rgb = self.fitter.rgb;
+        let own = self.mask(px);
+        let at = |x: isize, y: isize| {
+            let p = (y * w + x) as usize;
+            (x >= 0 && y >= 0 && x < w && y < h && own[p]).then_some(p)
+        };
+        let mut out: Vec<(usize, [f32; 3])> = Vec::new();
+        for &p in px {
+            let (x, y) = (p as isize % w, p as isize / w);
+            for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                if at(x + dx, y + dy).is_some() {
+                    continue;
+                }
+                let slope: [f32; 3] = match at(x - 3 * dx, y - 3 * dy) {
+                    Some(q) => std::array::from_fn(|k| (rgb[p][k] - rgb[q][k]) / 3.0),
+                    None => [0.0; 3],
+                };
+                for step in 1..=EDGE_REACH as isize {
+                    let (u, v) = (x + step * dx, y + step * dy);
+                    if u < 0 || v < 0 || u >= w || v >= h || self.evidence[(v * w + u) as usize] {
+                        break;
+                    }
+                    let on = |k: usize| (rgb[p][k] + step as f32 * slope[k]).clamp(0.0, 1.0);
+                    out.push(((v * w + u) as usize, std::array::from_fn(on)));
+                }
+            }
+        }
+        // Reached from several sides: the first, which is the same on every run.
+        out.sort_by_key(|q| q.0);
+        out.dedup_by_key(|q| q.0);
+        out
+    }
+
+    /// Per image pixel: whether it is beside a real edge, a colour step that is over within
+    /// two pixels, or a few more where a codec blurred it. The flank of a highlight may be as
+    /// steep, but it goes on the same way.
+    fn walls(&self) -> Vec<bool> {
+        let (w, h) = (self.fitter.w, self.fitter.h);
+        let rgb = self.fitter.rgb;
+        let step =
+            |p: usize, q: usize| -> [f32; 3] { std::array::from_fn(|k| rgb[q][k] - rgb[p][k]) };
+        let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        // The edge may be the area's own outline, so pairs that leave it count too.
+        let edge = |x: usize, end: usize, p: usize, d: usize, (long, gap): (usize, usize)| {
+            if x + long >= end {
+                return false;
+            }
+            let here = step(p, p + long * d);
+            let goes_on = WALL_FALL * dot(here, here);
+            let next = long + gap;
+            here.iter().any(|v| v.abs() >= WALL_STEP)
+                && !(x >= next && dot(step(p - next * d, p - gap * d), here) > goes_on)
+                && !(x + next + long < end
+                    && dot(step(p + next * d, p + (next + long) * d), here) > goes_on)
+        };
+        let mut wall = vec![false; w * h];
+        for &p in &self.all {
+            let (x, y) = (p % w, p / w);
+            let beside = |shape: (usize, usize)| {
+                (0..=shape.0).any(|b| {
+                    (x >= b && edge(x - b, w, p - b, 1, shape))
+                        || (y >= b && edge(y - b, h, p - b * w, w, shape))
+                })
+            };
+            let blurred = self.fitter.spoilt.get(p) == Some(&true);
+            wall[p] = beside(SHARP) || blurred && beside(BLURRED);
+        }
+        wall
+    }
+
+    /// The area cut at its real edges only, each part under one fill, and the paint of every
+    /// image pixel of the area. `None` if that is `most` parts or more.
+    fn paint(
+        &self,
+        m: &Agglomeration,
+        old: &HashMap<u32, FillEval>,
+        flats: &[Paint],
+        most: usize,
+    ) -> Option<(Vec<Paint>, Vec<u32>)> {
+        let wall = self.walls();
+        let open: Vec<usize> = self.all.iter().copied().filter(|&p| !wall[p]).collect();
+        let mut parts = self.parts(&open);
+        parts.retain(|p| p.len() >= 2 * MIN_GRADIENT_PIXELS);
+        if parts.len() >= most {
+            return None;
+        }
+        let mut paints: Vec<Paint> = parts
+            .into_par_iter()
+            .map(|at| {
+                let seen: Vec<usize> = at.iter().copied().filter(|&p| self.evidence[p]).collect();
+                let fit = if seen.len() < MIN_GRADIENT_PIXELS {
+                    self.fit(&at)
+                } else {
+                    self.glaze(&seen, flats)
+                };
+                Paint {
+                    model: fit.model,
+                    at,
+                }
+            })
+            .collect();
+        let mut to = self.place(&paints)?;
+        let lost = self.missing(m, old, &paints, &to);
+        if !lost.is_empty() {
+            for &p in lost.iter().flat_map(|new| &new.at) {
+                to[p] = u32::MAX;
+            }
+            for (k, paint) in paints.iter_mut().enumerate() {
+                paint.at.retain(|&p| to[p] == k as u32);
+            }
+            paints.extend(lost);
+            to = self.place(&paints)?;
+        }
+        Some((paints, to))
+    }
+
+    /// The paint of every pixel: a part's own; beside an edge, whichever of the paints
+    /// around fits it best, ring by ring.
+    fn place(&self, paints: &[Paint]) -> Option<Vec<u32>> {
+        let (w, h) = (self.fitter.w, self.fitter.h);
+        let evals: Vec<FillEval> = paints.iter().map(|p| p.model.eval()).collect();
+        let mut to = vec![u32::MAX; self.inside.len()];
+        for (k, paint) in paints.iter().enumerate() {
+            for &p in &paint.at {
+                to[p] = k as u32;
+            }
+        }
+        let mut left: Vec<usize> = self
+            .all
+            .iter()
+            .copied()
+            .filter(|&p| to[p] == u32::MAX)
+            .collect();
+        loop {
+            let found: Vec<(usize, u32)> = left
+                .par_iter()
+                .filter_map(|&p| {
+                    let (x, y) = (p % w, p / w);
+                    let mut best: Option<(f64, u32)> = None;
+                    for v in y.saturating_sub(EDGE_REACH)..(y + EDGE_REACH + 1).min(h) {
+                        for u in x.saturating_sub(EDGE_REACH)..(x + EDGE_REACH + 1).min(w) {
+                            let k = to[v * w + u];
+                            if !self.inside[v * w + u]
+                                || k == u32::MAX
+                                || best.is_some_and(|b| b.1 == k)
+                            {
+                                continue;
+                            }
+                            let off = self.miss(&evals[k as usize], p).most;
+                            if best.is_none_or(|b| off < b.0 || (off == b.0 && k < b.1)) {
+                                best = Some((off, k));
+                            }
+                        }
+                    }
+                    best.map(|b| (p, b.1))
+                })
+                .collect();
+            if found.is_empty() {
+                break;
+            }
+            for (p, k) in found {
+                to[p] = k;
+            }
+            left.retain(|&p| to[p] == u32::MAX);
+        }
+        // What came loose from its part goes to the paint around that fits it best, unless a
+        // shape of its own is cheaper.
+        let mut found: Vec<Vec<usize>> = vec![Vec::new(); paints.len()];
+        for &p in &self.all {
+            if let Some(px) = found.get_mut(to[p] as usize) {
+                px.push(p);
+            }
+        }
+        for (k, px) in found.iter().enumerate() {
+            let parts = self.parts(px);
+            let most = parts.iter().map(Vec::len).max();
+            for part in parts.iter().filter(|q| Some(q.len()) != most) {
+                let mut near: Vec<u32> = part
+                    .iter()
+                    .flat_map(|&p| around(p, w, h))
+                    .filter(|&q| self.inside[q] && to[q] != k as u32)
+                    .map(|q| to[q])
+                    .collect();
+                near.sort_unstable();
+                near.dedup();
+                let off = |j: u32| -> f64 {
+                    part.iter()
+                        .map(|&p| 0.5 * self.miss(&evals[j as usize], p).chi2)
+                        .sum()
+                };
+                let own = off(k as u32) + self.price;
+                let best = near
+                    .iter()
+                    .map(|&j| (off(j), j))
+                    .min_by(|a, b| a.0.total_cmp(&b.0));
+                if let Some((_, j)) = best.filter(|b| b.0 <= own) {
+                    part.iter().for_each(|&p| to[p] = j);
+                }
+            }
+        }
+        left.is_empty().then_some(to)
+    }
+
+    /// Whether `p` is a blend of two of the paints around it: a pixel of an edge.
+    fn mixed(&self, evals: &[FillEval], to: &[u32], p: usize) -> bool {
+        let (w, h) = (self.fitter.w, self.fitter.h);
+        let (x, y) = (p % w, p / w);
+        let mut near: Vec<u32> = Vec::new();
+        for v in y.saturating_sub(EDGE_REACH)..(y + EDGE_REACH + 1).min(h) {
+            for u in x.saturating_sub(EDGE_REACH)..(x + EDGE_REACH + 1).min(w) {
+                let q = v * w + u;
+                if self.inside[q] && !near.contains(&to[q]) {
+                    near.push(to[q]);
+                }
+            }
+        }
+        let own = self.fitter.rgb[p];
+        let colors: Vec<[f32; 3]> = near
+            .iter()
+            .map(|&k| evals[k as usize].color_at(x as f64, y as f64))
+            .collect();
+        colors.iter().enumerate().any(|(i, a)| {
+            colors[..i].iter().any(|b| {
+                let ab: [f32; 3] = std::array::from_fn(|k| b[k] - a[k]);
+                let ap: [f32; 3] = std::array::from_fn(|k| own[k] - a[k]);
+                let long: f32 = ab.iter().map(|v| v * v).sum();
+                let along: f32 = ab.iter().zip(ap).map(|(u, v)| u * v).sum();
+                let t = (along / long.max(1e-9)).clamp(0.0, 1.0);
+                (0..3).all(|k| (ap[k] - t * ab[k]).abs() <= WALL_STEP)
+            })
+        })
+    }
+
+    /// Shapes the parts lost: connected pixels far from their paint, each under the best of a
+    /// fill of its own and their old one, where that pays.
+    fn missing(
+        &self,
+        m: &Agglomeration,
+        old: &HashMap<u32, FillEval>,
+        paints: &[Paint],
+        to: &[u32],
+    ) -> Vec<Paint> {
+        let evals: Vec<FillEval> = paints.iter().map(|p| p.model.eval()).collect();
+        // A line a pixel or two wide is no evidence, but its old fill may say what it is.
+        let known = |p: usize| {
+            let fill = old.get(&m.group[p]);
+            self.evidence[p] || fill.is_some_and(|f| self.miss(f, p).most <= MISFIT + self.noise)
+        };
+        let far = |p: usize| {
+            let miss = self.miss(&evals[to[p] as usize], p);
+            miss.most > f64::from(WALL_STEP)
+        };
+        let all = self.all.iter().copied();
+        let off: Vec<usize> = all
+            .filter(|&p| far(p) && known(p) && !self.mixed(&evals, to, p))
+            .collect();
+        let mut out = Vec::new();
+        for at in self.parts(&off) {
+            if at.len() < MIN_LOST {
+                continue;
+            }
+            let was: f64 = at
+                .iter()
+                .map(|&p| self.miss(&evals[to[p] as usize], p).chi2)
+                .sum();
+            let under = |p: usize| {
+                let (x, y) = ((p % self.fitter.w) as f64, (p / self.fitter.w) as f64);
+                evals[to[p] as usize].color_at(x, y)
+            };
+            let mut fits = vec![self.soft_flat(&at, under), self.fit(&at)];
+            let c = m.group[at[0]];
+            if old.contains_key(&c) {
+                fits.push(self.priced(m.fits[c as usize].model.clone(), &at));
+            }
+            let best = fits.into_iter().min_by(|a, b| a.cost.total_cmp(&b.cost));
+            if let Some(fit) = best {
+                if fit.cost + self.price < 0.5 * was {
+                    out.push(Paint {
+                        model: fit.model,
+                        at,
+                    });
+                }
+            }
+        }
+        out
+    }
+
+    /// The shape `at` (ascending) as one flat colour, `under` being what it lies on. A pixel
+    /// within [`EDGE_REACH`] of the outside may be any blend of the two, so a thin line or the
+    /// tip of a wedge, with hardly a pixel of its own, is not taken for a gradient.
+    fn soft_flat(&self, at: &[usize], under: impl Fn(usize) -> [f32; 3]) -> FillFit {
+        let f = self.fitter;
+        let far = |p: usize| {
+            let u = under(p);
+            (0..3).fold(0.0f32, |m, k| m.max((f.rgb[p][k] - u[k]).abs()))
+        };
+        // Its colour is that of the pixels it covers whole: those farthest from what is under.
+        let full = (at.iter().copied())
+            .max_by(|&a, &b| far(a).total_cmp(&far(b)).then(b.cmp(&a)))
+            .unwrap_or(at[0]);
+        let near = |p: usize| {
+            let most = (FLAT_MISFIT + self.noise) as f32;
+            (0..3).all(|k| (f.rgb[p][k] - f.rgb[full][k]).abs() <= most)
+        };
+        let (mut sum, mut n) = ([0.0f64; 3], 0.0);
+        for &p in at.iter().filter(|&&p| near(p)) {
+            (0..3).for_each(|k| sum[k] += f64::from(f.rgb[p][k]));
+            n += 1.0;
+        }
+        let colour: [f32; 3] = std::array::from_fn(|k| (sum[k] / n) as f32);
+        let model = FillModel::Flat(colour);
+        let eval = model.eval();
+        let whole = self.mask(at);
+        let chi2 = at.iter().map(|&p| {
+            let own = f.rgb[p];
+            if !self.near_outside(&whole, p) {
+                return f.miss(&eval, p, own).chi2;
+            }
+            // The blend nearest to the pixel; what is left of the difference is a miss.
+            let u = under(p);
+            let ab: [f32; 3] = std::array::from_fn(|k| colour[k] - u[k]);
+            let along: f32 = (0..3).map(|k| (own[k] - u[k]) * ab[k]).sum();
+            let long: f32 = ab.iter().map(|v| v * v).sum();
+            let t = (along / long.max(1e-9)).clamp(0.0, 1.0);
+            let as_if = std::array::from_fn(|k| own[k] + (1.0 - t) * ab[k]);
+            f.miss(&eval, p, as_if).chi2
+        });
+        let (chi2, params) = (chi2.sum::<f64>(), model.params());
+        FillFit {
+            model,
+            chi2,
+            params,
+            cost: 0.5 * chi2 + f.lambda * params,
+        }
+    }
+
+    /// Per pixel of the picture, whether it is one of `px`.
+    fn mask(&self, px: &[usize]) -> Vec<bool> {
+        let mut own = vec![false; self.fitter.w * self.fitter.h];
+        px.iter().for_each(|&p| own[p] = true);
+        own
+    }
+
+    /// Whether a pixel within [`EDGE_REACH`] of `p` is not one of `own` ([`Self::mask`]).
+    fn near_outside(&self, own: &[bool], p: usize) -> bool {
+        let (w, h) = (self.fitter.w, self.fitter.h);
+        let (x, y) = (p % w, p / w);
+        (y.saturating_sub(EDGE_REACH)..(y + EDGE_REACH + 1).min(h)).any(|v| {
+            (x.saturating_sub(EDGE_REACH)..(x + EDGE_REACH + 1).min(w)).any(|u| !own[v * w + u])
+        })
     }
 
     /// The best fill for `px`. A step is not looked for: a smooth area has none.
@@ -355,10 +848,7 @@ impl<'a> Area<'a> {
     /// The 4-connected parts of a pixel set, each ascending, by first pixel.
     fn parts(&self, px: &[usize]) -> Vec<Vec<usize>> {
         let (w, h) = (self.fitter.w, self.fitter.h);
-        let mut left = vec![false; w * h];
-        for &p in px {
-            left[p] = true;
-        }
+        let mut left = self.mask(px);
         let mut out = Vec::new();
         for &first in px {
             if !std::mem::replace(&mut left[first], false) {
@@ -394,9 +884,9 @@ impl<'a> Area<'a> {
             let off: Vec<f64> = m.members[c]
                 .iter()
                 .filter(|&&p| self.evidence[p])
-                .map(|&p| self.miss(&eval, p).most)
+                .map(|&p| self.miss(&eval, p).most - self.noise)
                 .collect();
-            let within = |d: f64| off.iter().filter(|&&o| o <= d + self.noise).count();
+            let within = |d: f64| off.iter().filter(|&&o| o <= d).count();
             let known = flats.iter().any(|f| {
                 matches!(f.model, FillModel::Flat(g)
                     if (0..3).all(|k| (g[k] - colour[k]).abs() < 1.5 / 255.0))
@@ -409,7 +899,6 @@ impl<'a> Area<'a> {
                 flats.push(Paint {
                     model: m.fits[c].model.clone(),
                     at: Vec::new(),
-                    kept: false,
                 });
             }
         }
@@ -461,404 +950,7 @@ impl<'a> Area<'a> {
         (1..near.len()).any(|j| (0..j).any(|i| between(&near[i], &near[j])))
     }
 
-    /// The connected parts of the evidence no flat explains that can carry a gradient.
-    fn blobs(&self, flats: &[Paint]) -> Vec<Vec<usize>> {
-        let mut flat = vec![false; self.inside.len()];
-        for &p in flats.iter().flat_map(|f| &f.at) {
-            flat[p] = true;
-        }
-        let rest: Vec<usize> = self.seen().filter(|&p| !flat[p]).collect();
-        let mut blobs = self.parts(&rest);
-        blobs.retain(|b| b.len() >= MIN_GRADIENT_PIXELS);
-        blobs
-    }
-
-    /// Step 2: `px` under `one`, the best fill for all of it, or cut into parts that each have
-    /// their own.
-    fn solve(&self, px: Vec<usize>, one: FillFit, splits: usize) -> Vec<(Vec<usize>, FillFit)> {
-        let eval = one.model.eval();
-        let off: Vec<usize> = px
-            .iter()
-            .copied()
-            .filter(|&p| !self.explains(&self.miss(&eval, p)))
-            .collect();
-        let late = self
-            .deadline
-            .is_some_and(|d| inkvec_core::clock::Instant::now() >= d);
-        if splits == 0
-            || late
-            || px.len() < 4 * MIN_GRADIENT_PIXELS
-            || (off.len() as f64) < UNEXPLAINED * px.len() as f64
-        {
-            drop(eval);
-            return vec![(px, one)];
-        }
-        drop(eval);
-        let Some(halves) = self.halves(&px, &off) else {
-            return vec![(px, one)];
-        };
-        // Each connected part of a half: its own fit, or its half's where that is cheaper.
-        let mut cost = -REGION_PARAMS * self.fitter.lambda;
-        let mut parts = Vec::new();
-        for (half, fit) in halves {
-            let whole = self.parts(&half);
-            cost += REGION_PARAMS * self.fitter.lambda * (whole.len() as f64);
-            if whole.len() == 1 {
-                cost += fit.cost;
-                parts.push((half, fit));
-                continue;
-            }
-            for part in whole {
-                let shared = self.priced(fit.model.clone(), &part);
-                let own = self.fit(&part);
-                cost += own.cost.min(shared.cost);
-                parts.push((part, own));
-            }
-        }
-        if cost >= one.cost {
-            return vec![(px, one)];
-        }
-        parts
-            .into_par_iter()
-            .flat_map(|(part, own)| self.solve(part, own, splits - 1))
-            .collect()
-    }
-
-    /// Two gradients for `px`, from the better of two starts: the largest blob of `off`, the
-    /// pixels one gradient missed, against the rest; and the two sides of the long axis. Both
-    /// get [`TRIAL_ROUNDS`], and the one ahead then goes on alone.
-    fn halves(&self, px: &[usize], off: &[usize]) -> Option<Halves> {
-        let worst = self
-            .parts(off)
-            .into_iter()
-            .rev()
-            .max_by_key(Vec::len)
-            .filter(|b| b.len() >= MIN_GRADIENT_PIXELS);
-        let (missed, across) = rayon::join(
-            || {
-                let worst = worst?;
-                let side = px.iter().map(|p| worst.binary_search(p).is_ok()).collect();
-                self.compete(px, side, TRIAL_ROUNDS)
-            },
-            || self.compete(px, self.beyond_middle(px), TRIAL_ROUNDS),
-        );
-        let cost = |r: &Rounds| r.halves[0].1.cost + r.halves[1].1.cost;
-        let ahead = match (missed, across) {
-            (Some(a), Some(b)) => {
-                if cost(&a) <= cost(&b) {
-                    a
-                } else {
-                    b
-                }
-            }
-            (a, b) => a.or(b)?,
-        };
-        let rest = ahead
-            .next
-            .and_then(|side| self.compete(px, side, MAX_ROUNDS - TRIAL_ROUNDS));
-        Some(rest.map_or(ahead.halves, |r| r.halves))
-    }
-
-    /// Per pixel of `px`: whether it lies past the centroid along the long axis.
-    fn beyond_middle(&self, px: &[usize]) -> Vec<bool> {
-        let w = self.fitter.w;
-        let xy = |p: usize| ((p % w) as f64, (p / w) as f64);
-        let n = px.len() as f64;
-        let mx = px.iter().map(|&p| xy(p).0).sum::<f64>() / n;
-        let my = px.iter().map(|&p| xy(p).1).sum::<f64>() / n;
-        let (mut xx, mut xy_, mut yy) = (0.0, 0.0, 0.0);
-        for &p in px {
-            let (x, y) = (xy(p).0 - mx, xy(p).1 - my);
-            xx += x * x;
-            xy_ += x * y;
-            yy += y * y;
-        }
-        let (s, c) = (0.5 * (2.0 * xy_).det_atan2(xx - yy)).det_sin_cos();
-        px.iter()
-            .map(|&p| (xy(p).0 - mx) * c + (xy(p).1 - my) * s > 0.0)
-            .collect()
-    }
-
-    /// Two gradients that compete for `px` from the start `side` (true for the second), until
-    /// no pixel changes sides or both were fitted `rounds` times. `None` once a side is too
-    /// small for one.
-    fn compete(&self, px: &[usize], mut side: Vec<bool>, rounds: usize) -> Option<Rounds> {
-        let mut last = None;
-        for _ in 0..rounds {
-            let of = |v: bool| -> Vec<usize> {
-                let on = px.iter().zip(&side).filter(|q| *q.1 == v);
-                on.map(|q| *q.0).collect()
-            };
-            let (a, b) = (of(false), of(true));
-            if a.len().min(b.len()) < MIN_GRADIENT_PIXELS {
-                return None;
-            }
-            let (fa, fb) = rayon::join(|| self.fit(&a), || self.fit(&b));
-            let evals = (fa.model.eval(), fb.model.eval());
-            let mut next: Vec<bool> = px
-                .iter()
-                .zip(&side)
-                .map(|(&p, &was)| {
-                    let (a, b) = (self.miss(&evals.0, p).chi2, self.miss(&evals.1, p).chi2);
-                    b < a || (b == a && was)
-                })
-                .collect();
-            drop(evals);
-            self.absorb_specks(px, &mut next);
-            let halves = [(a, fa), (b, fb)];
-            if next == side {
-                return Some(Rounds { halves, next: None });
-            }
-            side = next;
-            last = Some(halves);
-        }
-        last.map(|halves| Rounds {
-            halves,
-            next: Some(side),
-        })
-    }
-
-    /// Give every part of a side too small for a gradient to the other side.
-    fn absorb_specks(&self, px: &[usize], side: &mut [bool]) {
-        for v in [false, true] {
-            let on: Vec<usize> = (0..px.len())
-                .filter(|&i| side[i] == v)
-                .map(|i| px[i])
-                .collect();
-            for part in self.parts(&on) {
-                if part.len() < MIN_GRADIENT_PIXELS {
-                    for p in part {
-                        if let Ok(i) = px.binary_search(&p) {
-                            side[i] = !v;
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    /// Step 3: the paint of every pixel (an index into `paints`, by image pixel) and the χ²
-    /// of the evidence under it, from the cheaper of lightest first and darkest first.
-    fn settle(&self, paints: &[Paint]) -> Option<(Vec<u32>, f64)> {
-        let (light, dark) = rayon::join(
-            || self.settle_by(paints, 1.0),
-            || self.settle_by(paints, -1.0),
-        );
-        match (light, dark) {
-            (Some(a), Some(b)) => Some(if a.1 <= b.1 { a } else { b }),
-            (a, b) => a.or(b),
-        }
-    }
-
-    fn settle_by(&self, paints: &[Paint], sign: f64) -> Option<(Vec<u32>, f64)> {
-        let evals: Vec<FillEval> = paints.iter().map(|p| p.model.eval()).collect();
-        let reach: Vec<[usize; 4]> = paints.iter().map(|p| self.reach(p)).collect();
-        let mut to = vec![u32::MAX; self.inside.len()];
-        let picks: Vec<u32> = self
-            .all
-            .par_iter()
-            .map(|&p| self.pick(paints, &evals, &reach, sign, p))
-            .collect();
-        for (&p, &k) in self.all.iter().zip(&picks) {
-            to[p] = k;
-        }
-        self.straighten(&evals, &mut to);
-        let mut found: Vec<Vec<usize>> = vec![Vec::new(); paints.len()];
-        for &p in &self.all {
-            let k = to[p];
-            if let Some(px) = found.get_mut(k as usize) {
-                px.push(p);
-            }
-        }
-        // A paint stays in pieces that can carry a fill and lie where it was found.
-        for (paint, px) in paints.iter().zip(&found) {
-            let least = if paint.kept {
-                MIN_KEPT
-            } else {
-                2 * MIN_GRADIENT_PIXELS
-            };
-            for part in self.parts(px) {
-                let own = part.iter().filter(|p| paint.at.binary_search(p).is_ok());
-                if part.len() < least || 4 * own.count() < part.len() {
-                    for p in part {
-                        to[p] = u32::MAX;
-                    }
-                }
-            }
-        }
-        self.spread(&mut to)?;
-        let chi2 = self
-            .seen()
-            .map(|p| self.miss(&evals[to[p] as usize], p).chi2)
-            .sum();
-        Some((to, chi2))
-    }
-
-    /// Straighten the seams where that costs nothing: a pixel beside another paint takes the
-    /// one most of its neighbourhood has, if that explains it too. Paints meet at a grazing
-    /// angle, so along a seam both explain a band of pixels, and rounding decides which of
-    /// them each is nearer to.
-    fn straighten(&self, evals: &[FillEval], to: &mut [u32]) {
-        for _ in 0..SEAM_PASSES {
-            let now = &*to;
-            let turned: Vec<(usize, u32)> = self
-                .all
-                .par_iter()
-                .filter_map(|&p| self.outvoted(evals, now, p).map(|k| (p, k)))
-                .collect();
-            if turned.is_empty() {
-                break;
-            }
-            for (p, k) in turned {
-                to[p] = k;
-            }
-        }
-    }
-
-    /// The paint that explains pixel `p` and has more of its neighbourhood than its own.
-    fn outvoted(&self, evals: &[FillEval], to: &[u32], p: usize) -> Option<u32> {
-        let (w, h) = (self.fitter.w, self.fitter.h);
-        let painted = |q: usize| self.inside[q] && to[q] != u32::MAX;
-        let own = to[p];
-        if own == u32::MAX || !around(p, w, h).any(|q| painted(q) && to[q] != own) {
-            return None;
-        }
-        let (x, y) = (p % w, p / w);
-        let mut votes: Vec<(u32, u32)> = Vec::new();
-        for v in y.saturating_sub(SEAM_REACH)..(y + SEAM_REACH + 1).min(h) {
-            for u in x.saturating_sub(SEAM_REACH)..(x + SEAM_REACH + 1).min(w) {
-                let q = v * w + u;
-                if !painted(q) {
-                    continue;
-                }
-                match votes.iter_mut().find(|t| t.0 == to[q]) {
-                    Some(t) => t.1 += 1,
-                    None => votes.push((to[q], 1)),
-                }
-            }
-        }
-        let mine = votes.iter().find(|t| t.0 == own)?.1;
-        votes.retain(|t| t.1 > mine);
-        votes.sort_unstable_by_key(|t| (std::cmp::Reverse(t.1), t.0));
-        let explains = |k: u32| self.explains(&self.miss(&evals[k as usize], p));
-        votes.iter().map(|t| t.0).find(|&k| explains(k))
-    }
-
-    /// The box `[x0, y0, x1, y1]` a paint may be used in: anywhere for a flat, near where it
-    /// was found for a ramp, whose colours far from there were never seen.
-    fn reach(&self, paint: &Paint) -> [usize; 4] {
-        let (w, h) = (self.fitter.w, self.fitter.h);
-        if !paint.model.is_gradient() {
-            return [0, 0, w, h];
-        }
-        let mut b = [w, h, 0, 0];
-        for &p in &paint.at {
-            let (x, y) = (p % w, p / w);
-            b = [b[0].min(x), b[1].min(y), b[2].max(x), b[3].max(y)];
-        }
-        let m = 6 + ((b[2] + b[3]).saturating_sub(b[0] + b[1])) / 4;
-        [
-            b[0].saturating_sub(m),
-            b[1].saturating_sub(m),
-            b[2] + m,
-            b[3] + m,
-        ]
-    }
-
-    /// The paint for pixel `p`: of the new ones that explain it the lightest (`sign` 1) or
-    /// darkest (−1), then the same of the old, then the nearest. `u32::MAX` out of every
-    /// paint's reach.
-    fn pick(
-        &self,
-        paints: &[Paint],
-        evals: &[FillEval],
-        reach: &[[usize; 4]],
-        sign: f64,
-        p: usize,
-    ) -> u32 {
-        let w = self.fitter.w;
-        let (x, y) = (p % w, p / w);
-        // Two paints within half a level are the same colour: the first keeps the pixel.
-        const SAME: f64 = 0.5 / 255.0;
-        let mut best: Option<(u8, f64, u32)> = None;
-        for (k, (eval, r)) in evals.iter().zip(reach).enumerate() {
-            if x < r[0] || y < r[1] || x > r[2] || y > r[3] {
-                continue;
-            }
-            let miss = self.miss(eval, p);
-            let rank = match (self.explains(&miss), paints[k].kept) {
-                (false, _) => 0,
-                (true, true) => 1,
-                (true, false) => 2,
-            };
-            let score = if rank == 0 {
-                -miss.most
-            } else {
-                let c = eval.color_at(x as f64, y as f64);
-                sign * (0.3 * c[0] as f64 + 0.59 * c[1] as f64 + 0.11 * c[2] as f64)
-            };
-            let margin = if rank == 0 { 0.0 } else { SAME };
-            let wins =
-                best.is_none_or(|(br, bs, _)| rank > br || (rank == br && score > bs + margin));
-            if wins {
-                best = Some((rank, score, k as u32));
-            }
-        }
-        best.map_or(u32::MAX, |b| b.2)
-    }
-
-    /// Give every pixel without a paint the one next to it, ring by ring. `None` when no
-    /// pixel has one, or a part of the area has none.
-    fn spread(&self, to: &mut [u32]) -> Option<()> {
-        let (w, h) = (self.fitter.w, self.fitter.h);
-        let mut front: Vec<usize> = self.all.clone();
-        front.retain(|&p| to[p] != u32::MAX);
-        let mut left = self.all.len() - front.len();
-        while left > 0 && !front.is_empty() {
-            let mut next = Vec::new();
-            for &p in &front {
-                for q in around(p, w, h) {
-                    if self.inside[q] && to[q] == u32::MAX {
-                        to[q] = to[p];
-                        next.push(q);
-                    }
-                }
-            }
-            left -= next.len();
-            front = next;
-        }
-        (left == 0).then_some(())
-    }
-
-    /// Step 4: the old fills that explain evidence its new paint does not, with it.
-    fn leftovers(
-        &self,
-        m: &Agglomeration,
-        old: &HashMap<u32, FillEval>,
-        paints: &[Paint],
-        to: &[u32],
-    ) -> Vec<Paint> {
-        let new: Vec<FillEval> = paints.iter().map(|p| p.model.eval()).collect();
-        let mut kept: std::collections::BTreeMap<u32, Vec<usize>> = Default::default();
-        for p in self.seen() {
-            let c = m.group[p];
-            if !self.explains(&self.miss(&new[to[p] as usize], p))
-                && self.explains(&self.miss(&old[&c], p))
-            {
-                kept.entry(c).or_default().push(p);
-            }
-        }
-        kept.into_iter()
-            .filter(|(_, at)| at.len() >= MIN_KEPT)
-            .map(|(c, at)| Paint {
-                model: m.fits[c as usize].model.clone(),
-                at,
-                kept: true,
-            })
-            .collect()
-    }
-
-    /// The settled paints as regions, one per connected part, each under the label most of
+    /// The paints as regions, one per connected part, each under the label most of
     /// the paint's pixels had.
     fn pieces(&self, m: &Agglomeration, paints: Vec<Paint>, to: &[u32]) -> Vec<Piece> {
         let mut px: Vec<Vec<usize>> = vec![Vec::new(); paints.len()];

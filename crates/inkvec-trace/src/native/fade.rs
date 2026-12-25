@@ -29,26 +29,13 @@ pub struct Fade {
     pub alpha: gradient::FillModel,
 }
 
-/// A model's stops in order, `(offset, colour)`: one stop for a flat fill.
-pub(crate) fn model_stops(m: &gradient::FillModel) -> Vec<(f64, [f32; 3])> {
-    match m {
-        gradient::FillModel::Flat(c) => vec![(0.0, *c)],
-        gradient::FillModel::Linear { c0, c1, mids, .. }
-        | gradient::FillModel::Radial { c0, c1, mids, .. } => {
-            let mut v = vec![(0.0, *c0)];
-            v.extend(mids.iter().copied());
-            v.push((1.0, *c1));
-            v
-        }
-    }
-}
-
 /// `m` with its stop colours replaced, in order; offsets and geometry kept.
 ///
-/// `cols` must hold one colour per stop of `m` ([`model_stops`]); a shorter slice panics.
+/// `cols` must hold one colour per stop of `m` ([`gradient::FillModel::stops`]); a shorter slice panics.
 fn restop(m: &gradient::FillModel, cols: &[[f32; 3]]) -> gradient::FillModel {
     match m {
         gradient::FillModel::Flat(_) => gradient::FillModel::Flat(cols[0]),
+        gradient::FillModel::Glazed { base, .. } => restop(base, cols),
         gradient::FillModel::Linear { mids, .. } | gradient::FillModel::Radial { mids, .. } => {
             let k = mids.len();
             m.with_stops(
@@ -70,15 +57,7 @@ impl Fade {
     /// 1. Between stops the profile is linear, so the minimum is always at a stop.
     pub fn rim_alpha(&self) -> f32 {
         let stops = |m: &gradient::FillModel| -> Vec<f32> {
-            match m {
-                gradient::FillModel::Flat(c) => vec![c[0]],
-                gradient::FillModel::Linear { c0, c1, mids, .. }
-                | gradient::FillModel::Radial { c0, c1, mids, .. } => {
-                    let mut v = vec![c0[0], c1[0]];
-                    v.extend(mids.iter().map(|m| m.1[0]));
-                    v
-                }
-            }
+            m.stops().into_iter().map(|(_, c)| c[0]).collect()
         };
         stops(&self.alpha).into_iter().fold(1.0f32, f32::min)
     }
@@ -91,8 +70,8 @@ impl Fade {
     /// the true `s(t)·a(t) + 1 − a(t)` is quadratic in `t` and the linear stop-to-stop
     /// ramp is its chord.
     pub fn over_white(&self) -> gradient::FillModel {
-        let a_stops = model_stops(&self.alpha);
-        let c_stops = model_stops(&self.color);
+        let a_stops = self.alpha.stops();
+        let c_stops = self.color.stops();
         let cols: Vec<[f32; 3]> = a_stops
             .iter()
             .enumerate()
@@ -174,7 +153,7 @@ pub(super) fn fit_colour_stops(
     alpha: &[f32],
     w: usize,
 ) -> gradient::FillModel {
-    let offs: Vec<f64> = model_stops(alpha_model).iter().map(|s| s.0).collect();
+    let offs: Vec<f64> = alpha_model.stops().iter().map(|s| s.0).collect();
     let m = offs.len();
     let mut a = vec![vec![0.0f64; m]; m];
     let mut b = vec![[0.0f64; 3]; m];
@@ -275,8 +254,8 @@ pub(super) fn fade_chi2(
 /// and opacity). Radial: 3 for a circle or 5 for an ellipse (`aspect != 1`), plus the same
 /// stop count.
 pub(super) fn alpha_params(m: &gradient::FillModel) -> f64 {
-    match m {
-        gradient::FillModel::Flat(_) => 1.0,
+    match m.base() {
+        gradient::FillModel::Flat(_) | gradient::FillModel::Glazed { .. } => 1.0,
         gradient::FillModel::Linear { mids, .. } => 4.0 + 2.0 + 2.0 * mids.len() as f64,
         gradient::FillModel::Radial { aspect, mids, .. } => {
             let geom = if *aspect == 1.0 { 3.0 } else { 5.0 };
@@ -309,6 +288,7 @@ pub(super) fn fit_opacity(
         .into_iter()
         .filter(|f| match &f.model {
             gradient::FillModel::Flat(_) => true,
+            gradient::FillModel::Glazed { .. } => false,
             gradient::FillModel::Linear { interp, .. }
             | gradient::FillModel::Radial { interp, .. } => {
                 !flat_only && *interp == gradient::Interp::Srgb
@@ -527,7 +507,7 @@ impl FadeFit<'_> {
             return None;
         }
         let color_model = fit_colour_stops(&alpha_model, px, rgb, alpha, w);
-        let n_stops = model_stops(&alpha_model).len() as f64;
+        let n_stops = alpha_model.stops().len() as f64;
         let union_chi2 = fade_chi2(px, rgb, alpha, sigma, |p| {
             let (x, y) = ((p % w) as f64, (p / w) as f64);
             (color_model.color_at(x, y), alpha_model.color_at(x, y)[0])

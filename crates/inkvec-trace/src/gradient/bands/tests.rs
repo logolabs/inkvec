@@ -250,6 +250,18 @@ fn test_merge_gradient_bands_flat_regions() {
 
 /// `rgb` in as many bands of grey as `inks`, merged: the fill of every pixel, and how many.
 fn merged(rgb: &[[f32; 3]], w: usize, h: usize, inks: &[f32]) -> (Vec<[f32; 3]>, usize) {
+    let (drawn, fills) = merged_at(rgb, w, h, inks, 0.5 / 255.0);
+    (drawn, fills.len())
+}
+
+/// [`merged`] at this much noise: the colour of every pixel, and the fill of every region.
+fn merged_at(
+    rgb: &[[f32; 3]],
+    w: usize,
+    h: usize,
+    inks: &[f32],
+    sigma: f64,
+) -> (Vec<[f32; 3]>, Vec<FillModel>) {
     let inks: Vec<[f32; 3]> = inks.iter().map(|&v| [v; 3]).collect();
     let near = |c: &[f32; 3]| {
         let d = |k: &usize| (inks[*k][0] - c[0]).abs();
@@ -267,41 +279,20 @@ fn merged(rgb: &[[f32; 3]], w: usize, h: usize, inks: &[f32]) -> (Vec<[f32; 3]>,
         alpha: vec![1.0; inks.len()],
         rgb: inks,
     };
-    let sigma = 0.5 / 255.0;
     let fills = merge_gradient_bands(&mut labels, rgb, w, h, &pal, sigma, bic_lambda(w * h));
     let evals: Vec<_> = fills.iter().map(|f| f.model.eval()).collect();
     let mut used = labels.clone();
     used.sort_unstable();
     used.dedup();
     let at = |p: usize| evals[labels[p] as usize].color_at((p % w) as f64, (p / w) as f64);
-    ((0..w * h).map(at).collect(), used.len())
-}
-
-/// Two highlights that run into each other over one flat colour. Every band of the palette
-/// goes round both, so no union of bands is one gradient, and whole bands came back as flat
-/// strips with a step between them; cut again, each highlight has its own gradient.
-#[test]
-fn highlights_that_share_their_bands_get_their_own_gradients() {
-    let (w, h) = (96usize, 64usize);
-    let rgb: Vec<[f32; 3]> = (0..w * h)
-        .map(|p| {
-            let (x, y) = ((p % w) as f64, (p / w) as f64);
-            let glow = |cx: f64, r: f64| (1.0 - (x - cx).hypot(y - 32.0) / r).max(0.0);
-            let v = 0.4 + 0.45 * glow(34.0, 24.0).max(glow(62.0, 20.0));
-            [(v * 255.0).round() as f32 / 255.0; 3]
-        })
-        .collect();
-    let inks: Vec<f32> = (0..7).map(|i| 0.4 + 0.07 * i as f32).collect();
-    let (drawn, regions) = merged(&rgb, w, h, &inks);
-    let off = |p: &usize| (drawn[*p][0] - rgb[*p][0]).abs() > 3.0 / 255.0;
-    let wrong = (0..w * h).filter(off).count();
-    assert!(wrong < w * h / 100, "{wrong} px off, {regions} regions");
-    assert!(regions <= 5, "{regions} regions");
+    let own = |l: &u16| fills[*l as usize].model.clone();
+    ((0..w * h).map(at).collect(), used.iter().map(own).collect())
 }
 
 /// Two greys with a soft edge between them stay two flats. The blends along a wide edge are a
 /// steep ramp, and bought one gradient for all three that neither side agreed with; along a
-/// narrow one they came back as a strip of their own when the area was cut again.
+/// narrow one they came back as a strip of their own when the area was cut again. An edge too
+/// wide to be one may be drawn as a ramp, if it is the picture's.
 #[test]
 fn two_flats_with_a_soft_edge_stay_two() {
     let (w, h) = (60usize, 40usize);
@@ -314,14 +305,246 @@ fn two_flats_with_a_soft_edge_stay_two() {
             })
             .collect();
         let (drawn, regions) = merged(&rgb, w, h, &[rgb[0][0], rgb[w - 1][0]]);
-        // A wide edge may keep fills of its own; it may not swallow the two sides.
-        let right = if steps < 4.0 {
-            regions == 2
-        } else {
-            regions > 1
+        assert!(
+            regions == 2 || steps == 4.0,
+            "{steps} steps: {regions} regions"
+        );
+        for (p, (a, b)) in drawn.iter().zip(&rgb).enumerate() {
+            // Up to three steps wide, the edge is drawn sharp, and its own pixels are blends.
+            let blend = steps < 4.0 && (28..=28 + steps as usize).contains(&(p % w));
+            let level = if steps < 4.0 { 0.6 } else { 1.1 };
+            let right = blend || (a[0] - b[0]).abs() < level / 255.0;
+            assert!(right, "{steps} steps, {} across: {a:?} for {b:?}", p % w);
+        }
+    }
+}
+
+/// See-through highlights that overlap over one colour are one shape. Every band of the palette
+/// goes round both, so no union of bands is one gradient, and whole bands came back as flat
+/// strips. Cut into a region each, the overlap, where the colour is neither's, came out in
+/// slivers with jagged edges (the peach, `noto-emoji/emoji_u1f351`).
+#[test]
+fn see_through_highlights_that_overlap_are_one_shape() {
+    let (w, h) = (96usize, 64usize);
+    let rgb: Vec<[f32; 3]> = (0..w * h)
+        .map(|p| {
+            let (x, y) = ((p % w) as f64, (p / w) as f64);
+            let over = |under: f64, to: f64, cx: f64, cy: f64, r: f64| {
+                let a = ((1.0 - (x - cx).hypot(y - cy) / r) / 0.7).clamp(0.0, 1.0);
+                under + (to - under) * a
+            };
+            let v = over(over(0.35, 0.6, 38.0, 30.0, 34.0), 0.8, 58.0, 36.0, 24.0);
+            [(v * 255.0).round() as f32 / 255.0; 3]
+        })
+        .collect();
+    let inks: Vec<f32> = (0..8).map(|i| 0.35 + 0.065 * i as f32).collect();
+    let (drawn, regions) = merged(&rgb, w, h, &inks);
+    let off = |p: &usize| (drawn[*p][0] - rgb[*p][0]).abs() > 2.0 / 255.0;
+    let wrong = (0..w * h).filter(off).count();
+    assert!(wrong < w * h / 100, "{wrong} px off");
+    assert_eq!(regions, 1);
+}
+
+/// Lines of other colours through a shaded area are real edges on both sides, and stay: the
+/// gaps between the bristles of `noto-emoji/emoji_u1faa5` were painted over. Each keeps its own
+/// colour, thin ones too: they used to share the palette entry of what is around them.
+#[test]
+fn lines_through_a_shaded_area_stay() {
+    let (w, h) = (96usize, 64usize);
+    for wide in [2, 3, 4] {
+        let on =
+            |p: usize, at: usize| (at..at + wide).contains(&(p % w)) && (12..52).contains(&(p / w));
+        let rgb: Vec<[f32; 3]> = (0..w * h)
+            .map(|p| {
+                let (x, y) = ((p % w) as f64, (p / w) as f64);
+                let glow = |cx: f64, r: f64| (1.0 - (x - cx).hypot(y - 32.0) / r).max(0.0);
+                let v = if on(p, 20) {
+                    0.5
+                } else if on(p, 40) {
+                    0.6
+                } else {
+                    0.7 + 0.2 * glow(60.0, 30.0) + 0.1 * glow(80.0, 24.0)
+                };
+                [(v * 255.0).round() as f32 / 255.0; 3]
+            })
+            .collect();
+        let inks: Vec<f32> = (0..6).map(|i| 0.7 + 0.05 * i as f32).collect();
+        let (drawn, _) = merged(&rgb, w, h, &inks);
+        let line = |p: &usize| on(*p, 20) || on(*p, 40);
+        let kept = (0..w * h).filter(line);
+        let kept = kept.filter(|&p| (drawn[p][0] - rgb[p][0]).abs() < 0.02);
+        assert_eq!(kept.count(), 2 * wide * 40, "{wide} px wide");
+    }
+}
+
+/// A colour that changes within a few pixels and is level to either side is an edge between two
+/// shapes, however well a ramp fits it; the same change over many pixels is shading, and so is
+/// a steep stretch that goes on to either side.
+#[test]
+fn a_ramp_between_two_level_colours_is_shading_only_if_it_is_wide() {
+    let ramp = |wide: f64, at: [f32; 4]| FillModel::Linear {
+        p0: (10.0, 0.0),
+        p1: (70.0, 0.0),
+        c0: [at[0]; 3],
+        c1: [at[3]; 3],
+        interp: Interp::Srgb,
+        mids: vec![(0.5, [at[1]; 3]), (0.5 + wide / 60.0, [at[2]; 3])],
+    };
+    let step = [0.4, 0.4, 0.6, 0.6];
+    for (wide, clean, lossy) in [(2.0, true, true), (6.0, false, true), (12.0, false, false)] {
+        assert_eq!(ramp(wide, step).has_edge(LEAST_RAMP), clean, "{wide} px");
+        assert_eq!(ramp(wide, step).has_edge(LEAST_RAMP_LOSSY), lossy, "{wide}");
+    }
+    assert!(!ramp(2.0, [0.2, 0.4, 0.6, 0.8]).has_edge(LEAST_RAMP));
+    assert!(!ramp(2.0, [0.4, 0.4, 0.42, 0.42]).has_edge(LEAST_RAMP));
+}
+
+/// Two flat tiles whose edge a codec drew over four pixels, in an image noisy enough for one
+/// gradient to pass for both: `synthetic/mosaic_grid6` as a JPEG had five.
+#[test]
+fn an_edge_a_codec_blurred_is_still_an_edge() {
+    let (w, h) = (80usize, 48usize);
+    let rgb: Vec<[f32; 3]> = (0..w * h)
+        .map(|p| [0.4 + 0.1 * (((p % w) as f32 - 38.0) / 4.0).clamp(0.0, 1.0); 3])
+        .collect();
+    // One ink for both, as a palette that allows for the noise has it.
+    let (drawn, fills) = merged_at(&rgb, w, h, &[0.45], 4.7 / 255.0);
+    assert!(fills.iter().all(|f| !f.is_gradient()), "{fills:?}");
+    for (p, (a, b)) in drawn.iter().zip(&rgb).enumerate() {
+        let blend = (37..=43).contains(&(p % w));
+        assert!(blend || (a[0] - b[0]).abs() < 0.01, "{}: {a:?}", p % w);
+    }
+}
+
+/// A thin dark wedge on a light area has hardly a pixel that is not half its ground's colour:
+/// it is one flat colour, and no gradient (the gaps between the bristles of
+/// `noto-emoji/emoji_u1faa5` had six).
+#[test]
+fn a_thin_wedge_is_one_colour() {
+    let (w, h) = (72usize, 60usize);
+    let half = |y: f64| 1.6 * (1.0 - (y - 8.0) / 44.0);
+    let rgb: Vec<[f32; 3]> = (0..w * h)
+        .map(|p| {
+            let (x, y) = ((p % w) as f64, (p / w) as f64);
+            let ground = 0.75 + 0.003 * x;
+            let over = |a: f64, b: f64| (a.min(x + 0.5) - b.max(x - 0.5)).max(0.0);
+            let cover = if (8.0..=52.0).contains(&y) {
+                over(36.3 + half(y), 36.3 - half(y))
+            } else {
+                0.0
+            };
+            [((ground + (0.35 - ground) * cover) * 255.0).round() as f32 / 255.0; 3]
+        })
+        .collect();
+    let inks: Vec<f32> = (0..6).map(|i| 0.75 + 0.04 * i as f32).collect();
+    let (drawn, fills) = merged_at(&rgb, w, h, &inks, 0.5 / 255.0);
+    let wedge = fills
+        .iter()
+        .filter(|f| f.stops().iter().any(|s| s.1[0] < 0.6));
+    let wedge: Vec<_> = wedge.collect();
+    assert!(matches!(wedge[..], [FillModel::Flat(_)]), "{wedge:?}");
+    assert!((drawn[20 * w + 36][0] - 0.35).abs() < 0.02);
+}
+
+/// A gradient that something else cuts in two is drawn with one definition, not with two that
+/// nearly agree, and one that runs another way keeps its own.
+#[test]
+fn a_gradient_cut_in_two_is_one_gradient() {
+    let (w, h) = (90usize, 40usize);
+    for one in [true, false] {
+        let rgb: Vec<[f32; 3]> = (0..w * h)
+            .map(|p| {
+                let (x, y) = ((p % w) as f64, (p / w) as f64);
+                let v = match p % w {
+                    42..=47 => 0.1,
+                    48.. if !one => 0.3 + 0.01 * y,
+                    _ => 0.3 + 0.006 * x,
+                };
+                [(v * 255.0).round() as f32 / 255.0; 3]
+            })
+            .collect();
+        let mut inks: Vec<f32> = (0..9).map(|i| 0.3 + 0.075 * i as f32).collect();
+        inks.push(0.1);
+        let (_, fills) = merged_at(&rgb, w, h, &inks, 0.5 / 255.0);
+        let mut ramps: Vec<_> = fills.iter().filter(|f| f.is_gradient()).collect();
+        ramps.dedup();
+        assert_eq!(ramps.len(), if one { 1 } else { 2 }, "{ramps:?}");
+    }
+}
+
+/// The page that a glow runs out into has its own colour to the last level, though no gradient
+/// of a few stops follows the glow exactly: fitted together with the rest it came back as
+/// `#fffffe` everywhere (`noto-emoji/emoji_u1f56f` on white).
+#[test]
+fn the_page_around_a_glow_keeps_its_colour() {
+    let (w, h) = (120usize, 80usize);
+    let level = |c: [f32; 3]| c.map(|v| (v * 255.0).round() as i32);
+    let rgb: Vec<[f32; 3]> = (0..w * h)
+        .map(|p| {
+            let (x, y) = ((p % w) as f64, (p / w) as f64);
+            let glow = (1.0 - (x - 60.0).hypot(y - 40.0) / 36.0).max(0.0).powi(3);
+            [0.02, 0.2, 0.6].map(|k| ((1.0 - k * glow) * 255.0).round() as f32 / 255.0)
+        })
+        .collect();
+    let inks: Vec<f32> = (0..6).map(|i| 0.4 + 0.12 * i as f32).collect();
+    let (drawn, _) = merged_at(&rgb, w, h, &inks, 0.5 / 255.0);
+    let page = (0..w * h).filter(|&p| rgb[p] == [1.0; 3]);
+    let off = page.filter(|&p| level(drawn[p]) != [255; 3]).count();
+    assert_eq!(off, 0, "{:?}", drawn[0]);
+}
+
+/// What a codec leaves in a small shape is not shading: ripples of its blocks in all channels,
+/// and the colour of a larger block a shade off. A disc like that is one flat colour.
+#[test]
+fn noise_in_a_small_shape_is_not_shading() {
+    let (w, h) = (48usize, 48usize);
+    for seed in 0..8usize {
+        let noise = |i: usize, k: usize| {
+            let mut s = (i * 7919 + k * 104_729 + seed * 1_299_709) as u32 | 1;
+            s ^= s << 13;
+            s ^= s >> 17;
+            s ^= s << 5;
+            f64::from(s % 2001) / 1000.0 - 1.0
         };
-        assert!(right, "{steps} steps: {regions} regions");
-        assert!((drawn[0][0] - rgb[0][0]).abs() < 0.6 / 255.0);
-        assert!((drawn[w - 1][0] - rgb[w - 1][0]).abs() < 0.6 / 255.0);
+        let rgb: Vec<[f32; 3]> = (0..w * h)
+            .map(|p| {
+                let (x, y) = ((p % w) as f64, (p / w) as f64);
+                let inside = (11.5 - (x - 23.0).hypot(y - 24.0)).clamp(0.0, 1.0);
+                let ripple = 6.0 * ((x * 0.8).cos() + (y * 0.8).cos());
+                let light = ripple * noise(p / w / 8 * 6 + p % w / 8, 0);
+                let blue = 48.0 * noise(p / w / 16 * 3 + p % w / 16, 1);
+                let disc = [252.0 + light, 234.0 + light, 43.0 + light + blue];
+                disc.map(|c| {
+                    let v = 40.0 + light + (c - 40.0 - light) * inside;
+                    v.round().clamp(0.0, 255.0) as f32 / 255.0
+                })
+            })
+            .collect();
+        let (_, fills) = merged_at(&rgb, w, h, &[40.0 / 255.0, 0.72], 3.3 / 255.0);
+        assert!(fills.iter().all(|f| !f.is_gradient()), "{seed}: {fills:?}");
+    }
+}
+
+/// A few pixels that no colour explains do not buy a shape, however far off they are: written
+/// out as they are they cost less. Each used to count for its full misfit, thousands of nats,
+/// and a colour that missed them all by a little less paid for itself. (The half covered pixels
+/// round the disc of `bindings/contract/tiny.png` came back as a sliver of a red of their own.)
+/// As many of one colour are a shape.
+#[test]
+fn strays_do_not_buy_a_shape() {
+    let (w, h) = (128usize, 128usize);
+    for (strays, want) in [([150, 114, 174, 126, 162, 138], 2), ([150; 6], 3)] {
+        let rgb = (0..w * h).map(|p| {
+            let (x, y) = (p % w, p / w);
+            let v = match () {
+                _ if !(20..108).contains(&x) || !(30..90).contains(&y) => 255,
+                _ if (60..66).contains(&x) && y == 60 => strays[x - 60],
+                _ => 102,
+            };
+            [v as f32 / 255.0; 3]
+        });
+        let rgb: Vec<[f32; 3]> = rgb.collect();
+        let (_, fills) = merged(&rgb, w, h, &[0.4, 1.0]);
+        assert_eq!(fills, want, "{strays:?}");
     }
 }

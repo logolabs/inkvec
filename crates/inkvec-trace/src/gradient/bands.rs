@@ -15,7 +15,9 @@
 use super::*;
 use crate::color::Palette;
 
+mod colours;
 mod recut;
+mod share;
 
 // ---------------------------------------------------------------------------------------
 // Band merging
@@ -427,6 +429,13 @@ fn merge_bands_budgeted(
         lambda,
         pure,
         partner,
+        spoilt: if sigma_noise > crate::coverage::NOISE_FLOOR {
+            let steps = crate::color::plateaus::step_distance(rgb, w, h);
+            let reach = crate::color::plateaus::REACH;
+            steps.iter().map(|&d| d <= reach).collect()
+        } else {
+            Vec::new()
+        },
     };
 
     // 2. Per-component fits. `group[p]` is the current component of pixel `p`.
@@ -473,6 +482,8 @@ fn merge_bands_budgeted(
     merge.run(&live);
     // 4. Cut the smooth areas again where whole bands could not make their gradients.
     recut::recut(&mut merge);
+    share::share(&mut merge, same_class);
+    colours::settle(&mut merge);
 
     if let Some(win) = debug::window() {
         merge.dump(win);
@@ -620,6 +631,10 @@ struct UnionFitter<'a> {
     pure: Vec<bool>,
     /// Per pixel: the pixels whose inks it is a blend towards ([`blend_partners`]).
     partner: Vec<[u32; PARTNERS]>,
+    /// Per pixel of a damaged intake: whether the damage of a colour step reaches it
+    /// ([`crate::color::plateaus`]). Empty on a clean one.
+    /// Empty on a clean one.
+    spoilt: Vec<bool>,
 }
 
 impl UnionFitter<'_> {
@@ -1390,10 +1405,14 @@ impl Agglomeration<'_> {
             // its palette label and joins that label's pooled flat fill, as a thin flat
             // component does; below it (every image in the benchmark sets) nothing changes.
             let can_mint = out.len() < crate::regions::MAX_FACES;
+            // What the re-cut made has a fill of its own already, and no palette entry says
+            // what it is: the clear gap between the hair and the sleeve of
+            // `noto-emoji/emoji_u1f481_1f3fb` took the sleeve's, and was drawn white.
             let own_colour = !fits[c].model.is_gradient()
                 && can_mint
-                && interior_count(&members[c], w, h, |p| group[p] == c as u32)
-                    >= MIN_GRADIENT_PIXELS;
+                && (c >= self.adj.len()
+                    || interior_count(&members[c], w, h, |p| group[p] == c as u32)
+                        >= MIN_GRADIENT_PIXELS);
             let minted = can_mint && (fits[c].model.is_gradient() || own_colour);
             if minted {
                 let id = out.len() as u16;

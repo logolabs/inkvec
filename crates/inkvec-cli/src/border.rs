@@ -123,7 +123,7 @@ pub(crate) fn pad(img: &Rgba) -> Rgba {
 ///
 /// `None`, leaving the caller to trace the unpadded raster, when the document holds
 /// anything else that carries coordinates: `<use>`, `<symbol>`, `<image>`, `<text>`,
-/// `<pattern>`, `<mask>`, `<clipPath>`, `<polygon>`, `<polyline>`, `<filter>`, any other
+/// `<pattern>`, `<mask>`, `<polygon>`, `<polyline>`, `<filter>`, any other
 /// `transform`, a shape inside `<defs>` (symbol geometry, in its own coordinates), a header
 /// that is not the emitter's, or path data that does not parse.
 pub(crate) fn crop(svg: &str, w: usize, h: usize) -> Option<String> {
@@ -172,7 +172,7 @@ pub(crate) fn crop(svg: &str, w: usize, h: usize) -> Option<String> {
                 }
                 Some(tag.to_string())
             }
-            "g" | "stop" | "title" | "desc" | "metadata" => {
+            "g" | "clipPath" | "stop" | "title" | "desc" | "metadata" => {
                 if attr(tag, "transform").is_some() {
                     None
                 } else {

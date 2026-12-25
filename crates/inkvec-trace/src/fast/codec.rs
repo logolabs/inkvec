@@ -35,6 +35,13 @@
 //! 3. **Thin variants**: [`super::faces::RunLabels::merge_same_inks`] at the soft floor for
 //!    thin components, as in Fast.
 //!
+//! 4. **Borders** ([`border_by_brightness`]): the codec keeps brightness at full resolution
+//!    and colour at half, so over a border the colour bleeds and the brightness does not. A
+//!    pixel beside a border goes to the ink its brightness is nearer. Judged by colour, the
+//!    tips of `synthetic/prim_star5` ended 4 px early. On the gate's icons as JPEGs, -2 %
+//!    colour error and -3 % distance between edges on the 217 without gradients, -3 % and none
+//!    on the 29 with.
+//!
 //! The labels come back as palette indices; the palette itself is not changed, so an ink
 //! nothing is labelled with any more simply draws no face.
 //!
@@ -54,6 +61,15 @@ use crate::Palette;
 /// `turning_gap` −36.57 %, `ratio_gap` −11.89 %, geom −3.73 %. No sweep of this value.
 pub(crate) const CODEC_VARIANT_LEVELS: f32 = 8.0;
 
+/// Least difference in brightness between two inks for the border between them to be read from
+/// it: three times the noise measured within a pixel of a border (`crate::evidence`'s
+/// `LUMA_MIN_CONTRAST`).
+const LEAST_CONTRAST: f32 = 0.1;
+/// How far a pixel's chroma may be from its two inks' blend, unless they are farther apart.
+const BLEED: f32 = 26.0 / 255.0;
+/// How far a border may move, px.
+const BORDER_REACH: usize = 4;
+
 /// Take the codec's variants, halos and thin variants out of the palette labels `labels` of
 /// `img` (only its size is read), `rgb` being the image over white and `pal` the palette they index; nothing when
 /// `alpha` (the source's, when known) holds a pixel below [`crate::native::OPAQUE`], as the
@@ -64,13 +80,14 @@ pub(crate) fn clean_labels(
     img: &crate::Rgba,
     rgb: &[[f32; 3]],
     pal: &Palette,
+    known: usize,
     alpha: Option<&[f32]>,
 ) {
     if alpha.is_some_and(|a| a.iter().any(|&v| v < crate::native::OPAQUE)) {
         return;
     }
     let (w, h) = (img.width, img.height);
-    let to = variant_map(pal);
+    let to = variant_map(pal, known);
     let variants = to
         .iter()
         .enumerate()
@@ -92,19 +109,88 @@ pub(crate) fn clean_labels(
     for l in labels.iter_mut() {
         *l = face_color[*l as usize] as u16;
     }
+    let moved = border_by_brightness(labels, rgb, pal, w, h);
     crate::diag!(
         "slivers",
-        "lossy intake: {variants} codec variants, {} halos and {} halo specks given back",
+        "lossy intake: {variants} codec variants, {} halos and {} halo specks given back, {moved} \
+         border pixels moved",
         halos.0,
         halos.1
     );
 }
 
+/// Give every pixel beside a border to the ink on the other side where its brightness is
+/// nearer that one's, and go on from there, up to [`BORDER_REACH`] pixels (module docs, step
+/// 4). Returns how many pixels changed ink.
+fn border_by_brightness(
+    labels: &mut [u16],
+    rgb: &[[f32; 3]],
+    pal: &Palette,
+    w: usize,
+    h: usize,
+) -> usize {
+    let ycc = |c: [f32; 3]| faces::halos_ycc([c[0], c[1], c[2], 1.0]);
+    let inks: Vec<[f32; 3]> = pal.rgb.iter().map(|&c| ycc(c)).collect();
+    let beside = |p: usize| {
+        let (x, y) = (p % w, p / w);
+        [
+            (x > 0).then(|| p - 1),
+            (x + 1 < w).then(|| p + 1),
+            (y > 0).then(|| p - w),
+            (y + 1 < h).then(|| p + w),
+        ]
+    };
+    // How far the pixel's brightness is from the other ink `b`'s, of the way to its own `a`'s:
+    // `None` where that does not say, or where its colour is no blend of the two.
+    let share = |here: [f32; 3], a: [f32; 3], b: [f32; 3]| {
+        let contrast = a[0] - b[0];
+        let t = ((here[0] - b[0]) / contrast).max(0.0);
+        let (mut off, mut apart) = (0.0f32, 0.0f32);
+        for k in 1..3 {
+            off += (here[k] - b[k] - t * (a[k] - b[k])).powi(2);
+            apart += (a[k] - b[k]).powi(2);
+        }
+        let blend = off <= apart.max(BLEED * BLEED);
+        (contrast.abs() >= LEAST_CONTRAST && t < 0.5 && blend).then_some(t)
+    };
+    let mut moved = 0;
+    let mut look: Vec<usize> = (0..labels.len()).collect();
+    for _ in 0..BORDER_REACH {
+        let mut moves: Vec<(usize, u16)> = Vec::new();
+        for &p in &look {
+            let own = labels[p];
+            let others = beside(p).into_iter().flatten().map(|q| labels[q]);
+            let mut best = (f32::INFINITY, own);
+            for l in others.filter(|&l| l != own) {
+                let (Some(&a), Some(&b)) = (inks.get(own as usize), inks.get(l as usize)) else {
+                    continue;
+                };
+                if let Some(t) = share(ycc(rgb[p]), a, b).filter(|&t| t < best.0) {
+                    best = (t, l);
+                }
+            }
+            if best.1 != own {
+                moves.push((p, best.1));
+            }
+        }
+        for &(p, l) in &moves {
+            labels[p] = l;
+        }
+        moved += moves.len();
+        look = moves.iter().flat_map(|m| beside(m.0)).flatten().collect();
+        look.extend(moves.iter().map(|m| m.0));
+        look.sort_unstable();
+        look.dedup();
+    }
+    moved
+}
+
 /// For each ink of `pal`, the ink it is ([`CODEC_VARIANT_LEVELS`], module docs, step 1):
 /// itself, or the heaviest ink before it (by weight, ties to the lower index) that is not a
 /// variant itself and lies within reach. One pass in descending weight, so a chain of
-/// variants maps to its heaviest member, never through a variant.
-pub(crate) fn variant_map(pal: &Palette) -> Vec<u16> {
+/// variants maps to its heaviest member, never through a variant. The first `known` inks
+/// ([`crate::color::plateaus`]) are nobody's variants, and come before the heaviest.
+pub(crate) fn variant_map(pal: &Palette, known: usize) -> Vec<u16> {
     let n = pal.rgb.len();
     let ycc = |c: [f32; 3]| faces::halos_ycc([c[0], c[1], c[2], 1.0]);
     let reach = CODEC_VARIANT_LEVELS / 255.0;
@@ -114,10 +200,12 @@ pub(crate) fn variant_map(pal: &Palette) -> Vec<u16> {
             pal.weight.get(a).copied().unwrap_or(0.0),
             pal.weight.get(b).copied().unwrap_or(0.0),
         );
-        wb.total_cmp(&wa).then(a.cmp(&b))
+        ((b < known).cmp(&(a < known)))
+            .then(wb.total_cmp(&wa))
+            .then(a.cmp(&b))
     });
     let mut to: Vec<u16> = (0..n as u16).collect();
-    for (i, &v) in order.iter().enumerate() {
+    for (i, &v) in order.iter().enumerate().skip(known) {
         let cv = ycc(pal.rgb[v]);
         for &a in &order[..i] {
             if to[a] as usize != a {

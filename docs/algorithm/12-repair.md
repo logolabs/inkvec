@@ -10,7 +10,7 @@ per-boundary sibling), `crates/inkvec-fit/src/multimodel.rs` (`optimal_multimode
 and `optimal_multimodel_forced`, the constrained DP)
 **Entry point:** `repair_ring_crossings()` (`crates/inkvec-cli/src/rings.rs:276`)
 **Pipeline position:** after curve fitting (stage 11), before fill assignment (stage mark
-`"fills"`). Stage mark `"repair"` (`crates/inkvec-cli/src/pipeline.rs:531`).
+`"fills"`). Stage mark `"repair"` (`crates/inkvec-cli/src/pipeline.rs:534`).
 
 ## What problem this solves
 
@@ -56,7 +56,7 @@ unit the defect can be seen in at all.
 inverts" — the strongest statement in the source is that a self-crossing ring is "invalid,
 resolved arbitrarily by whichever fill rule applies, and unpleasant to edit"
 (`simple.rs:24`, restated in `crates/inkvec-fit/tests/self_intersection.rs:5-7` and in `repair_fits`'s doc,
-`crates/inkvec-cli/src/pipeline.rs:864-869`). The mechanism behind that arbitrariness is this
+`crates/inkvec-cli/src/pipeline.rs:896-901`). The mechanism behind that arbitrariness is this
 document's reading of the fill rules (SVG 1.1 §11.3), not a code comment. Since 2026-10 the
 emitter winds every ring of a compound path by its nesting depth and writes no `fill-rule`, so
 the default `nonzero` rule paints exactly what `evenodd` would; `fill-rule="evenodd"` remains
@@ -335,7 +335,7 @@ changes."
 
 ### Where repair sits in the pipeline
 
-`repair_fits` (`crates/inkvec-cli/src/pipeline.rs:861-947`), the call site itself; its doc,
+`repair_fits` (`crates/inkvec-cli/src/pipeline.rs:893-979`), the call site itself; its doc,
 verbatim (`pipeline.rs:837-842`):
 
 > "A self-crossing boundary is invisible to the objective — both curves pass through
@@ -362,6 +362,14 @@ emitted, after every other geometric transform — still holds, since repair is 
 geometric stage before mirror symmetrisation, fill assignment and emission.
 
 `--no-repair` (`args.rs:138`, `:269`, `:672`; help text `:465`) disables the stage entirely.
+
+### Right angles on JPEGs: `square_corners`
+
+The boundary solve does not run on an unrestored JPEG, and an outline read off the pixels cuts half
+a pixel from every corner, as a radius of `0.5 / (√2 − 1)` = 1.2 px does. So after the repair a
+rounded rectangle with a radius of at most `CUT_CORNER` = 1.5 px gets right angles
+(`pipeline.rs:553`). On the gate's 246 icons as JPEGs, 26 rectangles of 15 icons had a radius of 0.9
+to 1.5 px where their artists drew none, and the next larger radius was 3.0 px.
 
 ## Constants and thresholds
 

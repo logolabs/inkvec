@@ -9,7 +9,7 @@ fn mean_ink(doc: &ColorDoc, base_of: &[Option<[f32; 3]>], i: usize) -> Option<[f
     if let Some(b) = base_of.get(i).copied().flatten() {
         return Some(b);
     }
-    match doc.fill_fits.get(i).map(|f| &f.model) {
+    match doc.fill_fits.get(i).map(|f| f.model.base()) {
         Some(gradient::FillModel::Flat(c)) => Some(*c),
         Some(gradient::FillModel::Linear { c0, c1, .. })
         | Some(gradient::FillModel::Radial { c0, c1, .. }) => Some([
@@ -17,6 +17,8 @@ fn mean_ink(doc: &ColorDoc, base_of: &[Option<[f32; 3]>], i: usize) -> Option<[f
             0.5 * (c0[1] + c1[1]),
             0.5 * (c0[2] + c1[2]),
         ]),
+        // A base is never glazed.
+        Some(gradient::FillModel::Glazed { .. }) => None,
         None => doc
             .face_color
             .get(i)

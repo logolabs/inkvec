@@ -445,3 +445,52 @@ fn a_stage_run_beside_another_keeps_its_progress() {
     });
     assert!(progress::is_cancelled(&*stopped.expect_err("stopped")));
 }
+
+/// A corner that only the pixels cut is a right angle again, whichever way the outline runs, and
+/// one that was drawn round stays round.
+#[test]
+fn a_corner_cut_by_the_pixels_is_a_right_angle() {
+    let rect = |rx: f64| PrimitiveKind::RoundRect {
+        x: 10.0,
+        y: 20.0,
+        w: 40.0,
+        h: 12.0,
+        rx,
+    };
+    let near = Point::new(10.0, 24.0);
+    for forward in [true, false] {
+        let radii = [1.2, 3.0];
+        let mut fits = Fits {
+            polys: vec![],
+            lambda_scales: vec![],
+            fitted: radii
+                .map(|r| primitive_outline(&rect(r), near, forward))
+                .to_vec(),
+            prims: (radii.iter())
+                .map(|&r| {
+                    Some(PrimitiveFit {
+                        kind: rect(r),
+                        chi2: 0.0,
+                        params: 5.0,
+                    })
+                })
+                .collect(),
+            structural_baseline: None,
+            ring_times: None,
+        };
+        let round = fits.fitted[1].clone();
+        square_corners(&mut fits);
+        assert_eq!(fits.prims[0].map(|p| p.kind), Some(rect(0.0)));
+        assert_eq!(fits.prims[1].map(|p| p.kind), Some(rect(3.0)));
+        let (now, was) = (&fits.fitted[1].segments, &round.segments);
+        assert_eq!(format!("{now:?}"), format!("{was:?}"));
+        let square = &fits.fitted[0];
+        let ends: Vec<Point> = square.segments.iter().map(|s| s.end()).collect();
+        assert_eq!(ends.last(), Some(&square.start));
+        for corner in [(10.0, 20.0), (50.0, 20.0), (50.0, 32.0), (10.0, 32.0)] {
+            let at = Point::new(corner.0, corner.1);
+            assert!(ends.iter().any(|&p| (p - at).norm() < 1e-9), "{ends:?}");
+        }
+        assert_eq!(crate::seams::signed_area(&ends) > 0.0, forward);
+    }
+}

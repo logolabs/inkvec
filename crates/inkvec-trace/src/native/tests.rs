@@ -498,12 +498,9 @@ fn linear_model(c0: [f32; 3], mids: Vec<(f64, [f32; 3])>, c1: [f32; 3], len: f64
 #[test]
 fn model_stops_and_alpha_params_read_a_profile() {
     let c = [0.2f32, 0.3, 0.4];
-    assert_eq!(model_stops(&FillModel::Flat(c)), vec![(0.0, c)]);
+    assert_eq!(FillModel::Flat(c).stops(), vec![(0.0, c)]);
     let m = linear_model([0.1; 3], vec![(0.3, c)], [0.9; 3], 10.0);
-    assert_eq!(
-        model_stops(&m),
-        vec![(0.0, [0.1; 3]), (0.3, c), (1.0, [0.9; 3])]
-    );
+    assert_eq!(m.stops(), vec![(0.0, [0.1; 3]), (0.3, c), (1.0, [0.9; 3])]);
     assert_eq!(alpha_params(&FillModel::Flat(c)), 1.0);
     assert_eq!(alpha_params(&linear_model(c, vec![], c, 1.0)), 6.0);
     assert_eq!(alpha_params(&m), 8.0);
@@ -539,7 +536,7 @@ fn a_fade_over_white_composites_each_stop_at_its_own_opacity() {
         [0.64, 0.64, 0.64],
         [0.19, 0.37, 0.91],
     ];
-    let got = model_stops(&fade.over_white());
+    let got = fade.over_white().stops();
     assert_eq!(got.len(), 3);
     for ((o, g), (wo, w)) in got.iter().zip([0.0, 0.5, 1.0].iter().zip(want)) {
         assert_eq!(o, wo);
@@ -552,10 +549,7 @@ fn a_fade_over_white_composites_each_stop_at_its_own_opacity() {
         color: FillModel::Flat([0.0; 3]),
         alpha,
     };
-    let got: Vec<f32> = model_stops(&black.over_white())
-        .iter()
-        .map(|s| s.1[0])
-        .collect();
+    let got: Vec<f32> = black.over_white().stops().iter().map(|s| s.1[0]).collect();
     assert!(
         close([got[0], got[1], got[2]], [0.8, 0.4, 0.1], 1e-6),
         "{got:?}"
@@ -614,7 +608,7 @@ fn fit_colour_stops_recovers_the_colours_a_fade_was_painted_with() {
     let (rgb, alpha) = fade_fixture();
     let model = linear_model([0.0; 3], vec![(0.5, [0.5; 3])], [1.0; 3], 10.0);
     let px: Vec<usize> = (0..33).collect();
-    let got = model_stops(&fit_colour_stops(&model, &px, &rgb, &alpha, 11));
+    let got = fit_colour_stops(&model, &px, &rgb, &alpha, 11).stops();
     for (g, want) in got.iter().zip(STOPS) {
         assert!(close(g.1, want, 2e-3), "{:?} vs {want:?}", g.1);
     }
@@ -639,7 +633,7 @@ fn a_stop_no_pixel_testifies_about_is_the_fades_mean_colour() {
     alpha.push(0.0009);
     px.push(33);
     let model = linear_model([0.0; 3], vec![(0.5, [0.5; 3])], [1.0; 3], 10.0);
-    let got = model_stops(&fit_colour_stops(&model, &px, &rgb, &alpha, 11));
+    let got = fit_colour_stops(&model, &px, &rgb, &alpha, 11).stops();
     let mean = num.map(|v| (v / den) as f32);
     assert!(close(got[2].1, mean, 1e-5), "{:?} vs {mean:?}", got[2].1);
     assert!(close(got[0].1, STOPS[0], 2e-3), "{:?}", got[0].1);
@@ -762,7 +756,7 @@ fn bands_of_one_glow_become_one_fade() {
         let a = fade.alpha.color_at(x as f64, 1.5)[0];
         assert!((a - alpha[x]).abs() < 0.01, "x={x}: {a} vs {}", alpha[x]);
     }
-    for (_, c) in model_stops(&fade.color) {
+    for (_, c) in fade.color.stops() {
         assert!(close(c, s, 0.01), "{c:?}");
     }
     assert_eq!(fills[4].model, fade.over_white());
@@ -1343,7 +1337,10 @@ fn a_carved_gap_is_not_painted_over() {
     let mut labels = vec![2u16; 23];
     let mut ink = vec![0, 1, 1];
     let mixed = name_carved_paint(&labels, &rgb, &alpha, &pal, &mut ink, 2);
-    assert_eq!((&ink[..], &mixed[..]), (&[0, 1, 1][..], &[2][..]));
+    assert_eq!(ink, [0, 1, 1]);
+    // Seven of its pixels are the gap's.
+    assert_eq!(mixed, [(2, 7.0 / 23.0)]);
+    let mixed: Vec<usize> = mixed.iter().map(|m| m.0).collect();
     let mut fills = vec![gradient::flat_only([0.9; 3], 1.0); 3];
     cut_carved_gaps(&mut labels, &rgb, &alpha, &pal, &ink, &mut fills, &mixed);
     assert!(labels[..13].iter().all(|&l| l == 0) && labels[13..].iter().all(|&l| l == 2));

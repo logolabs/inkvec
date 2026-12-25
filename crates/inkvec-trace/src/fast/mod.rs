@@ -65,6 +65,7 @@ mod replay;
 mod smooth;
 
 pub(crate) use codec::clean_labels as clean_lossy_labels;
+pub(crate) use faces::halos_ycc as ycc;
 pub(crate) use front::{trace_color, trace_color_native};
 
 use crate::planar::Edge;

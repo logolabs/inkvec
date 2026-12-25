@@ -376,6 +376,7 @@ pub const PARAMS_PER_INK: f64 = 3.0;
 pub const SAME_INK_DE00: f32 = 1.5;
 pub(crate) mod distinct;
 mod mdl;
+pub(crate) mod plateaus;
 pub(crate) mod represent;
 pub(crate) mod snap;
 #[cfg(test)]
@@ -943,11 +944,22 @@ pub fn extract_palette_mdl(
     ev: PaletteEvidence,
 ) -> Palette {
     let ids = distinct::ColourIds::of_rgb(rgb);
-    extract_palette_mdl_ids(rgb, &ids, width, height, merge_distance, max_colors, ev)
+    extract_palette_mdl_ids(
+        rgb,
+        &ids,
+        width,
+        height,
+        merge_distance,
+        max_colors,
+        ev,
+        &[],
+    )
 }
 
 /// [`extract_palette_mdl`] with the image's colour ids already numbered
-/// ([`distinct::ColourIds::of_rgb`]), so the caller can share them with [`label_image_ids`].
+/// ([`distinct::ColourIds::of_rgb`]), so the caller can share them with [`label_image_ids`],
+/// and with the inks a lossy picture is `known` to hold, which come first as they are.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn extract_palette_mdl_ids(
     rgb: &[[f32; 3]],
     ids: &distinct::ColourIds,
@@ -956,9 +968,10 @@ pub(crate) fn extract_palette_mdl_ids(
     merge_distance: f32,
     max_colors: usize,
     ev: PaletteEvidence,
+    known: &[[f32; 3]],
 ) -> Palette {
     let view = mdl::ClassicView::new(rgb, ids, width, height);
-    mdl::extract(&view, merge_distance, max_colors, ev)
+    mdl::extract(&view, merge_distance, max_colors, ev, known)
 }
 
 /// The perceptual floor: is `c` within `same_ink_de00` (CIEDE2000) of the accepted ink

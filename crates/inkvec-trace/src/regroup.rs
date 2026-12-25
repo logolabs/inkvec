@@ -108,8 +108,8 @@ pub struct GroupOutcome {
 
 /// A face's gradient stops, first to last, or `None` for a flat fill.
 fn stops_of(model: &FillModel) -> Option<Vec<[f32; 3]>> {
-    match model {
-        FillModel::Flat(_) => None,
+    match model.base() {
+        FillModel::Flat(_) | FillModel::Glazed { .. } => None,
         FillModel::Linear { c0, c1, mids, .. } | FillModel::Radial { c0, c1, mids, .. } => {
             let mut v = vec![*c0];
             v.extend(mids.iter().map(|m| m.1));

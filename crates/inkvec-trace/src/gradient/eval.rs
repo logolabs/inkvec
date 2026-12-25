@@ -7,7 +7,7 @@
 //! helpers here (`radial_t_rot`, `lerp_lin`, `segment`) are shared by both paths so they
 //! cannot drift apart.
 
-use super::{eval_stops, linear_t, to_lin, to_srgb, FillModel, Interp};
+use super::{eval_stops, linear_t, to_lin, to_srgb, FillModel, Glaze, Interp};
 use inkvec_core::math::DetMath;
 
 /// `radial_t` with the rotation's `angle.sin_cos()` given (unused when `aspect` is 1).
@@ -102,14 +102,23 @@ pub(crate) struct FillEval<'a> {
     lin: Vec<[f64; 3]>,
     /// `angle.sin_cos()` of an elliptical radial model.
     sin_cos: (f64, f64),
+    under: Option<Under<'a>>,
 }
+
+/// The fill under the glazes of a glazed one, and each glaze's rotation.
+type Under<'a> = (Box<FillEval<'a>>, Vec<(f64, f64)>);
 
 impl FillModel {
     /// A [`FillEval`] of this model, for evaluating it at many positions.
     pub(crate) fn eval(&self) -> FillEval<'_> {
         let (mut lin, mut sin_cos) = (Vec::new(), (0.0, 1.0));
+        let mut under = None;
         match self {
             FillModel::Flat(_) => {}
+            FillModel::Glazed { base, glazes } => {
+                let turns = glazes.iter().map(Glaze::sin_cos).collect();
+                under = Some((Box::new(base.eval()), turns));
+            }
             FillModel::Linear {
                 c0,
                 c1,
@@ -140,11 +149,23 @@ impl FillModel {
             model: self,
             lin,
             sin_cos,
+            under,
         }
     }
 }
 
 impl FillEval<'_> {
+    /// How many glazes are blended in at a position: neither clear there nor solid.
+    pub(super) fn blends_at(&self, x: f64, y: f64) -> usize {
+        let Some((_, turns)) = &self.under else {
+            return 0;
+        };
+        let layers = self.model.glazes().iter().zip(turns);
+        layers
+            .filter(|(g, &t)| (1e-3..0.999).contains(&g.opacity_at(x, y, t)))
+            .count()
+    }
+
     /// The gradient coordinate at a pixel-centre position; see [`FillModel::t_at`].
     ///
     /// The same value bit for bit, with an ellipse's `angle.sin_cos()` taken once here
@@ -153,6 +174,7 @@ impl FillEval<'_> {
     pub(crate) fn t_at(&self, x: f64, y: f64) -> f64 {
         match *self.model {
             FillModel::Flat(_) => 0.0,
+            FillModel::Glazed { .. } => self.under.as_ref().map_or(0.0, |u| u.0.t_at(x, y)),
             FillModel::Linear { p0, p1, .. } => linear_t(x, y, p0, p1),
             FillModel::Radial { c, r, aspect, .. } => {
                 radial_t_rot(x, y, c, r, aspect, self.sin_cos)
@@ -165,6 +187,13 @@ impl FillEval<'_> {
     pub(crate) fn color_at(&self, x: f64, y: f64) -> [f32; 3] {
         let (t, c0, mids, c1, interp) = match *self.model {
             FillModel::Flat(c) => return c,
+            FillModel::Glazed { ref glazes, .. } => {
+                let Some((base, turns)) = &self.under else {
+                    return self.model.color_at(x, y);
+                };
+                let layers = glazes.iter().zip(turns);
+                return layers.fold(base.color_at(x, y), |c, (g, &t)| g.over(c, x, y, t));
+            }
             FillModel::Linear {
                 p0,
                 p1,

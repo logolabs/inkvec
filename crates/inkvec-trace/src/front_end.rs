@@ -156,7 +156,8 @@ impl IntakeGates {
 }
 
 /// Stages 2 and 3 of the Quality pipeline: the MDL palette, then the nearest ink per
-/// pixel. Marks `palette` on `sw` and opens `labels`.
+/// pixel; and on a lossy intake what the codec left alone, whose colours the palette takes
+/// first ([`color::plateaus`]). Marks `palette` on `sw` and opens `labels`.
 pub(crate) fn quality_palette_and_labels(
     img: &Rgba,
     rgb: &[[f32; 3]],
@@ -164,7 +165,9 @@ pub(crate) fn quality_palette_and_labels(
     sigma_noise: f64,
     gates: &IntakeGates,
     sw: &mut Stopwatch,
-) -> (Palette, Vec<u16>) {
+) -> (Palette, Vec<u16>, Option<color::plateaus::Plateaus>) {
+    let lossy = opts.lossy_intake && !opts.restored;
+    let plateaus = lossy.then(|| color::plateaus::Plateaus::of(rgb, img.width, img.height));
     // The image's distinct colours, numbered once for the palette and the labels.
     let ids = color::distinct::ColourIds::of_rgb(rgb);
     let pal = color::extract_palette_mdl_ids(
@@ -180,13 +183,14 @@ pub(crate) fn quality_palette_and_labels(
             noise_sigmas: gates.noise_sigmas,
             same_ink_de00: gates.same_ink_de00,
         },
+        plateaus.as_ref().map_or(&[], |p| &p.colours),
     );
     sw.mark("palette");
     progress::note(|| format!("{} inks", pal.colors.len()));
     progress::begin("labels");
     let labels = color::label_image_ids(rgb, &ids, &pal);
     drop(ids);
-    (pal, labels)
+    (pal, labels, plateaus)
 }
 
 /// The `INKVEC_LOSSY_REGULARIZE` experiment: re-label a lossy intake with

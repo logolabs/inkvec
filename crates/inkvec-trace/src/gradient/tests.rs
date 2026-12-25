@@ -1040,3 +1040,47 @@ fn a_far_ellipse_is_a_linear_gradient() {
     assert!(!on(&square, radial((163.0, 9.3), 190.0, 1.0, 0.0)));
     assert!(!on(&ring, radial((48.0, 48.0), 40.0, 1.0, 0.0)));
 }
+
+/// A ramp's average colour may be found nowhere near a border: dark hair with a highlight at
+/// its far end, against skin. The pixels of the border lie between the two colours that meet
+/// there, however much further apart the averages are.
+#[test]
+fn a_border_is_unmixed_against_the_colours_that_meet_there() {
+    let skin = FillModel::Flat([0.7, 0.5, 0.4]);
+    let hair = FillModel::Linear {
+        p0: (0.0, 0.0),
+        p1: (50.0, 0.0),
+        c0: [0.5, 0.35, 0.3],
+        c1: [0.05, 0.0, 0.0],
+        interp: Interp::Srgb,
+        mids: vec![],
+    };
+    let far = |c: [f32; 3]| {
+        (0..3)
+            .map(|k| (c[k] - [0.7, 0.5, 0.4][k]).powi(2))
+            .sum::<f32>()
+    };
+    assert!(far(hair.representative()) > far(hair.color_at(0.0, 0.0)));
+    let (_, b, _) = unmix_pair(&skin, &hair, 0.0, 0.0);
+    assert_eq!(b, hair.color_at(0.0, 0.0));
+}
+
+/// A layer that lights one side of a shape is a sliver of a huge ellipse. Written with the
+/// digits a round one needs, `scale(1 0.0008)` was off by 6 % of the ramp.
+#[test]
+fn a_long_ellipse_is_written_with_the_digits_it_needs() {
+    let transform = |aspect: f64| svg::squash((3.0, 4.0), aspect, 0.123_456_7);
+    assert!(transform(8.0).contains("rotate(7.07) scale(1 0.1250)"));
+    for aspect in [11.0, 97.0, 1234.5] {
+        let t = transform(aspect);
+        let number = |after: &str| -> f64 {
+            let from = t.find(after).unwrap() + after.len();
+            t[from..from + t[from..].find(')').unwrap()]
+                .parse()
+                .unwrap()
+        };
+        assert!((number("scale(1 ") * aspect - 1.0).abs() < 1e-3, "{t}");
+        let turned = number("rotate(").to_radians() - 0.123_456_7;
+        assert!((aspect * turned).abs() < 2e-3, "{t}");
+    }
+}

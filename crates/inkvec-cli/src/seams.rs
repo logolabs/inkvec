@@ -223,7 +223,7 @@ fn ring_distance(q: Point, r: &[Point]) -> f64 {
 
 /// The signed shoelace area of a closed polygon, px²: `Σ_k (x_k·y_(k+1) - x_(k+1)·y_k) / 2`.
 /// Its sign gives the ring's winding, which fixes which side of each edge is the face's.
-fn signed_area(r: &[Point]) -> f64 {
+pub(crate) fn signed_area(r: &[Point]) -> f64 {
     let n = r.len();
     (0..n)
         .map(|k| {
@@ -348,6 +348,12 @@ const PROBES: [f64; 7] = [0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875];
 /// `b_i`, and the move is accepted when that has a non-negative outward component at every
 /// probe. The mitred inner points are `delta·(n_a + n_b)/(1 + n_a·n_b)`, the point `delta`
 /// from both adjacent legs (see [`displace_run`]).
+///
+/// An end that stays is a junction. The other end's move alone would fade along the whole
+/// curve, to a sixth of itself three quarters of the way: over 130 px of hair on
+/// `noto-emoji/emoji_u1f468_1f3ff_200d_1f393` the page showed through the last forty. So the
+/// inner control point beside a junction moves too, by the `4/3·delta` of [`bulge`] or as far
+/// as leaves the junction no steeper than a taper does.
 fn move_cubic(
     q: [Point; 4],
     ds: Point,
@@ -366,10 +372,26 @@ fn move_cubic(
         let (_, tan) = cubic_at(q, t);
         tan.is_none_or(|tn| dot(m, normal(tn)) >= 0.0)
     };
+    // The curve with its inner control points moved by `m1` and `m2`, those beside a junction
+    // by its bow first.
+    let bow = |end: Point, a: Point, b: Point| {
+        let far = (4.0 / 3.0 * delta).min(a.dist(b) / TAPER);
+        let stays = end.x == 0.0 && end.y == 0.0;
+        unit(sub(b, a))
+            .filter(|_| stays)
+            .map(|t| scale(normal(t), far))
+    };
+    let bows = (bow(ds, q[0], q[1]), bow(de, q[2], q[3]));
+    let moved = |m1: Point, m2: Point| {
+        let bowed = (bows.0.unwrap_or(m1), bows.1.unwrap_or(m2));
+        let fits = |m: &(Point, Point)| PROBES.iter().all(|&t| outward(ds, m.0, m.1, de, t));
+        let (m1, m2) = [bowed, (m1, m2)].into_iter().find(fits)?;
+        Some(Segment::Cubic(add(q[1], m1), add(q[2], m2), add(q[3], de)))
+    };
     let (t0, t1) = (cubic_at(q, 0.0).1, cubic_at(q, 1.0).1);
     let gentle = matches!((t0, t1), (Some(a), Some(b)) if dot(a, b) >= 0.5);
-    if gentle && PROBES.iter().all(|&t| outward(ds, ds, de, de, t)) {
-        return Some(Segment::Cubic(add(q[1], ds), add(q[2], de), add(q[3], de)));
+    if let Some(moved) = gentle.then(|| moved(ds, de)).flatten() {
+        return Some(moved);
     }
     let legs = [
         unit(sub(q[1], q[0])),
@@ -383,11 +405,7 @@ fn move_cubic(
         let (na, nb) = (normal(a), normal(b));
         scale(add(na, nb), delta / (1.0 + dot(na, nb)).max(0.5))
     };
-    let (d1, d2) = (mitre(l1, l2), mitre(l2, l3));
-    PROBES
-        .iter()
-        .all(|&t| outward(ds, d1, d2, de, t))
-        .then(|| Segment::Cubic(add(q[1], d1), add(q[2], d2), add(q[3], de)))
+    moved(mitre(l1, l2), mitre(l2, l3))
 }
 
 /// An arc starting at `a` with its ends moved by `ds` and `de`: the concentric arc, both
@@ -571,7 +589,9 @@ fn bulge(a: Point, seg: &Segment, r: f64, normal: &dyn Fn(Point) -> Point) -> Op
 /// straight span at either end of the run gains a vertex a few reaches in from the
 /// junction, so it reaches full depth there rather than only at its far end: a spoke of a
 /// pie tapers over six pixels, not fifty. Only where the upper face is thick enough there
-/// to hide it.
+/// to hide it; one that comes to a point at the junction is so further in, and the taper is
+/// twice as long or four times. (Along the flat side of a lens, 212 px on
+/// `noto-emoji/emoji_u1f468_1f3ff_200d_1f393`, the page showed from end to end.)
 fn spans(
     paths: &[FittedPath],
     delta: f64,
@@ -583,9 +603,18 @@ fn spans(
     for (i, p) in paths.iter().enumerate() {
         segs.extend(p.segments.iter().map(|s| (s.clone(), i)));
     }
-    let taper = TAPER * delta;
-    let hidden_at = |at: Point, along: Point| {
-        unit(along).is_some_and(|t| inside_u(add(at, scale(normal(t), delta + CLEARANCE))))
+    // Where the taper off the junction `j` ends on the straight way to `far`, `side` being
+    // the way out from it. Halfway there it is half as far out.
+    let knee = |j: Point, far: Point, side: Point| {
+        let (l, along) = (j.dist(far), unit(sub(far, j))?);
+        let hides = |t: f64, out: f64| {
+            let at = add(j, scale(along, t));
+            inside_u(add(at, scale(side, out + CLEARANCE)))
+        };
+        std::iter::successors(Some(TAPER * delta), |t| Some(2.0 * t))
+            .take_while(|t| l > 3.0 * t)
+            .find(|t| hides(*t, delta) && hides(0.5 * t, 0.5 * delta))
+            .map(|t| add(j, scale(along, t)))
     };
     if let Some(&(Segment::Line(p), e)) = segs.last() {
         let a = if segs.len() >= 2 {
@@ -593,17 +622,13 @@ fn spans(
         } else {
             j0
         };
-        let l = a.dist(p);
-        let at = add(p, scale(sub(a, p), taper / l.max(1e-9)));
-        if l > 3.0 * taper && hidden_at(at, sub(p, a)) {
+        if let Some(at) = unit(sub(p, a)).and_then(|t| knee(p, a, normal(t))) {
             let n = segs.len();
             segs.insert(n - 1, (Segment::Line(at), e));
         }
     }
     if let Some(&(Segment::Line(p), e)) = segs.first() {
-        let l = j0.dist(p);
-        let at = add(j0, scale(sub(p, j0), taper / l.max(1e-9)));
-        if l > 3.0 * taper && hidden_at(at, sub(p, j0)) {
+        if let Some(at) = unit(sub(p, j0)).and_then(|t| knee(j0, p, normal(t))) {
             segs.insert(0, (Segment::Line(at), e));
         }
     }
@@ -619,8 +644,8 @@ fn spans(
 /// against the upper and the lower face.
 ///
 /// Each span first gets its own reach: the full `delta`, half of it, or nothing, the
-/// largest for which a point that far out plus [`CLEARANCE`] from its middle is still in
-/// the upper face. Each interior vertex then moves along the mitre of the two spans'
+/// largest for which its middle, moved, is still [`CLEARANCE`] inside the upper face. Each
+/// interior vertex then moves along the mitre of the two spans'
 /// normals `n1`, `n2`: the point at distance `a` from both offset lines is
 /// `a·(n1 + n2)/(1 + n1·n2)`, with the denominator floored at 0.5 so a sharp corner moves
 /// at most `2a`; `a` is the smaller of the two spans' reaches, halved or dropped if the
@@ -664,9 +689,12 @@ fn displace_run(
             let Some((mid, t)) = midpoint(verts[i], &segs[i].0) else {
                 return 0.0;
             };
+            // A line off a junction is only half as far out at its middle.
+            let tapers = (i == 0 || i + 1 == m) && matches!(segs[i].0, Segment::Line(_));
+            let share = if tapers { 0.5 } else { 1.0 };
             [delta, 0.5 * delta]
                 .into_iter()
-                .find(|&a| inside_u(add(mid, scale(normal(t), a + CLEARANCE))))
+                .find(|&a| inside_u(add(mid, scale(normal(t), share * a + CLEARANCE))))
                 .unwrap_or(0.0)
         })
         .collect();
@@ -708,6 +736,21 @@ fn displace_run(
         out[i].start = prev_end;
     }
     Some(out)
+}
+
+/// [`displace_run`] by `delta`, or by half of it where nothing in the run can move so far: a
+/// straight edge between two junctions may be too short for two full tapers, or its cover too
+/// thin.
+fn displace_or_half(
+    paths: &[FittedPath],
+    sgn: f64,
+    delta: f64,
+    inside_u: &dyn Fn(Point) -> bool,
+    inside_v: &dyn Fn(Point) -> bool,
+) -> Option<Vec<FittedPath>> {
+    [delta, 0.5 * delta]
+        .into_iter()
+        .find_map(|d| displace_run(paths, sgn, d, inside_u, inside_v))
 }
 
 /// How a span of a run is held back from the move the others make.
@@ -861,7 +904,7 @@ impl<'a> Underlap<'a> {
     /// across it when that face `u` is the edge's only other owner, may be reached under, is
     /// painted later, is not already above `v`'s paint, and the pair's seam would show
     /// ([`FAINT_SEAM`]). Maximal runs of consecutive edges with the same `u` are moved
-    /// together by [`displace_run`].
+    /// together by [`displace_or_half`].
     pub(crate) fn face(&self, v: usize, above: &dyn Fn(usize) -> bool) -> Overrides {
         let (f, owners, delta) = (self.faces, &self.owners, self.delta);
         let mut out = Overrides::new();
@@ -918,7 +961,7 @@ impl<'a> Underlap<'a> {
                 let inside_v = |q: Point| {
                     point_in_ring(q, &fine_v) && ring_distance(q, &fine_v) > 2.0 * FLAT_TOL
                 };
-                let moved = displace_run(&paths, area.signum(), delta, &inside_u, &inside_v);
+                let moved = displace_or_half(&paths, area.signum(), delta, &inside_u, &inside_v);
                 for (&p, path) in positions.iter().zip(moved.into_iter().flatten()) {
                     out.insert((v, ring[p].0), path);
                 }
@@ -956,6 +999,77 @@ mod tests {
         assert!(ends[0].dist(Point::new(4.5, 6.0)) < 1e-9, "{ends:?}");
         assert!(ends[1].dist(Point::new(4.5, 34.0)) < 1e-9, "{ends:?}");
         assert!(ends[2].dist(Point::new(4.0, 40.0)) < 1e-9, "{ends:?}");
+    }
+
+    /// A straight edge between two junctions too short for two full tapers reaches half as
+    /// far with tapers half as long. For a while it did not move at all, and the page showed
+    /// along every straight border of 9 to 18 px (`synthetic/mosaic_grid6`, 128 px).
+    #[test]
+    fn a_short_straight_edge_moves_half_as_far() {
+        let shared = line_path(Point::new(4.0, 0.0), Point::new(4.0, 15.0));
+        let inside_u = |q: Point| q.x > 4.0 && q.x < 8.0 && q.y > 0.0 && q.y < 15.0;
+        let inside_v = |q: Point| q.x > 0.0 && q.x < 4.0 && q.y > 0.0 && q.y < 15.0;
+        let moved = displace_or_half(&[shared], 1.0, 0.5, &inside_u, &inside_v).unwrap();
+        let ends: Vec<Point> = moved[0].segments.iter().map(|s| s.end()).collect();
+        let want = [(4.25, 3.0), (4.25, 12.0), (4.0, 15.0)].map(|(x, y)| Point::new(x, y));
+        assert_eq!(ends.len(), 3, "{ends:?}");
+        assert!(
+            ends.iter().zip(want).all(|(a, b)| a.dist(b) < 1e-9),
+            "{ends:?}"
+        );
+    }
+
+    /// Under a cover that comes to a point at both junctions the tapers are longer: the first
+    /// 6 px of this one are too thin to hide anything, and the edge used to stay where it was.
+    #[test]
+    fn a_straight_edge_moves_under_a_lens() {
+        let shared = line_path(Point::new(0.0, 0.0), Point::new(0.0, 200.0));
+        let thick = |y: f64| 0.15 * y.min(200.0 - y);
+        let inside_u = |q: Point| q.x > 0.0 && q.x < thick(q.y);
+        let inside_v = |q: Point| q.x < 0.0 && q.y > 0.0 && q.y < 200.0;
+        let moved = displace_run(&[shared], 1.0, 0.5, &inside_u, &inside_v).unwrap();
+        let ends: Vec<Point> = moved[0].segments.iter().map(|s| s.end()).collect();
+        let want = [(0.5, 12.0), (0.5, 188.0), (0.0, 200.0)].map(|(x, y)| Point::new(x, y));
+        assert_eq!(ends.len(), 3, "{ends:?}");
+        assert!(
+            ends.iter().zip(want).all(|(a, b)| a.dist(b) < 1e-9),
+            "{ends:?}"
+        );
+    }
+
+    /// A curve that ends in a junction is out at full reach until near it, not only where it
+    /// begins. The page showed through along the last third of such curves.
+    #[test]
+    fn a_curve_into_a_junction_keeps_its_reach() {
+        let at = |x: f64, y: f64| Point::new(x, y);
+        let q = [at(0.0, 0.0), at(0.0, 40.0), at(8.0, 80.0), at(20.0, 120.0)];
+        let normal = |t: Point| Point::new(t.y, -t.x);
+        let reach = |ds: Point, de: Point, t: f64| {
+            let Some(Segment::Cubic(c1, c2, p)) = move_cubic(q, ds, de, 0.5, &normal) else {
+                panic!("it can move");
+            };
+            let (was, tan) = cubic_at(q, t);
+            let (is, _) = cubic_at([add(q[0], ds), c1, c2, p], t);
+            dot(sub(is, was), normal(tan.unwrap()))
+        };
+        let zero = at(0.0, 0.0);
+        let (out0, out1) = (
+            at(0.5, 0.0),
+            scale(normal(unit(at(12.0, 40.0)).unwrap()), 0.5),
+        );
+        for t in [0.25, 0.5, 0.75] {
+            for r in [reach(out0, zero, t), reach(zero, out1, t)] {
+                assert!((0.35..0.55).contains(&r), "{r} at {t}");
+            }
+        }
+        // As steep as a taper at the most, off a short leg too.
+        let short = [q[0], q[1], at(18.8, 116.0), q[3]];
+        let moved = move_cubic(short, out0, zero, 0.5, &normal);
+        let Some(Segment::Cubic(_, c2, p)) = moved else {
+            panic!("it can move")
+        };
+        assert_eq!(p, q[3]);
+        assert!(c2.dist(short[2]) <= short[2].dist(p) / TAPER + 1e-9);
     }
 
     /// A face too thin to hide the reach is left alone.

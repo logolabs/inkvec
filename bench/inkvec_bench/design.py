@@ -19,6 +19,8 @@ reflected, arcs in endpoint form), and `<rect>`, `<circle>`, `<ellipse>`, `<line
 rounded corners quarter arcs, a circle or an ellipse four quarter arcs starting at its
 rightmost point, as an editor shows them). Transforms are applied; paint (fill, stroke,
 stroke-width, fill-rule, colour) is inherited down the tree, from attributes and `style`.
+A group that clips page-sized rectangles to an outline is one element, that outline with the
+rectangles' paints: how the tracer writes see-through gradients laid over one another.
 Coordinates are mapped to the canvas the gate renders (`render.fit_viewbox`: the viewBox
 centred in a square of its longer side), in units of that side, so a 24-unit icon and its
 512 px trace read on one scale. A **node** is an on-curve point (each segment's start, and
@@ -86,6 +88,9 @@ Numbers
                [|difference|]
 Paint and layers
 * `colours`    distinct paint colours (flat fills and strokes, gradient stops) [|ln ratio|]
+* `gradients`  distinct gradients something is painted with: kind, geometry and stops, a
+               reference to another gradient's stops followed [|ln ratio|]
+* `stops`      the colour stops of those gradients [|ln ratio|]
 * `palette`    the two palettes' symmetric mean nearest-colour distance, CIELAB delta E 1976
                [the distance itself; the artist's own file reads 0]
 * `nested`     share of closed subpaths that lie inside another subpath of the same element
@@ -93,11 +98,14 @@ Paint and layers
 * `stacked`    share of filled elements painted over an earlier filled element (an interior
                point of theirs lies inside it) [|difference|]
 * `evenodd`    share of filled elements with `fill-rule="evenodd"` [|difference|]
+Size
+* `bytes`      the file's length in bytes, as written [|ln ratio|]
 Artefact signal (reported, left out of `bench/human_stats.py`'s composite)
 * `halfpx`     share of node coordinates on the raster's half-pixel grid (pixel edges and
                centres) within `GRID_TOL_PX`: numbers snapped to the pixels the file was
                traced from, which no artist's grid explains [|difference|]
 
+A count's |ln ratio| is taken of counts half a unit larger where either file has none.
 A share whose denominator is empty in either file (no lines, no corners) has no divergence for
 that icon. `KEPT` is the non-redundant subset the battery reports: `bench/human_stats.py
 --correlate` computes the Spearman correlation of the per-icon divergences and drops a
@@ -122,7 +130,7 @@ import numpy as np
 
 #: Bumped whenever a statistic's definition changes, so cached artist profiles
 #: (`svgeval.artist_design`) are never read for a different battery.
-VERSION = 1
+VERSION = 2
 
 #: Tolerances, in degrees.
 AXIS_DEG = 0.5
@@ -503,12 +511,37 @@ def _local(tag: str) -> str:
     return tag.rsplit("}", 1)[-1]
 
 
+def _style_of_stop(stop) -> dict:
+    """What a gradient stop says, whether in attributes or in `style`."""
+    named = {k: stop.get(k) for k in ("offset", "stop-color", "stop-opacity")}
+    return {k: v.strip() for k, v in {**named, **_style(stop)}.items() if v is not None}
+
+
+def _sheets(group, ctm) -> list:
+    """The rectangles of a clipped group that holds nothing else, each covering the canvas:
+    fills of the clip's outline, and no shapes of their own. Empty for any other group."""
+    if not group.get("clip-path") or not len(group):
+        return []
+    for el in group:
+        if _local(el.tag) != "rect":
+            return []
+        b = _Builder(ctm)
+        _rect(b, _num(el, "x"), _num(el, "y"), _num(el, "width"), _num(el, "height"), 0.0, 0.0)
+        pts = [p for sub in b.subs for seg in sub.segs for p in seg.pts]
+        if not pts or min(min(p) for p in pts) > 1e-6 or max(p[0] for p in pts) < 1 - 1e-6 \
+                or max(p[1] for p in pts) < 1 - 1e-6:
+            return []
+    return list(group)
+
+
 @dataclass
 class Doc:
     """A parsed file: its drawn elements in paint order, in canvas units."""
 
     elements: list[Elem]
     frame: tuple[float, float, float]     # origin x, origin y, side, in the file's units
+    #: The gradients something is painted with, each by all that defines it, and its stops.
+    gradients: dict[tuple, int] = field(default_factory=dict)
 
 
 def frame_of(root) -> tuple[float, float, float]:
@@ -536,6 +569,22 @@ def parse(svg: str) -> Doc:
     base = (1 / fs, 0.0, 0.0, 1 / fs, -fx / fs, -fy / fs)    # file units -> canvas units
     ids = {el.get("id"): el for el in root.iter() if el.get("id")}
     stops: dict[str, list] = {}
+    gradients: dict[tuple, int] = {}
+
+    def definition(gid: str, depth: int = 0) -> tuple[dict, tuple]:
+        """What a gradient is but for its id: its attributes and its stops, each from the
+        gradient it refers to where it has none of its own."""
+        g = ids.get(gid)
+        if g is None or depth >= 8:
+            return {}, ()
+        own = {k: v.strip() for k, v in g.attrib.items() if k != "id" and _local(k) != "href"}
+        own_stops = tuple(tuple(sorted(_style_of_stop(s).items())) for s in g
+                          if _local(s.tag) == "stop")
+        href = g.get("{http://www.w3.org/1999/xlink}href") or g.get("href") or ""
+        if href.startswith("#"):
+            attrs, inherited = definition(href[1:], depth + 1)
+            return {**attrs, **own}, own_stops or inherited
+        return own, own_stops
 
     def gradient_stops(gid: str, depth: int = 0) -> list:
         if gid in stops:
@@ -562,7 +611,13 @@ def parse(svg: str) -> Doc:
         v = value.strip()
         if v.startswith("url("):
             m = re.match(r"url\(\s*#([^)\s]+)\s*\)", v)
-            return True, gradient_stops(m.group(1)) if m else []
+            if m is None:
+                return True, []
+            g = ids.get(m.group(1))
+            if g is not None and "Gradient" in _local(g.tag):
+                attrs, colours = definition(m.group(1))
+                gradients[_local(g.tag), tuple(sorted(attrs.items())), colours] = len(colours)
+            return True, gradient_stops(m.group(1))
         if v.lower() == "currentcolor":
             v = st.get("color", "black")
         c = _rgb(v)
@@ -581,7 +636,9 @@ def parse(svg: str) -> Doc:
             st = {k: v for k, v in inherited.items() if k in INHERITED}
             st.update(own)
             m = _affine_mul(ctm, _parse_transform(ch.get("transform")))
-            if tag in ("g", "svg", "a", "switch"):
+            if tag == "g" and (sheets := _sheets(ch, m)):
+                layered(ch, sheets, st, m)
+            elif tag in ("g", "svg", "a", "switch"):
                 walk(ch, st, m, depth)
             elif tag == "use" and depth < 4:
                 href = ch.get("{http://www.w3.org/1999/xlink}href") or ch.get("href") or ""
@@ -593,6 +650,18 @@ def parse(svg: str) -> Doc:
                     walk(holder, st, mu, depth + 1)
             elif tag in ("path", "rect", "circle", "ellipse", "line", "polyline", "polygon"):
                 element(tag, ch, st, m)
+
+    def layered(group, sheets, st, ctm):
+        """One element per outline of the group's clip, with every sheet's paint."""
+        m = re.match(r"url\(\s*#([^)\s]+)\s*\)", group.get("clip-path") or "")
+        clip = ids.get(m.group(1)) if m else None
+        colours = [c for s in sheets for c in paint({**st, **_style(s)}.get("fill", "black"), st)[1]]
+        for shape in clip if clip is not None else ():
+            n = len(out)
+            rule = shape.get("clip-rule", "nonzero")
+            element(_local(shape.tag), shape, {**st, "fill": "black", "fill-rule": rule}, ctm)
+            for e in out[n:]:
+                e.colours = colours
 
     def element(tag, el, st, ctm):
         b = _Builder(ctm)
@@ -637,7 +706,7 @@ def parse(svg: str) -> Doc:
                         sw * b.scale if stroked else 0.0))
 
     walk(root, _style(root), base, 0)
-    return Doc(out, (fx, fy, fs))
+    return Doc(out, (fx, fy, fs), gradients)
 
 
 # --------------------------------------------------------------------------- per-segment
@@ -888,6 +957,9 @@ def profile(svg: str, grid: tuple[float, float, float] | None = None,
     p.update(_numbers(nodes, grid, tol))
     p["halfpx"] = _halfpx(nodes, raster_px)
     p.update(_paint_and_layers(els))
+    p["gradients"] = len(doc.gradients)
+    p["stops"] = sum(doc.gradients.values())
+    p["bytes"] = len(svg.encode())
     p["page"] = page
     return p
 
@@ -1058,12 +1130,21 @@ STATS: dict[str, tuple[str, float]] = {
     "segment_lengths": (DIST, 1.0),
     "length_gini": (SHARE, 1.0),
     "colours": (COUNT, 1.0),
+    "gradients": (COUNT, 1.0),
+    "stops": (COUNT, 1.0),
+    "bytes": (COUNT, 1.0),
     "palette": (PALETTE, 1.0),
     "nested": (SHARE, 1.0),
     "stacked": (SHARE, 1.0),
     "evenodd": (SHARE, 1.0),
     "halfpx": (SHARE, 1.0),
 }
+#: What the gate counts in a trace and compares with the artist's file (`ci_gate.with_gaps`).
+GATE_COUNTS = ("gradients", "colours", "stops", "elements", "bytes", "subpaths")
+
+#: Two colours are one (`palette_gap`) within this many of 255 in every channel. A JPEG's own
+#: colour space is off by two.
+SAME_COLOUR = 4
 #: Statistics that flag a tracer's artefact rather than a way of drawing: reported with the
 #: others, left out of the human-closeness composite (`bench/human_stats.py`).
 ARTEFACTS = ("halfpx",)
@@ -1090,8 +1171,33 @@ def _palette_distance(a: list, b: list) -> float:
     return float((d.min(1).mean() + d.min(0).mean()) / 2)
 
 
+def palette_gap(trace: list, artist: list, on_white: bool = False) -> float:
+    """The share of two files' colours that only one of them has: `1 - 2 m / (n + k)` for `n`
+    and `k` colours of which `m` pairs are the same (`SAME_COLOUR`), the nearest paired first
+    and each colour once. 0 for one palette, 1 for nothing in common; an ink written in two
+    near shades is one colour too many, and a gradient's stops are colours. `on_white` counts
+    the page as a colour of both, for a picture that has no transparency to say it is none."""
+    t, a = ({tuple(int(v) for v in c) for c in p} | ({(255, 255, 255)} if on_white else set())
+            for p in (trace, artist))
+    if not t and not a:
+        return 0.0
+    near = sorted((d, x, y) for x in t for y in a
+                  if (d := max(abs(u - v) for u, v in zip(x, y))) <= SAME_COLOUR)
+    left, right = set(t), set(a)
+    for _, x, y in near:
+        if x in left and y in right:
+            left.remove(x)
+            right.remove(y)
+    return (len(left) + len(right)) / (len(t) + len(a))
+
+
 def _nan(x) -> bool:
     return x is None or (isinstance(x, float) and math.isnan(x))
+
+
+def count_gap(t: float, a: float) -> float:
+    """|ln ratio| of two counts, both half a unit larger where either is 0."""
+    return abs(math.log((t + 0.5) / (a + 0.5)) if min(t, a) <= 0 else math.log(t / a))
 
 
 def divergence(trace: dict, artist: dict) -> dict[str, float]:
@@ -1110,7 +1216,7 @@ def divergence(trace: dict, artist: dict) -> dict[str, float]:
         elif _nan(t) or _nan(a):
             out[name] = float("nan")
         elif kind == COUNT:
-            out[name] = abs(math.log((t + 0.5) / (a + 0.5)) if min(t, a) <= 0 else math.log(t / a))
+            out[name] = count_gap(t, a)
         else:
             out[name] = abs(t - a) / scale
     return out

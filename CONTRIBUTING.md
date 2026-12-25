@@ -64,40 +64,40 @@ mode, each at 128 px, 512 px with transparency, 512 px flattened onto white (an 
 and `web` (the same logo resized to 400 px and saved as a quality-80 JPEG: the noise real
 inputs carry; `bench/build_web_tier.py`).
 Each condition is compared icon by icon with the per-platform baseline
-`bench/gate/baselines/<os>-<arch>.json`, on four axes:
+`bench/gate/baselines/<os>-<arch>.json`. Everything that can block a change is a distance from
+the artist's own file, so a trace that writes more numbers, or turns more, *toward* what the artist
+drew is not a regression:
 
-- **dE00** (colour error against the artist's file), margin 1%
-- **turning_gap** (distance from the artist's control-polygon turning, per canvas side),
-  margin 2%
-- **ratio_gap** (distance from the artist's parameter count, `|ln(ratio)|`), margin 3%
+- **the picture**: colour error (`de00`, may rise 1%), where the edges are (`geom`, 2%), false steps
+  inside smooth shading (`steps`, 5%), page showing through solid parts (`holes`, 5%)
+- **the file**: coordinates (`ratio_gap`, 3%), how much the outlines turn (`turning_gap`, 2%),
+  gradients (`gradient_gap`, 5%), which colours it uses (`colour_gap`, 5%)
+- **time**: the tracer's CPU time, 25% in Quality and 40% in Fast, and only with
+  `--time-ref REF_EXE`: every icon is then traced by the reference build (CI uses the pull
+  request's base) and by yours, one straight after the other
 
-Turning and parameters are judged as distances from the artist's file, not as raw values:
-a trace that turns more, or writes more numbers, toward what the artist drew is not a
-regression. The raw values are still reported.
-- **geom** (geometric match to the artist's file: the mean distance between the trace's
-  edges and the artist's, in input pixels, read as the area between them), margin 2%
-- **time** (tracer wall time), margin 25% in Quality and 40% in Fast, gated only with
-  `--time-ref REF_EXE`: the reference build (CI uses the pull request's base) and yours are
-  timed alternately on the same 40 icons in the same run. Without it time is only reported.
+One icon that comes apart, or fills up with gradients or shapes the artist does not have, fails the
+gate by itself. Gradient stops, elements, file size, memory and more are shown and never block.
 
-The verdict is statistical: a paired bootstrap interval for the change of each axis, and a
-non-inferiority test that passes when the one-sided 95% upper bound stays below the margin.
+The verdict on the set is statistical: a paired bootstrap interval for the change of each measure,
+and a non-inferiority test that passes when the one-sided 95% upper bound stays below the margin.
 Where a change is too broad for the 246 icons to resolve that margin (typically at 512 px),
 the margin is floored at the smallest effect the set can detect, and such a pass is
-reported as "within-noise"; there is no "inconclusive" verdict. Details and the
-literature are in `bench/README.md`.
+reported as "within-noise"; there is no "inconclusive" verdict. Details, what the gate does not see,
+and the literature are in `bench/README.md` and `bench/ci_gate.py`. What each commit of `main` and
+each release measured is drawn at <https://logolabs.github.io/inkvec/history/>.
 
-Run it against a release build (about 40 min for all eight conditions on a desktop; pass
-`--conditions` for a subset while iterating):
+Run it against a release build (about 9 minutes for all eight conditions on four cores), or against
+an earlier build of your own on a few conditions while iterating:
 
 ```
 cargo build --release -p inkvec-cli
 python bench/ci_gate.py --exe target/release/inkvec --workers 4
+python bench/ci_gate.py --exe target/release/inkvec --against OLD --conditions quality-web,quality-128ss
 ```
 
-(needs `numpy`, `scipy`, `pillow`, `scikit-image`, `resvg_py`). Icons whose SVG is
-byte-identical to the baseline's are traced but not scored again, so a change that moves few
-icons costs little more than the traces. The gate also reports, without gating them, how far
+(needs `numpy`, `scipy`, `pillow`, `scikit-image`, `resvg_py`). An icon whose SVG was scored
+before is traced but not scored again. The gate also reports, without gating them, how far
 each trace is from the artist's file in how it is *drawn* (segment kinds, smooth joins, nodes
 at the extrema, the design grid, ...); to tune a build or a flag against those statistics:
 

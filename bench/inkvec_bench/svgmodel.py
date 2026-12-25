@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import io
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Iterable, Iterator
 
 import numpy as np
@@ -239,6 +239,26 @@ def _walk(node, depth: int, group_id: str | None) -> Iterator[tuple[object, int,
             yield child, depth, group_id
 
 
+def _clip_geometry(svg: str) -> list[ElementInfo]:
+    """The outlines held in `<clipPath>`s, each counted once wherever the clip stands.
+
+    svgelements draws none of them, so a shape whose fills are layered inside a clip would
+    read as the sheets of fill alone, and its outline, the part with the anchors, as free.
+    """
+    import xml.etree.ElementTree as ET
+
+    try:
+        root = ET.fromstring(svg)
+    except ET.ParseError:
+        return []
+    out = []
+    for clip in root.iter(f"{{{SVG_NS}}}clipPath"):
+        inner = "".join(ET.tostring(child, encoding="unicode") for child in clip)
+        info = parse(f'<svg xmlns="{SVG_NS}" viewBox="0 0 1000 1000">{inner}</svg>')
+        out.extend(replace(e, group_id=clip.get("id"), fill_kind="none") for e in info.elements)
+    return out
+
+
 def _defs_geometry(svg: str) -> dict[str, tuple[int, int, float, dict[str, int]]]:
     """Measure geometry declared inside ``<defs>``, keyed by id.
 
@@ -385,6 +405,8 @@ def parse(svg: str) -> DocInfo:
             )
         )
         max_depth = max(max_depth, depth)
+
+    elements.extend(_clip_geometry(svg))
 
     # Count each referenced <defs> shape exactly once: its anchors are paid for one
     # time no matter how many <use> elements point at it. Its length is already

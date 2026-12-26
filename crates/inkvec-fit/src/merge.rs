@@ -621,31 +621,43 @@ pub fn sharpen_corners(path: &mut FittedPath) -> usize {
     }
     // A ring: the last segment returns to the start, so segment 0 has a predecessor.
     let looped = cur.dist(path.start) < 1e-9;
+    let around = |i: usize| ring_neighbours(i, n, looped);
+    let found: Vec<_> = (0..n)
+        .map(|i| corner_for(path, &starts, i, around(i).0, around(i).1))
+        .collect();
+    // Of two pieces side by side only the shorter goes: its corner moves the end of the other.
+    let length = |i: usize| (starts[i].dist(path.segments[i].end()), i);
+    let goes = |i: usize| {
+        let (prev, next) = around(i);
+        let first =
+            |j: Option<usize>| j.is_none_or(|j| found[j].is_none() || length(i) < length(j));
+        found[i].filter(|_| first(prev) && first(next))
+    };
     let mut out: Vec<Segment> = Vec::with_capacity(n);
     let mut new_start = path.start;
     // When segment 0 is sharpened its predecessor is the *last* segment, which is not
     // in `out` yet; remember where it must end.
     let mut last_end: Option<Point> = None;
     let mut sharpened = 0usize;
-    for i in 0..n {
-        let (prev, next) = ring_neighbours(i, n, looped);
-        let Some((h1, h2)) = corner_for(path, &starts, i, prev, next) else {
-            out.push(path.segments[i].clone());
+    for (i, segment) in path.segments.iter().enumerate() {
+        let Some((h1, h2)) = goes(i) else {
+            out.push(segment.clone());
             continue;
         };
         // The segment is dropped; the line before it now runs on to the corner.
         if i == 0 {
             last_end = Some(h1);
             new_start = h1;
-        } else if i == n - 1 && looped {
-            new_start = h1;
-            end_last_line_at(&mut out, h1);
         } else {
             end_last_line_at(&mut out, h1);
         }
         if let Some(h2) = h2 {
             out.push(Segment::Line(h2));
             sharpened += 1;
+        }
+        if i == n - 1 && looped {
+            // The ring begins where its last corner is.
+            new_start = h2.unwrap_or(h1);
         }
         sharpened += 1;
     }

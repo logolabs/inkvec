@@ -553,3 +553,65 @@ fn a_hairpin_is_not_hopeless() {
     assert!(best < 258.0, "the search reaches {best}");
     assert!(!search.hopeless(best));
 }
+
+/// The corners of a ring after sharpening, in order of their coordinates.
+fn sharpened(ring: &[Segment], first: usize) -> Vec<(f64, f64)> {
+    let n = ring.len();
+    let mut path = FittedPath {
+        start: ring[(first + n - 1) % n].end(),
+        segments: (0..n).map(|i| ring[(first + i) % n].clone()).collect(),
+        closed: true,
+    };
+    assert!(sharpen_corners(&mut path) > 0);
+    let last = path.segments.last().expect("a ring has segments").end();
+    assert!(
+        last.dist(path.start) < 1e-9,
+        "from {first}: {:?} {last:?}",
+        path.start
+    );
+    let mut all: Vec<_> = path
+        .segments
+        .iter()
+        .map(|s| (s.end().x, s.end().y))
+        .collect();
+    all.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+    all
+}
+
+/// Where a ring is cut must not matter. With a short edge as its last piece it began at the
+/// wrong one of that edge's two corners, which folded a diamond of a racket's net over.
+#[test]
+fn sharpening_does_not_depend_on_where_a_ring_begins() {
+    let line = |x: f64, y: f64| Segment::Line(Point::new(x, y));
+    let bar = [
+        line(20.3, 0.0),
+        Segment::Cubic(
+            Point::new(21.1, 0.3),
+            Point::new(21.1, 3.7),
+            Point::new(20.3, 4.0),
+        ),
+        line(0.0, 4.0),
+        line(0.0, 0.0),
+    ];
+    // Two short pieces in a row, of which only the shorter may go.
+    let cut = [
+        line(20.0, 0.0),
+        line(20.9, 0.5),
+        line(21.9, 2.3),
+        line(21.9, 20.0),
+        line(0.0, 20.0),
+        line(0.0, 0.0),
+    ];
+    for (ring, corners) in [(&bar[..], 4), (&cut[..], 5)] {
+        let whole = sharpened(ring, 0);
+        assert_eq!(whole.len(), corners);
+        for first in 1..ring.len() {
+            for (a, b) in whole.iter().zip(sharpened(ring, first)) {
+                assert!(
+                    (a.0 - b.0).hypot(a.1 - b.1) < 1e-9,
+                    "from {first}: {a:?} {b:?}"
+                );
+            }
+        }
+    }
+}

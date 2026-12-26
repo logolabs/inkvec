@@ -95,3 +95,13 @@ open Inkvec
 #print axioms Inkvec.TakeBack.no_new_crossing
 #print axioms Inkvec.TakeBack.no_part_worse
 #print axioms Inkvec.TakeBack.total_le
+#print axioms Inkvec.overhang
+#print axioms Inkvec.overhang_undone
+#print axioms Inkvec.Fit.widest_gap
+#print axioms Inkvec.Fit.envelope
+#print axioms Inkvec.Fit.no_method_below
+#print axioms Inkvec.Fit.noise_rarely_buys
+#print axioms Inkvec.Fit.surplus_gain
+#print axioms Inkvec.Fit.surplus_pays_iff
+#print axioms Inkvec.Fit.joints_on_points
+#print axioms Inkvec.Fit.short_piece_needed

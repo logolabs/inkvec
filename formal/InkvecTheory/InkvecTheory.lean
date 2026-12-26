@@ -23,6 +23,10 @@ import InkvecTheory.Windows
 import InkvecTheory.Gen.Evidence
 import InkvecTheory.Search.CutOff
 import InkvecTheory.Search.TakeBack
+import InkvecTheory.Fit.Overhang
+import InkvecTheory.Fit.Envelope
+import InkvecTheory.Fit.Price
+import InkvecTheory.Fit.Joints
 
 /-!
 # Inkvec theory: inverting box-filter rasterisation

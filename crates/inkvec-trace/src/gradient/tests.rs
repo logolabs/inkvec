@@ -248,18 +248,6 @@ fn the_cached_residual_is_the_1d_least_squares_residual() {
         "the field must not fit a radial exactly ({want})"
     );
     assert!((got - want).abs() <= 1e-9 * want, "{got} vs {want}");
-    // The elliptical frame at 40 degrees, aspect 1.7.
-    let (sn, cs) = 40f64.to_radians().sin_cos();
-    let ell: Vec<f64> = (0..s.len())
-        .map(|i| {
-            let (dx, dy) = (s.x[i] - c.0, s.y[i] - c.1);
-            let (u, v) = (dx * cs + dy * sn, (-dx * sn + dy * cs) * 1.7);
-            (u * u + v * v).sqrt()
-        })
-        .collect();
-    let want = fit_1d(&cols, &ell).0;
-    let got = rz.elliptic(c, sn, cs, 1.7);
-    assert!((got - want).abs() <= 1e-9 * want, "{got} vs {want}");
     // An exact affine function of the distance leaves nothing.
     let e = exact_samples(20, 20, disc(9.5, 9.5, 9.0), |x, y| {
         let d = ((x - c.0).powi(2) + (y - c.1).powi(2)).sqrt();
@@ -633,7 +621,7 @@ fn elliptical_fit_recovers_centre_orientation_and_aspect() {
     let field = |x: f64, y: f64| affine(base, slope, rho(x, y));
     let s = exact_samples(50, 50, disc(25.0, 25.0, 18.0), field);
     let cols = s.colors(Interp::LinearRgb);
-    let circ = fit_radial(&s, &cols, Interp::LinearRgb, 50).expect("circular seed");
+    let found = profile_geometries(&s, &cols, 50);
     let Some(FillModel::Radial {
         c,
         r,
@@ -642,7 +630,7 @@ fn elliptical_fit_recovers_centre_orientation_and_aspect() {
         aspect: got_aspect,
         angle: got_angle,
         ..
-    }) = fit_radial_elliptic(&s, &cols, Interp::LinearRgb, &circ)
+    }) = restop_radial(&s, &cols, Interp::LinearRgb, &found[1])
     else {
         panic!("no elliptical fit");
     };
@@ -671,12 +659,7 @@ fn elliptical_fit_recovers_centre_orientation_and_aspect() {
         affine(base, slope, (x - 24.0).hypot(y - 25.5))
     });
     let rc = round.colors(Interp::LinearRgb);
-    let seed = fit_radial(&round, &rc, Interp::LinearRgb, 50).unwrap();
-    assert!(fit_radial_elliptic(&round, &rc, Interp::LinearRgb, &seed).is_none());
-    // Not a radial seed, or too few samples: nothing to refine.
-    assert!(
-        fit_radial_elliptic(&s, &cols, Interp::LinearRgb, &FillModel::Flat([0.0; 3])).is_none()
-    );
+    assert_eq!(profile_geometries(&round, &rc, 50).len(), 1);
 }
 
 /// Renders an elliptical ramp the way `tests/gradient.rs` does -- in linear light, then

@@ -5,8 +5,8 @@
 //!
 //! A radial or elliptical gradient is `colour = s(t(x; θ))`: a geometry `θ` (centre
 //! `(cx, cy)`, and for an ellipse its angle `φ` and `ln` aspect `a`) maps each sample to a
-//! coordinate `t`, and a profile `s` maps `t` to colour. The line-scored fitters
-//! ([`super::fit_radial`], [`super::fit_radial_elliptic`]) choose `θ` by the residual of a
+//! coordinate `t`, and a profile `s` maps `t` to colour. The line-scored fitter
+//! ([`super::fit_radial`]) chooses `θ` by the residual of a
 //! *straight* profile `s(t) = a + g·t`, but on the 168 corpus icons whose artist SVG has
 //! gradients, 73 % of the artist's visible gradients are clamped -- their stops do not span
 //! 0..1, so the profile is a flat core and a ramp at the rim, or a bump on a pad -- and they
@@ -27,12 +27,10 @@
 //! `X(θ) = A⁺C`, and leaves the functional `F(θ) = ‖P⊥(θ)·C‖²`, `P⊥ = I − A·A⁺`, of the
 //! geometry alone: exactly the residual [`Resid1d::finish_spline`] returns.
 //!
-//! The geometries found are offered as *extra* candidates, re-stopped in each fitting space
-//! ([`super::restop_radial`]) and appended after the line-scored ones by `fit_samples`:
-//! nothing is replaced, so a region whose profile is straight keeps the fit it had (the
-//! line-scored candidate comes first and wins ties), and model selection prices the
-//! newcomers like any other. Replacing the line search instead was measured worse in an
-//! earlier attempt (4304ba3).
+//! The geometries found are re-stopped in each fitting space ([`super::restop_radial`]) and
+//! offered beside the line-scored circle, which comes first and wins ties. Without that
+//! circle a trace is faster still, but the outlines of 29 icons with gradients came out 2 to
+//! 6 % further off. The ellipse is searched here only.
 //!
 //! # The search ([`profile_geometries`])
 //!
@@ -104,7 +102,7 @@
 //!
 //! # Cost, measured
 //!
-//! The research prototype minimised `F` by the compass search the line-scored fitters use
+//! The research prototype minimised `F` by the compass search the line-scored fitter uses
 //! (steps of 4 px halved down to 0.03 px, up to 600 evaluations for a circle and 800 after
 //! a 24-point sweep for an ellipse). On `noto-emoji/emoji_u1f36a` at 128 px (single thread,
 //! `INKVEC_TIMING`, 2026-10-03) its 1,328 searches made 14.5 evaluations each with

@@ -67,7 +67,7 @@ information (clamped so the ratio is never below `e`, i.e. `lambda >= 1`). For a
 canvas at 0.1px precision that is `ln(2560) ≈ 7.85` nats per coordinate pair — not the 1.0 a
 first guess suggests, and the difference is "roughly a factor of two in emitted segment
 count" per the doc comment. The fill-selection variant of the same idea is
-`gradient::bic_lambda(n) = 0.5 * ln(n)` (`crates/inkvec-trace/src/gradient.rs:410`), the
+`gradient::bic_lambda(n) = 0.5 * ln(n)` (`crates/inkvec-trace/src/gradient.rs:426`), the
 Bayesian information criterion value: a large region has to earn a gradient with
 proportionally more evidence than a small one does.
 
@@ -146,7 +146,7 @@ bytes
   -> PlanarMap { edges: Vec<Edge>, n_labels, width, height }
        Edge { points: Vec<Point>, sigma: Vec<f64>, left: u16, right: u16,
               start_node, end_node, closed }   (crates/inkvec-trace/src/planar.rs:71)
-  -> FillFit { model: FillModel, chi2, params, cost }   (crates/inkvec-trace/src/gradient.rs:393)
+  -> FillFit { model: FillModel, chi2, params, cost }   (crates/inkvec-trace/src/gradient.rs:409)
        FillModel::Flat | Linear | Radial       (gradient.rs:129)
   -> Polyline (per edge, in content units)  -> FittedPath { start, segments: Vec<Segment>, closed }
        Segment::Line | Cubic | (Primitive fits carried alongside: PrimitiveFit)

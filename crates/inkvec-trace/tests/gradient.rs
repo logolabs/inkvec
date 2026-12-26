@@ -317,3 +317,45 @@ fn banded_gradient_labels_merge_into_one_linear() {
     };
     assert!(angle_diff_deg(axis_angle_deg(p0, p1), 0.0) <= 2.0);
 }
+
+/// Stops from Noto's files, blended in sRGB as SVG does. On ramps as faint as these the two
+/// blendings differ by less than the rounding, and five came back marked as linear light.
+#[test]
+fn an_ordinary_gradient_is_not_called_linear_light() {
+    let hex = |h: u32| [16, 8, 0].map(|s| ((h >> s) & 255) as f32 / 255.0);
+    for (c0, c1, radial) in [
+        (0xf30000, 0xe90000, false),
+        (0xfafafa, 0xeeeeee, false),
+        (0xffff00, 0xfff200, false),
+        (0x842aa6, 0x8a29b0, true),
+        (0xfedcbb, 0xfee5c3, true),
+    ] {
+        let (a, b) = (hex(c0), hex(c1));
+        let at = |t: f32| [0, 1, 2].map(|k| a[k] + (b[k] - a[k]) * t.clamp(0.0, 1.0));
+        let (rgb, mut labels) = render(|x, y| {
+            if !(8..88).contains(&x) || !(8..88).contains(&y) {
+                return (BG, 0);
+            }
+            let (x, y) = (x as f32, y as f32);
+            let r = (x - 30.0).hypot(y - 40.0);
+            (at(if radial { r / 60.0 } else { (x - 8.0) / 79.0 }), 1)
+        });
+        let mut rgbs = vec![BG];
+        rgbs.extend([0.125, 0.375, 0.625, 0.875].map(at));
+        let pal = Palette {
+            colors: rgbs.iter().map(|&c| rgb_to_oklab(c)).collect(),
+            rgb: rgbs,
+            weight: vec![0.2; 5],
+            alpha: vec![1.0; 5],
+        };
+        for (l, &c) in labels.iter_mut().zip(&rgb).filter(|(l, _)| **l == 1) {
+            *l = pal.nearest(rgb_to_oklab(c)).0 as u16;
+        }
+        let fills = merge_gradient_bands(&mut labels, &rgb, W, H, &pal, SIGMA, bic_lambda(W * H));
+        let fill = &fills[labels[48 * W + 48] as usize].model;
+        let (FillModel::Linear { interp, .. } | FillModel::Radial { interp, .. }) = fill else {
+            panic!("{c0:06x} to {c1:06x} became {fill:?}");
+        };
+        assert_eq!(*interp, Interp::Srgb, "{c0:06x} to {c1:06x}");
+    }
+}

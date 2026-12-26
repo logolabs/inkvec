@@ -16,6 +16,7 @@ use super::*;
 use crate::color::Palette;
 
 mod colours;
+mod linear;
 mod recut;
 mod share;
 
@@ -81,7 +82,7 @@ const MERGE_WORK_FLOOR: u64 = 1 << 28;
 /// model on at most [`MAX_FIT_SAMPLES`] samples, whose radial and elliptic centre searches
 /// dominate it. The charge is `g + MODEL_WORK_PER_SAMPLE · min(g, MAX_FIT_SAMPLES)` for `g`
 /// gathered pixels: the measured split of a union fit's time between gathering (0.25 µs a
-/// pixel) and model selection (13.4 ms for a full-sample fit, about 13 gathered pixels'
+/// pixel) and model selection (13.4 ms for a fit of 4,096, about 13 gathered pixels'
 /// worth per sample), from the `INKVEC_TIMING` counters of 2,243 union fits on a
 /// photographed wordmark (`brands/sangchaimeter`, 2026-10-02). Only the order of magnitude
 /// matters: the charge is deterministic, and the cap is set in the same units from the
@@ -273,8 +274,10 @@ fn common_pixel_gain(
 ///    Union fits are cached and only those touching the merged pair are recomputed, so
 ///    with `B` bands at most `O(B²)` fits are performed, each linear in the pixels it
 ///    covers.
-/// 4. Cut every smooth area again that whole bands could not make gradients of ([`recut`]).
-/// 5. Write the result back. A thin flat component keeps its palette label; every
+/// 4. Fit what is a gradient by then as one blended in linear light too, and go on merging
+///    with those that are cheaper so ([`Agglomeration::try_linear_light`]).
+/// 5. Cut every smooth area again that whole bands could not make gradients of ([`recut`]).
+/// 6. Write the result back. A thin flat component keeps its palette label; every
 ///    component whose fill is a gradient — merged or not — and every flat component
 ///    with an interior of its own gets a fresh label `pal.len() + i`, because a fill is
 ///    a property of one connected region and a palette label may cover several.
@@ -450,7 +453,8 @@ fn merge_bands_budgeted(
         (0..n_comp)
             .into_par_iter()
             .map(|c| {
-                let fit = fitter.fit(&group, [&members[c], &[]], c as u32, c as u32, inner_blends);
+                let (parts, id) = ([&members[c][..], &[]], c as u32);
+                let fit = fitter.fit(&group, parts, id, id, inner_blends, &PLAIN);
                 live.tick();
                 fit
             })
@@ -480,7 +484,11 @@ fn merge_bands_budgeted(
         budget,
     };
     merge.run(&live);
-    // 4. Cut the smooth areas again where whole bands could not make their gradients.
+    // 4. Gradients blended in linear light, and what else merges with them.
+    if merge.try_linear_light() {
+        merge.run(&live);
+    }
+    // 5. Cut the smooth areas again where whole bands could not make their gradients.
     recut::recut(&mut merge);
     share::share(&mut merge, same_class);
     colours::settle(&mut merge);
@@ -489,7 +497,7 @@ fn merge_bands_budgeted(
         merge.dump(win);
     }
 
-    // 5. Write back.
+    // 6. Write back.
     let (fills, ink) = merge.write_back(labels, pal, n_pal);
     (fills, ink, merge.budget)
 }
@@ -646,8 +654,17 @@ impl UnionFitter<'_> {
     /// Model selection over the pixels of components `a` and `b` (pass `a == b` for one
     /// component), where `group` maps each pixel to its current component and `parts`
     /// holds the pixels, `a`'s then `b`'s (the second part empty for one component). With
-    /// `inner`, a blend whose partners all lie in the union counts as evidence too.
-    fn fit(&self, group: &[u32], parts: [&[usize]; 2], a: u32, b: u32, inner: bool) -> FillFit {
+    /// `inner`, a blend whose partners all lie in the union counts as evidence too. Ramps are
+    /// blended in `spaces`.
+    fn fit(
+        &self,
+        group: &[u32],
+        parts: [&[usize]; 2],
+        a: u32,
+        b: u32,
+        inner: bool,
+        spaces: &[Interp],
+    ) -> FillFit {
         FIT_CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let member = |p: usize| group[p] == a || group[p] == b;
         // A fit sees at most `FIT_PIXELS` pixels, taken uniformly, whatever the region's
@@ -670,6 +687,7 @@ impl UnionFitter<'_> {
             seen,
             member,
             evidence,
+            spaces,
             false,
             self.sigma_noise,
             self.lambda,
@@ -778,7 +796,7 @@ impl MergeTiming {
             ns_book / 1_000_000,
         );
         eprintln!(
-            "  [t] merge: {} components, {} union fits over {} pixels total; fit ms (summed over threads): collect {} flat {} linear {} radial {} elliptic {} profile {}",
+            "  [t] merge: {} components, {} union fits over {} pixels total; fit ms (summed over threads): collect {} flat {} linear {} radial {} profile {}",
             n_comp,
             FIT_CALLS.load(std::sync::atomic::Ordering::Relaxed),
             FIT_PIXELS.load(std::sync::atomic::Ordering::Relaxed),
@@ -786,7 +804,6 @@ impl MergeTiming {
             FIT_NS_FLAT.load(std::sync::atomic::Ordering::Relaxed) / 1_000_000,
             FIT_NS_LINEAR.load(std::sync::atomic::Ordering::Relaxed) / 1_000_000,
             FIT_NS_RADIAL.load(std::sync::atomic::Ordering::Relaxed) / 1_000_000,
-            FIT_NS_ELLIPTIC.load(std::sync::atomic::Ordering::Relaxed) / 1_000_000,
             FIT_NS_PROFILE.load(std::sync::atomic::Ordering::Relaxed) / 1_000_000,
         );
     }
@@ -1071,7 +1088,11 @@ impl Agglomeration<'_> {
                 let inner = this.smooth_pair(ai, bi);
                 Some((
                     (a, b),
-                    (this.fitter.fit(&this.group, px, a, b, inner), false),
+                    (
+                        this.fitter
+                            .fit(&this.group, px, a, b, inner, this.spaces(&[ai, bi])),
+                        false,
+                    ),
                 ))
             })
             .collect();
@@ -1117,7 +1138,8 @@ impl Agglomeration<'_> {
                 }
                 let px = self.union_parts(ai, bi);
                 let inner = self.smooth_pair(ai, bi);
-                let fit = self.fitter.fit(&self.group, px, a, b, inner);
+                let spaces = self.spaces(&[ai, bi]);
+                let fit = self.fitter.fit(&self.group, px, a, b, inner, spaces);
                 self.cache.insert((a, b), (fit, false));
                 self.gains.remove(&(a, b));
                 *stale_refits += 1;
@@ -1338,7 +1360,7 @@ impl Agglomeration<'_> {
     fn dump(&self, win: [usize; 4]) {
         let fit = |a: u32, b: u32| {
             let px = self.union_parts(a as usize, b as usize);
-            self.fitter.fit(&self.group, px, a, b, true)
+            self.fitter.fit(&self.group, px, a, b, true, &PLAIN)
         };
         debug::dump(
             win,
@@ -1442,6 +1464,7 @@ impl Agglomeration<'_> {
                     pixels,
                     |p| flat_of[p] as usize == l,
                     |p| pure[p],
+                    &[],
                     false,
                     sigma_noise,
                     lambda,

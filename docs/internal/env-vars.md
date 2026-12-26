@@ -83,14 +83,14 @@ No name from an unmerged research branch is listed: only what the code in this t
 | `INKVEC_DUMP_MAP` | path | unset | crates/inkvec-cli/src/pipeline.rs:640 | nothing | writes the planar map (neural label generation). |
 | `INKVEC_EDIT_DEBUG` | flag | off | crates/inkvec-cli/src/editable.rs:908, crates/inkvec-cli/src/editable/junctions.rs:196 | nothing | editability mirror pass, and the joins at junctions. |
 | `INKVEC_EMIT_DECIMALS` | count | `EMIT_DECIMALS` (2) | crates/inkvec-cli/src/pathdata.rs:50 | CHANGELOG.md, bench/perceptual_probe.py, docs/algorithm/13-emit.md, docs/algorithm/constants.md | coordinate decimals; bench/perceptual_probe.py isolates rounding with it. |
-| `INKVEC_EVDBG` | flag | off | crates/inkvec-trace/src/gradient.rs:1001, crates/inkvec-trace/src/gradient.rs:1136, crates/inkvec-trace/src/gradient/carve.rs:390 (+1) | docs/algorithm/05-gradients.md | fill-evidence and gradient-refusal trace. |
+| `INKVEC_EVDBG` | flag | off | crates/inkvec-trace/src/gradient.rs:1064, crates/inkvec-trace/src/gradient.rs:1217, crates/inkvec-trace/src/gradient/carve.rs:390 (+1) | docs/algorithm/05-gradients.md | fill-evidence and gradient-refusal trace. |
 | `INKVEC_FAB_TIMING` | flag | off | crates/inkvec-fab/src/lib.rs:92, crates/inkvec-fab/src/lines.rs:293 | nothing | inkvec-fab timings. |
 | `INKVEC_FADEDBG` | flag | off | crates/inkvec-trace/src/native/fade.rs:442 | nothing | native-alpha fade trace. |
 | `INKVEC_GRADDBG` | text `x0,y0,x1,y1` | unset | crates/inkvec-trace/src/gradient/debug.rs:39 | docs/algorithm/05-gradients.md | gradient-fit trace for regions inside a window. |
 | `INKVEC_GRAD_REGIONS` | switch | on | crates/inkvec-trace/src/gradient/regions.rs:21 | CHANGELOG.md, docs/algorithm/05-gradients.md | `0` switches region-level gradient recovery off (CHANGELOG 0.2.0). |
 | `INKVEC_HARMONIZE_TOL` | number | `HARMONIZE_TOL` | crates/inkvec-cli/src/harmonize.rs:97 | CHANGELOG.md, bench/perceptual_probe.py | shape-harmonize tolerance; bench/perceptual_probe.py sets 1000 to disable it. |
 | `INKVEC_JDBG` | flag | off | crates/inkvec-trace/src/planar/junctions.rs:63 | CHANGELOG.md, docs/algorithm/07-subpixel.md | junction end-tangent fits (was `JDBG`, renamed to the prefix). |
-| `INKVEC_MERGEDBG` | flag | off | crates/inkvec-trace/src/gradient/bands.rs:471 | docs/algorithm/05-gradients.md | band-merge trace. |
+| `INKVEC_MERGEDBG` | flag | off | crates/inkvec-trace/src/gradient/bands.rs:479 | docs/algorithm/05-gradients.md | band-merge trace. |
 | `INKVEC_NATIVE_ALPHA` | switch | on | crates/inkvec-cli/src/args.rs:264, crates/inkvec-cli/src/args.rs:839, crates/inkvec/tests/api.rs:211 | CHANGELOG.md, bindings/openapi.json, bindings/options.schema.json, crates/inkvec-py/README.md, crates/inkvec-py/python/inkvec/__init__.pyi, crates/inkvec-py/tests/test_inkvec.py, crates/inkvec-server/README.md, crates/inkvec/README.md, docs/BINDINGS.md, docs/algorithm/01-intake.md, packages/dotnet/README.md, packages/dotnet/src/LogoLabs.Inkvec/InkvecOptions.generated.cs, packages/go/README.md, packages/go/options_generated.go, packages/java/README.md, packages/java/src/main/java/com/logolabs/inkvec/InkvecOptions.java, packages/npm/README.md, packages/npm/src/options.generated.ts, packages/php/README.md, packages/swift/README.md, packages/swift/Sources/Inkvec/InkvecOptions.generated.swift, studio/core/src/options.rs | `0` makes the CLI default `--no-native-alpha` (CHANGELOG 0.1.4; docs/BINDINGS.md). |
 | `INKVEC_NO_ABSORB` | flag | off | crates/inkvec-trace/src/lib.rs:558, crates/inkvec-trace/src/native.rs:948 | CHANGELOG.md, bench/ablate.py, docs/algorithm/04-regions.md, tools/quality_audit/REPORT-2026-09-26.md | skips blend-sliver absorption. bench/ablate.py. |
 | `INKVEC_NO_CARVE` | flag | off | crates/inkvec-trace/src/lib.rs:668, crates/inkvec-trace/src/lib.rs:945, crates/inkvec-trace/src/native.rs:976 | CHANGELOG.md, bench/ablate.py, docs/BINDINGS.md, docs/algorithm/05-gradients.md, tools/quality_audit/REPORT-2026-09-26.md | skips residual carving. bench/ablate.py. |
@@ -137,7 +137,7 @@ No name from an unmerged research branch is listed: only what the code in this t
 | `INKVEC_INK_TINT_MAX` | number | 3.0 | crates/inkvec-trace/src/ink_ideas.rs:224 | nothing | ink_ideas tint cap. |
 | `INKVEC_LOSSY_KEEP_NOISE` | flag | off | crates/inkvec-trace/src/lib.rs:438 | nothing | keep the pre-regularisation noise estimate. |
 | `INKVEC_LOSSY_REGULARIZE` | flag | off | crates/inkvec-trace/src/lib.rs:1220 | crates/inkvec-trace/Cargo.toml, docs/algorithm/05-gradients.md | re-label a lossy intake (`regularize::labels`). |
-| `INKVEC_MERGE_COMMON_PIXELS` | flag | off | crates/inkvec-trace/src/gradient/bands.rs:475 | crates/inkvec-trace/Cargo.toml, docs/algorithm/05-gradients.md | band merge priced on common pixels. |
+| `INKVEC_MERGE_COMMON_PIXELS` | flag | off | crates/inkvec-trace/src/gradient/bands.rs:483 | crates/inkvec-trace/Cargo.toml, docs/algorithm/05-gradients.md | band merge priced on common pixels. |
 | `INKVEC_MERGE_DE00` | number | unset | crates/inkvec-trace/src/color/mdl.rs:142, crates/inkvec-trace/src/color/reference_tests.rs:445 | crates/inkvec-trace/Cargo.toml, docs/algorithm/03-palette.md, tools/quality_audit/REPORT-2026-09-26.md | perceptual (dE00) ink merge radius. |
 | `INKVEC_PALETTE_RGB` | flag | off | crates/inkvec-trace/src/color.rs:101 | crates/inkvec-trace/Cargo.toml, docs/algorithm/03-palette.md | cluster the palette in sRGB instead of OKLab. |
 | `INKVEC_POTTS_SCALE` | number | 1.0 | crates/inkvec-trace/src/ink_ideas.rs:635 | nothing | ink_ideas rule 3 price. |
@@ -166,13 +166,13 @@ No name from an unmerged research branch is listed: only what the code in this t
 | `INKVEC_CONTENT_SCALE` | `1` | off | was crates/inkvec-cli/src/lib.rs:145 | docs/algorithm/01-intake.md | duplicate of `--content-units` (an Option). |
 | `INKVEC_CURV_GAIN` | number | 0.35 | was crates/inkvec-trace/src/contour.rs:238 | docs/algorithm/07-subpixel.md | `contour::NONLINEARITY_GAIN`; the sweep is in its doc comment. |
 | `INKVEC_DP_MAX_POINTS` | count | 768 | was crates/inkvec-fit/src/multimodel.rs:157 | nothing | `DP_MAX_POINTS`; callers use `with_dp_max_points`. |
-| `INKVEC_FIT_PIXELS_CAP` | count | 65536 | was crates/inkvec-trace/src/gradient/budget.rs:32 | nothing | `FIT_PIXELS_CAP`. |
+| `INKVEC_FIT_PIXELS_CAP` | count | 65536 | was crates/inkvec-trace/src/gradient/budget.rs:42 | nothing | `FIT_PIXELS_CAP`. |
 | `INKVEC_G1_BREAK` | number (deg) | 10.0 | was crates/inkvec-fit/src/cost.rs:57 | CHANGELOG.md | superseded by `--corner-angle`. |
 | `INKVEC_LAYERS` | flag | off | was crates/inkvec-cli/src/alpha.rs:639 | docs/algorithm/01-intake.md | duplicate of `--layers`. |
 | `INKVEC_LAYER_SIGMA` | number (levels) | 3.0 | was crates/inkvec-cli/src/alpha.rs:668 | docs/algorithm/01-intake.md | `LAYER_SIGMA_SRGB`. |
 | `INKVEC_MATTE` | text | auto | was crates/inkvec-cli/src/alpha.rs:329 | docs/algorithm/01-intake.md | forced the compositing matte; see (c). |
 | `INKVEC_MERGE_BREAK` | number | 2.0 | was crates/inkvec-fit/src/merge.rs:99 | docs/algorithm/11-fitting.md, docs/algorithm/constants.md | now `merge::BREAK_PARAMS` (it was already the default). |
-| `INKVEC_MIN_CONTRAST` | number | 1.0 | was crates/inkvec-trace/src/gradient.rs:1342 | docs/algorithm/05-gradients.md | gradient contrast floor scale. |
+| `INKVEC_MIN_CONTRAST` | number | 1.0 | was crates/inkvec-trace/src/gradient.rs:1027 | docs/algorithm/05-gradients.md | gradient contrast floor scale. |
 | `INKVEC_NATIVE_GROUND` | number | 0.5 | was crates/inkvec-trace/src/native.rs:83 | nothing | now `native::SECOND_GROUND`. |
 | `INKVEC_NOISE_MEDIAN` | flag | off | was crates/inkvec-trace/src/coverage.rs:260 | nothing | old median noise estimator; the regression test now reads it directly. |
 | `INKVEC_NOISE_SIGMAS` | number | 0 / 3 (soft) | was crates/inkvec-trace/src/color.rs:1047, crates/inkvec-trace/src/native.rs:460 | docs/algorithm/02-coverage.md, docs/algorithm/03-palette.md | the soft-intake gate chooses; documented as a manual step before the gate existed. |

@@ -142,7 +142,11 @@ pub enum Interp {
     Srgb,
 }
 
-const INTERPS: [Interp; 2] = [Interp::LinearRgb, Interp::Srgb];
+/// Both spaces.
+pub(crate) const INTERPS: [Interp; 2] = [Interp::LinearRgb, Interp::Srgb];
+/// SVG's own space alone, for the thousands of unions that the band merger only compares: the
+/// 9,047 gradients in the corpus's artwork are all blended in it.
+pub(crate) const PLAIN: [Interp; 1] = [Interp::Srgb];
 
 /// The fill model chosen for one region.
 #[derive(Debug, Clone, PartialEq)]
@@ -234,6 +238,17 @@ fn radial_t(x: f64, y: f64, c: (f64, f64), r: f64, aspect: f64, angle: f64) -> f
 }
 
 impl FillModel {
+    /// Whether the fill's own ramp is blended in linear light rather than in SVG's sRGB.
+    fn in_linear_light(&self) -> bool {
+        match self {
+            FillModel::Flat(_) => false,
+            FillModel::Linear { interp, .. } | FillModel::Radial { interp, .. } => {
+                *interp == Interp::LinearRgb
+            }
+            FillModel::Glazed { base, .. } => base.in_linear_light(),
+        }
+    }
+
     /// Description length in editable numbers: the base count of the model family
     /// ([`PARAMS_FLAT`], [`PARAMS_LINEAR`], [`PARAMS_RADIAL`] or
     /// [`PARAMS_RADIAL_ELLIPTIC`]) plus [`PARAMS_STOP`] per interior stop. This is the
@@ -872,22 +887,16 @@ fn chi2_two_flats(s: &Samples, sigma: f64) -> f64 {
     acc / (sigma * sigma) * (n as f64 / m as f64)
 }
 
-/// The linear, radial and elliptic ramps for the samples in one interpolation space, in
-/// that order, with the samples' colours in that space. The radial fit (and the elliptic
-/// one it seeds) runs beside the linear one.
+/// The linear and radial ramps for the samples in one interpolation space, in that order,
+/// with the samples' colours in that space.
 fn ramp_models(s: &Samples, w: usize, space: Interp) -> (Interp, Vec<[f64; 3]>, Vec<FillModel>) {
     let cols = s.colors(space);
-    let ((radial, elliptic), linear) = rayon::join(
+    let (radial, linear) = rayon::join(
         || {
             let t_r = inkvec_core::clock::Instant::now();
             let radial = fit_radial(s, &cols, space, w);
             tick(&FIT_NS_RADIAL, t_r);
-            let t_e = inkvec_core::clock::Instant::now();
-            let elliptic = radial
-                .as_ref()
-                .and_then(|r| fit_radial_elliptic(s, &cols, space, r));
-            tick(&FIT_NS_ELLIPTIC, t_e);
-            (radial, elliptic)
+            radial
         },
         || {
             let t_l = inkvec_core::clock::Instant::now();
@@ -896,19 +905,22 @@ fn ramp_models(s: &Samples, w: usize, space: Interp) -> (Interp, Vec<[f64; 3]>, 
             linear
         },
     );
-    let cands = [linear, radial, elliptic].into_iter().flatten().collect();
+    let cands = [linear, radial].into_iter().flatten().collect();
     (space, cols, cands)
 }
 
-/// The ramp candidates of every interpolation space ([`ramp_models`], one space per entry,
-/// in [`INTERPS`] order), each space's list followed by the profile-aware radial
-/// geometries: found once for both spaces by [`profile_geometries`] on the sRGB colours,
-/// run beside the line-scored fits, and appended to each space's list with the stops
-/// refitted there ([`restop_radial`]). The line-scored candidates come first, so they win
-/// ties in `select`; the extra ones only change a region's fill where they describe it
-/// more cheaply. A radial that is a linear gradient in disguise is left out
-/// ([`is_straight`]).
-fn ramp_candidates(s: &Samples, w: usize) -> Vec<(Interp, Vec<[f64; 3]>, Vec<FillModel>)> {
+/// The ramp candidates in each of `spaces` ([`ramp_models`], one space per entry, in the
+/// order given), each space's list followed by the profile-aware circle and ellipse: found
+/// once for all spaces by [`profile_geometries`] on the sRGB colours, run beside the
+/// line-scored fits, and appended to each space's list with the stops refitted there
+/// ([`restop_radial`]). The line-scored candidates come first, so they win ties in
+/// `select`; the others only change a region's fill where they describe it more cheaply.
+/// A radial that is a linear gradient in disguise is left out ([`is_straight`]).
+fn ramp_candidates(
+    s: &Samples,
+    w: usize,
+    spaces: &[Interp],
+) -> Vec<(Interp, Vec<[f64; 3]>, Vec<FillModel>)> {
     use rayon::prelude::*;
     let (geometry, mut per_space): (Vec<FillModel>, Vec<_>) = rayon::join(
         || {
@@ -918,7 +930,7 @@ fn ramp_candidates(s: &Samples, w: usize) -> Vec<(Interp, Vec<[f64; 3]>, Vec<Fil
             found
         },
         || {
-            INTERPS
+            spaces
                 .par_iter()
                 .map(|&space| ramp_models(s, w, space))
                 .collect()
@@ -943,9 +955,10 @@ fn ramp_candidates(s: &Samples, w: usize) -> Vec<(Interp, Vec<[f64; 3]>, Vec<Fil
 /// steps, in order:
 ///
 /// 1. the flat fit ([`fit_flat`]), always first, so [`select`]'s tie rule prefers it;
-/// 2. an early exit when `strict` is off, the region is below [`MIN_GRADIENT_PIXELS`],
-///    or flat already costs no more than the cheapest possible gradient;
-/// 3. linear, radial and elliptical ramps in both interpolation spaces, each gated on a
+/// 2. an early exit when `strict` is off, `spaces` is empty, the region is below
+///    [`MIN_GRADIENT_PIXELS`], or flat already costs no more than the cheapest possible
+///    gradient;
+/// 3. linear, radial and elliptical ramps blended in each of `spaces`, each gated on a
 ///    visible contrast of `max(3σ, 1.5/255)` and a [`MIN_RAMP_SUPPORT`], plus their
 ///    multi-stop variants ([`fit_mid_stops`]) under the same gates;
 /// 4. the ramp-or-step test: when two flat colours ([`chi2_two_flats`]) fit better than
@@ -960,6 +973,7 @@ fn fit_samples(
     s: &Samples,
     w: usize,
     strict: bool,
+    spaces: &[Interp],
     smooth: bool,
     sigma: f64,
     lambda: f64,
@@ -988,7 +1002,7 @@ fn fit_samples(
         _ => [0.0; 3],
     };
     let mut out = vec![score(flat)];
-    if !strict || s.len() < MIN_GRADIENT_PIXELS {
+    if !strict || spaces.is_empty() || s.len() < MIN_GRADIENT_PIXELS {
         return out;
     }
 
@@ -1019,7 +1033,7 @@ fn fit_samples(
     // them side by side, then take them in the order the one-at-a-time loop did, which is
     // the order `select` breaks ties in.
     use rayon::prelude::*;
-    let per_space = ramp_candidates(s, w);
+    let per_space = ramp_candidates(s, w, spaces);
     let jobs: Vec<(Interp, &[[f64; 3]], &FillModel)> = per_space
         .iter()
         .flat_map(|(space, cols, cands)| cands.iter().map(move |c| (*space, &cols[..], c)))
@@ -1169,13 +1183,14 @@ pub(crate) fn fit_pixels(
     lambda: f64,
 ) -> Vec<FillFit> {
     fit_pixels_with_lin(
-        rgb, None, w, h, pixels, member, evidence, false, sigma, lambda,
+        rgb, None, w, h, pixels, member, evidence, &INTERPS, false, sigma, lambda,
     )
 }
 
 /// [`fit_pixels`] with the image's linear decode already made ([`linear_image`] of `rgb`),
-/// for a caller fitting many regions of one image. The same fits, bit for bit, unless the
-/// caller knows the region to be `smooth` ([`fit_samples`], step 4).
+/// for a caller fitting many regions of one image, and with ramps blended in `spaces` only:
+/// [`INTERPS`], [`PLAIN`], or none for the flat fill alone. With `INTERPS` the same fits, bit
+/// for bit, unless the caller knows the region to be `smooth` ([`fit_samples`], step 4).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn fit_pixels_with_lin(
     rgb: &[[f32; 3]],
@@ -1185,6 +1200,7 @@ pub(crate) fn fit_pixels_with_lin(
     pixels: &[usize],
     member: impl Fn(usize) -> bool + Sync,
     evidence: impl Fn(usize) -> bool + Sync,
+    spaces: &[Interp],
     smooth: bool,
     sigma: f64,
     lambda: f64,
@@ -1201,7 +1217,7 @@ pub(crate) fn fit_pixels_with_lin(
     if inkvec_core::env::flag("INKVEC_EVDBG") {
         let all = collect_samples(rgb, lin_image, w, h, pixels, &member, |_| true, true);
         let fits = if s.len() > 0 {
-            fit_samples(&s, w, true, smooth, sigma, lambda)
+            fit_samples(&s, w, true, spaces, smooth, sigma, lambda)
         } else {
             Vec::new()
         };
@@ -1245,14 +1261,14 @@ pub(crate) fn fit_pixels_with_lin(
         );
     }
     if s.len() > 0 {
-        return fit_samples(&s, w, true, smooth, sigma, lambda);
+        return fit_samples(&s, w, true, spaces, smooth, sigma, lambda);
     }
     let s = collect_samples(rgb, lin_image, w, h, pixels, &member, &evidence, false);
     if s.len() > 0 {
-        return fit_samples(&s, w, false, smooth, sigma, lambda);
+        return fit_samples(&s, w, false, spaces, smooth, sigma, lambda);
     }
     let s = collect_samples(rgb, lin_image, w, h, pixels, &member, |_| true, false);
-    fit_samples(&s, w, false, smooth, sigma, lambda)
+    fit_samples(&s, w, false, spaces, smooth, sigma, lambda)
 }
 
 /// Every admissible fill model for region `label`, scored; the flat model comes first.

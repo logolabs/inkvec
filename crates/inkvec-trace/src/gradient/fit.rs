@@ -14,7 +14,9 @@
 //! under a continuous piecewise-linear profile instead of a line ([`Resid1d::finish_spline`])
 //! and refines them by Levenberg–Marquardt; [`restop_radial`] puts the stops of each fitting
 //! space on the geometry it finds (research prototype A10's part `profile`, the default
-//! since Wave B).
+//! since Wave B). It is the only search for an ellipse. There used to be one under the
+//! straight line too: without it the 29 icons with gradients take a tenth less time, for
+//! 1.007, 0.998 and 1.003 of the colour error (128 px, 512 px, JPEG).
 //!
 //! Positions are pixel centres, px. Moved out of `gradient.rs` unchanged, to keep that
 //! file under the workspace's line cap.
@@ -75,9 +77,8 @@ pub(super) use profile::profile_geometries;
 /// `fit_1d` forms five sums. Two of them -- the colour mean and the per-channel colour
 /// variance -- are properties of the samples alone and do not mention `t`, so a search
 /// that moves a centre, an angle or an aspect around recomputes the same two numbers on
-/// every evaluation. There are up to 600 of those for a circular gradient and 836 for an
-/// elliptical one, on a subsample of a thousand pixels: the elliptical fit was 663 ms of
-/// the 683 ms `merge_bands` spent on one emoji.
+/// every evaluation, up to 600 times for a circular gradient, on a subsample of a thousand
+/// pixels.
 ///
 /// So they are formed once, here, over the same slice in the same order -- and the sums
 /// that do depend on the geometry are formed exactly as `fit_1d` forms them. Every number
@@ -130,19 +131,11 @@ impl<'a> Resid1d<'a> {
         self.finish()
     }
 
-    /// The 1-D residual with `t_i` the elliptical distance about `c` in the frame
-    /// `(angle, aspect)`: `u = dx·cos + dy·sin`, `v = (−dx·sin + dy·cos)·k`,
-    /// `t = √(u² + v²)`, where `(dx, dy) = P_i − c`, `sn`/`cs` are the angle's sine and
-    /// cosine, and `k` is the aspect. This is [`super::eval::radial_t_rot`] before its
-    /// division by the radius, which a line fit absorbs into its slope.
-    pub(super) fn elliptic(&mut self, c: (f64, f64), sn: f64, cs: f64, k: f64) -> f64 {
-        self.elliptic_t(c, sn, cs, k);
-        self.finish()
-    }
-
-    /// Fill `self.t` with the elliptical distances of [`Resid1d::elliptic`], without
-    /// scoring them. The arithmetic of that method, moved here unchanged so the spline
-    /// score ([`profile`]) can share it.
+    /// Fill `self.t` with the elliptical distances about `c` in the frame `(angle, aspect)`:
+    /// `u = dx·cos + dy·sin`, `v = (−dx·sin + dy·cos)·k`, `t = √(u² + v²)`, where
+    /// `(dx, dy) = P_i − c`, `sn`/`cs` are the angle's sine and cosine, and `k` is the
+    /// aspect. This is [`super::eval::radial_t_rot`] before its division by the radius,
+    /// which a fit absorbs into its slopes. For the profile-aware search ([`profile`]).
     fn elliptic_t(&mut self, c: (f64, f64), sn: f64, cs: f64, k: f64) {
         for j in 0..self.t.len() {
             let (dx, dy) = (self.xs[j] - c.0, self.ys[j] - c.1);
@@ -772,164 +765,15 @@ fn radial_search(
     c
 }
 
-/// The search of [`fit_radial_elliptic`] over `st = (cx, cy, angle, ln aspect)` from the
-/// start `st` (the circular centre, angle 0, aspect 1): the 15° angle sweep at aspects 2
-/// and 3, then the compass search, with points already scored answered from
-/// [`ScoredPoints`] (still counted against the 800 evaluations).
-fn elliptic_search(
-    rz: &mut Resid1d,
-    mut st: [f64; 4],
-    clamp: impl Fn([f64; 4]) -> [f64; 4],
-) -> [f64; 4] {
-    let mut seen = ScoredPoints::new();
-    let mut resid = |rz: &mut Resid1d, st: [f64; 4]| -> f64 {
-        seen.get(st, || {
-            let (sn, cs) = st[2].det_sin_cos();
-            rz.elliptic((st[0], st[1]), sn, cs, st[3].det_exp())
-        })
-    };
-    // Seed the orientation: a coarse sweep at a moderate aspect is cheap and keeps the
-    // pattern search out of the wrong local minimum of the angle.
-    let mut best = resid(rz, st);
-    for deg in (0..180).step_by(15) {
-        // Aspects 2 and 3. There is no need for the reciprocals: the angle sweep
-        // already reaches a 1:2 ellipse as a 2:1 one turned ninety degrees. (A fourth
-        // seed used to sit here written `0.5f64.ln() * -1.0`, which is ln 2 — the same
-        // candidate as the second, scored twice for nothing.)
-        for &la in &[2.0f64.det_ln(), 3.0f64.det_ln()] {
-            let cand = clamp([st[0], st[1], (deg as f64).to_radians(), la]);
-            let r = resid(rz, cand);
-            if r < best - 1e-12 {
-                best = r;
-                st = cand;
-            }
-        }
-    }
-    let scale = [1.0, 1.0, 10f64.to_radians(), 0.25];
-    let mut step = 4.0;
-    let mut evals = 0;
-    while step > 0.03 && evals < 800 {
-        let mut improved = false;
-        'axes: for ax in 0..4 {
-            for sign in [1.0, -1.0] {
-                let mut cand = st;
-                cand[ax] += sign * step * scale[ax];
-                let cand = clamp(cand);
-                let r = resid(rz, cand);
-                evals += 1;
-                if r < best - 1e-12 {
-                    best = r;
-                    st = cand;
-                    improved = true;
-                    break 'axes;
-                }
-            }
-        }
-        if !improved {
-            step *= 0.5;
-        }
-    }
-    st
-}
-
 /// Largest aspect ratio an elliptical gradient may take. Beyond this the gradient is,
 /// across any region it could plausibly fill, a linear one.
 const MAX_ASPECT: f64 = 8.0;
 
-/// Elliptical radial gradient: the circular fit's centre, then a pattern search over
-/// centre, orientation and aspect on the exact 1-D residual.
-///
-/// The centre search of [`fit_radial`] is a good start even when the truth is
-/// elliptical - the weighted line intersection lands near the middle of the ellipse -
-/// but its residual is left with the whole anisotropy. Four coordinates, `(cx, cy,
-/// angle, ln aspect)`, are then searched together: with the aspect free the centre
-/// often moves, so the two cannot be settled one after the other. Each evaluation is a
-/// 1-D least squares on the strided subsample; the final stops use every pixel.
-///
-/// The search is a compass (coordinate pattern) search: an angle sweep every 15° at
-/// aspects 2 and 3 seeds the orientation, then each coordinate is stepped by
-/// `±step·scale` with scales `(1 px, 1 px, 10°, 0.25)`, the first improvement taken,
-/// and the step halved when none improves, from 4 down to 0.03 or 800 evaluations. The
-/// centre stays within one bounding-box size of the region and `ln aspect` within
-/// `[0, ln MAX_ASPECT]`. The residual minimised is [`Resid1d::elliptic`].
-///
-/// `circular` must be the [`fit_radial`] result for the same samples (anything else
-/// gives `None`). Also `None` below `2·MIN_GRADIENT_PIXELS` samples, when the best
-/// aspect is under 1.02 (the circle already describes it), or when the radius is under
-/// 0.5 px.
-pub(super) fn fit_radial_elliptic(
-    s: &Samples,
-    cols: &[[f64; 3]],
-    space: Interp,
-    circular: &FillModel,
-) -> Option<FillModel> {
-    let FillModel::Radial { c: c_start, .. } = *circular else {
-        return None;
-    };
-    let n = s.len();
-    if n < 2 * MIN_GRADIENT_PIXELS {
-        return None;
-    }
-    let cstride = (n / CENTRE_SEARCH_SAMPLES).max(1);
-    let idx: Vec<usize> = (0..n).step_by(cstride).collect();
-    let cols_sub: Vec<[f64; 3]> = idx.iter().map(|&i| cols[i]).collect();
-    let mut rz = Resid1d::new(s, &idx, &cols_sub);
-
-    let xmin = s.x.iter().cloned().fold(f64::MAX, f64::min);
-    let xmax = s.x.iter().cloned().fold(f64::MIN, f64::max);
-    let ymin = s.y.iter().cloned().fold(f64::MAX, f64::min);
-    let ymax = s.y.iter().cloned().fold(f64::MIN, f64::max);
-    let (bw, bh) = ((xmax - xmin).max(4.0), (ymax - ymin).max(4.0));
-
-    // State: centre, angle, ln(aspect). Radius is not searched: the residual of a
-    // 1-D fit on unnormalised elliptical distance is what the search minimises, and
-    // the radius falls out of the final fit as the largest distance seen.
-    let st = [c_start.0, c_start.1, 0.0, 0.0];
-    let clamp = |st: [f64; 4]| -> [f64; 4] {
-        [
-            st[0].clamp(xmin - bw, xmax + bw),
-            st[1].clamp(ymin - bh, ymax + bh),
-            st[2],
-            st[3].clamp(0.0, MAX_ASPECT.det_ln()),
-        ]
-    };
-
-    let st = elliptic_search(&mut rz, st, clamp);
-    let aspect = st[3].det_exp();
-    if aspect < 1.02 {
-        return None; // the circle already has it
-    }
-    let (sn, cs) = st[2].det_sin_cos();
-    let rho: Vec<f64> = (0..n)
-        .map(|i| {
-            let (dx, dy) = (s.x[i] - st[0], s.y[i] - st[1]);
-            let u = dx * cs + dy * sn;
-            let v = (-dx * sn + dy * cs) * aspect;
-            (u * u + v * v).sqrt()
-        })
-        .collect();
-    let r = rho.iter().cloned().fold(f64::MIN, f64::max);
-    if r < 0.5 {
-        return None;
-    }
-    let (c0, mids, c1) = rim_stops(cols, &rho, r, space);
-    Some(FillModel::Radial {
-        c: (st[0], st[1]),
-        r,
-        c0,
-        c1,
-        interp: space,
-        aspect,
-        angle: st[2],
-        mids,
-    })
-}
-
 /// A radial geometry found by a search (`geometry`, a [`FillModel::Radial`]) with its two
 /// stops refitted in another interpolation space: the samples' coordinate `ρ_i` under that
 /// geometry, `r = max ρ_i`, and the least-squares line `colour = a + g·ρ` in `space`
-/// ([`fit_1d`]), exactly as the tails of [`fit_radial`] (aspect 1: the Euclidean distance)
-/// and [`fit_radial_elliptic`] (the elliptical distance) compute them.
+/// ([`fit_1d`]), exactly as the tail of [`fit_radial`] computes them, with the elliptical
+/// distance where the aspect is not 1.
 ///
 /// The profile-aware search ([`profile_geometries`]) runs once, on the sRGB colours, and
 /// its geometry serves both spaces through this: a free piecewise-linear profile absorbs
@@ -1030,54 +874,6 @@ mod tests {
         c
     }
 
-    /// The search of `fit_radial_elliptic` as it was before [`ScoredPoints`].
-    fn reference_elliptic_search(
-        rz: &mut Resid1d,
-        mut st: [f64; 4],
-        clamp: impl Fn([f64; 4]) -> [f64; 4],
-    ) -> [f64; 4] {
-        let resid = |rz: &mut Resid1d, st: [f64; 4]| -> f64 {
-            let (sn, cs) = st[2].det_sin_cos();
-            rz.elliptic((st[0], st[1]), sn, cs, st[3].det_exp())
-        };
-        let mut best = resid(rz, st);
-        for deg in (0..180).step_by(15) {
-            for &la in &[2.0f64.det_ln(), 3.0f64.det_ln()] {
-                let cand = clamp([st[0], st[1], (deg as f64).to_radians(), la]);
-                let r = resid(rz, cand);
-                if r < best - 1e-12 {
-                    best = r;
-                    st = cand;
-                }
-            }
-        }
-        let scale = [1.0, 1.0, 10f64.to_radians(), 0.25];
-        let mut step = 4.0;
-        let mut evals = 0;
-        while step > 0.03 && evals < 800 {
-            let mut improved = false;
-            'axes: for ax in 0..4 {
-                for sign in [1.0, -1.0] {
-                    let mut cand = st;
-                    cand[ax] += sign * step * scale[ax];
-                    let cand = clamp(cand);
-                    let r = resid(rz, cand);
-                    evals += 1;
-                    if r < best - 1e-12 {
-                        best = r;
-                        st = cand;
-                        improved = true;
-                        break 'axes;
-                    }
-                }
-            }
-            if !improved {
-                step *= 0.5;
-            }
-        }
-        st
-    }
-
     /// A small deterministic generator, uniform in `[0, 1)`.
     fn lcg(state: &mut u64) -> f64 {
         *state = state
@@ -1117,10 +913,10 @@ mod tests {
         s
     }
 
-    /// Both compass searches end on the bits the searches without the memo end on, from
+    /// The compass search ends on the bits the search without the memo ends on, from
     /// starts near and far from the truth, with the clamp active and not.
     #[test]
-    fn remembered_scores_leave_the_centre_searches_bit_for_bit() {
+    fn remembered_scores_leave_the_centre_search_bit_for_bit() {
         let mut seed = 11u64;
         for case in 0..16 {
             let w = 24 + case;
@@ -1138,14 +934,6 @@ mod tests {
                     p.1.clamp(bounds[0], bounds[1]),
                 )
             };
-            let clamp4 = |q: [f64; 4]| {
-                [
-                    q[0].clamp(bounds[0], bounds[1]),
-                    q[1].clamp(bounds[0], bounds[1]),
-                    q[2],
-                    q[3].clamp(0.0, MAX_ASPECT.det_ln()),
-                ]
-            };
             let start = clamp2((cx + 7.3 - case as f64, cy - 3.1 + 0.5 * case as f64));
             let mut rz = Resid1d::new(&s, &idx, &cols);
             let got = radial_search(&mut rz, start, clamp2);
@@ -1154,14 +942,6 @@ mod tests {
                 [got.0.to_bits(), got.1.to_bits()],
                 [want.0.to_bits(), want.1.to_bits()],
                 "radial case {case}"
-            );
-            let st = [got.0, got.1, 0.0, 0.0];
-            let got = elliptic_search(&mut rz, st, clamp4);
-            let want = reference_elliptic_search(&mut rz, st, clamp4);
-            assert_eq!(
-                got.map(f64::to_bits),
-                want.map(f64::to_bits),
-                "elliptic case {case}"
             );
         }
         // The memo was exercised, not bypassed.

@@ -103,6 +103,8 @@ struct Area<'a> {
     evidence: Vec<bool>,
     /// The noise beyond rounding, sRGB units, three deviations.
     noise: f64,
+    /// The blendings its fills are tried in ([`Agglomeration::spaces`]).
+    spaces: &'static [Interp],
     /// What a region or a layer costs ([`Agglomeration::shape_price`]).
     price: f64,
     /// Past this no further layer is tried.
@@ -350,6 +352,7 @@ impl<'a> Area<'a> {
             inside,
             evidence,
             noise: 3.0 * (f.sigma_noise - QUANT_HALF_STEP).max(0.0),
+            spaces: m.spaces(comps),
             price: m.shape_price(),
             deadline: m.budget.deadline,
         }
@@ -848,6 +851,7 @@ impl<'a> Area<'a> {
             &strided_union([px, &[]]),
             |p| self.inside[p],
             |p| self.evidence[p],
+            self.spaces,
             true,
             f.sigma_noise,
             f.lambda,

@@ -229,13 +229,13 @@ function draw(chart) {
   // A thin line crosses the commits that lack the measure.
   parts.push(el('path', {class: 'line thin', d: 'M' + (measured.map(([, p]) => p).join('L') || '0 0')}),
     el('path', {class: 'line', d: measured.map(([i, p], n) => (n && measured[n - 1][0] === i - 1 ? 'L' : 'M') + p).join('') || 'M0 0'}));
+  // The releases' names, the last one's always and the others' where there is room.
+  const named = shown.map((r, i) => [i, r.release]).filter(([, t]) => t), wide = 42;
+  const start = i => Math.max(left, Math.min(x(i) - wide / 2, w - right - wide)), last = named.at(-1)?.[0];
   let end = -Infinity;
-  const named = shown.map((r, i) => [i, r.release]).filter(([, t]) => t);
-  const last = named.at(-1), room = last ? x(last[0]) - 44 : Infinity;
-  for (const [i, tag] of named) if (i === last[0] || (x(i) > end && x(i) < room)) {
-    end = x(i) + 44;
-    const near = x(i) > w - right - 20 ? 'end' : x(i) < left + 20 ? 'start' : 'middle';
-    parts.push(el('text', {x: near === 'end' ? w - right : near === 'start' ? left : x(i), y: h - 4, 'text-anchor': near}, tag));
+  for (const [i, tag] of named) if (i === last || (start(i) >= end && start(i) + wide <= start(last))) {
+    end = start(i) + wide;
+    parts.push(el('text', {x: start(i) + wide / 2, y: h - 4, 'text-anchor': 'middle'}, tag));
   }
   const from = shown.findIndex(r => r.commit === $('base').value);
   if (values[from] != null) parts.push(el('circle', {class: 'from', cx: x(from), cy: y(values[from]), r: 4}));
@@ -258,7 +258,7 @@ function point(i) {
   if (!r) return;
   charts.forEach(draw);
   $('at').replaceChildren(el('b', {}, label(r)), ` ${r.release && r.pr ? `#${r.pr} ` : ''}${r.title} · ${day(r)}`,
-    ...(r.passed ? [] : [' · ', el('span', {class: 'up'}, 'the gate failed')]),
+    ...(r.passed === false ? [' · ', el('span', {class: 'up'}, 'the gate failed')] : []),
     ...(r.pr ? [' · ', el('a', {href: `${REPO}/pull/${r.pr}`}, 'pull request')] : []),
     ...(r.run ? [' · ', el('a', {href: `${REPO}/actions/runs/${r.run}`}, 'gate report')] : []));
   families();
@@ -280,7 +280,7 @@ function changes() {
   const rows = shown.map((r, i) => {
     const before = shown.slice(0, i).findLast(b => value(b, MEASURES[0]) != null);
     return el('tr', {}, el('td', {class: 'what'}, r.release ? el('span', {class: 'tag'}, r.release) : '', ' ',
-      r.pr ? el('a', {href: `${REPO}/pull/${r.pr}`}, r.title) : r.title, el('small', {}, day(r) + (r.passed ? '' : ' · the gate failed'))),
+      r.pr ? el('a', {href: `${REPO}/pull/${r.pr}`}, r.title) : r.title, el('small', {}, day(r) + (r.passed === false ? ' · the gate failed' : ''))),
       ...heads.map(m => {
         const v = value(r, m), [said, cls] = before ? change(m, v, value(before, m)) : ['', ''];
         return v == null ? el('td', {}, '–') : el('td', {}, m.show(v), el('br'), el('small', {class: cls, 'aria-label': mark(cls) + said}, said));

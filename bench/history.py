@@ -23,7 +23,8 @@ One JSON object per line, oldest first:
 
     commit, date, title, pr, release     what landed; `release` is its tag, if it has one
     scorer                               `svgeval.SCORER_VERSION`
-    passed, run                          the gate's verdict, and the CI run it came from
+    passed, run                          the gate's verdict, and the CI run it came from; a release
+                                         that was measured later (`record`) has neither
     families                             {family: icons}, in the order of every list below
     artist                               {count: totals}, what the artists' files hold
     against                              the commit that its time was measured against
@@ -242,9 +243,9 @@ def main() -> int:
     if a.does == "record":
         baseline, report = (json.loads((a.gate / name).read_text(encoding="utf-8"))
                             for name in (f"{PLATFORM}.json", "report.json"))
-        about = landed(a.commit)
-        write(a.file, [k for k in read(a.file) if k["commit"] != about["commit"]]
-              + [record(baseline, report, about)])
+        measured = record(baseline, report, landed(a.commit))
+        del measured["passed"]      # today's gate and baseline say nothing about that commit
+        write(a.file, [k for k in read(a.file) if k["commit"] != measured["commit"]] + [measured])
     elif a.does == "sync":
         print(f"{sync(a.file, a.repo, a.branch)} added, {len(read(a.file))} kept")
     else:

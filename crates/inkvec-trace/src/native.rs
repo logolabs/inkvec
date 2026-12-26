@@ -58,8 +58,9 @@ use crate::color::{
     self, de00, linear_to_srgb, oklab_to_rgb, rgb_to_oklab, srgb_to_linear, Oklab, Palette,
     PaletteEvidence,
 };
+use crate::front_end::{self, Faces};
 use crate::regions::{tally_contacts, SliverRound};
-use crate::{front_end, gradient, regularize, ColorOptions, ColorTrace, Rgba, Stopwatch};
+use crate::{gradient, regularize, ColorOptions, ColorTrace, Rgba, Stopwatch};
 
 mod fade;
 mod palette;
@@ -1131,25 +1132,23 @@ pub fn trace_color(img: &Rgba, opts: &ColorOptions, alpha: &[f32]) -> ColorTrace
         &mut pal,
     );
     let face_alpha = rim_alpha(&face_fade, &face_color, &pal);
-    let mut tr = crate::finish_color_trace_alpha(
+    crate::finish_color_trace_alpha(
         img,
         opts,
         &rgb,
         pal,
-        labels,
-        face_fill,
-        face_color,
-        face_src.len(),
+        Faces {
+            labels,
+            fill: face_fill,
+            color: face_color,
+            alpha: Some(face_alpha),
+            fade: face_fade,
+        },
         sigma_noise,
         soft_intake,
         &mut sw,
         Some(alpha),
-        Some(face_alpha),
-    );
-    if tr.face_color.len() == face_fade.len() {
-        tr.face_fade = face_fade;
-    }
-    tr
+    )
 }
 
 /// Stages 2 and 3 of [`trace_color`]: the two-ground palette, then the nearest ink per

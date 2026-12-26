@@ -16,14 +16,14 @@
 //! | model | fitter | cost |
 //! |---|---|---|
 //! | line | total least squares ([`scatter_min_eigen`]) | `½χ² + 2λ + breaks` ([`line_cost_terms`]) |
-//! | G1 cubic | area and moment matching, Levien's quartic ([`best_cubic`]) | `½χ² + 6λ + wobble + over-turn` |
-//! | free cubic (research) | linear least squares, ends pinned ([`try_free_cubic`]) | `½χ² + 6λ + wobble + breaks + over-turn` |
-//! | circular arc | Kåsa algebraic circle ([`CirclePrefix`], [`try_arc`]) | `½χ² + 5λ + breaks` |
+//! | G1 cubic | area and moment matching, Levien's quartic ([`best_cubic`]) | `½χ² + 3λ + wobble + over-turn` |
+//! | free cubic (research) | linear least squares, ends pinned ([`try_free_cubic`]) | `½χ² + 3λ + wobble + breaks + over-turn` |
+//! | circular arc | Kåsa algebraic circle ([`CirclePrefix`], [`try_arc`]) | `½χ² + 3λ + breaks` |
 //! | elliptical arc | algebraic ellipse, Sampson distance ([`try_ellipse`]) | `½χ² + 7λ + breaks` |
 //!
 //! "breaks" is the [`break_cost`] between the model's own end directions and the
 //! estimated tangents at whichever ends are joins; the G1 cubic takes the estimated
-//! tangents as its end directions and so pays none. `crate::cost` reprices 6, 5 and [`turn`].
+//! tangents as its end directions and so pays none. `crate::cost` sets the 3s and [`turn`].
 //!
 //! Every fitter here is closed form or a fixed small number of steps, so a candidate
 //! costs O(1) in the span length (or O([`MAX_RESIDUAL_SAMPLES`]) for a cubic's

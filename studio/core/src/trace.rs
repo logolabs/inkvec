@@ -798,9 +798,9 @@ pub fn draw(
     // without this it silently writes a single rectangle and the app would present that
     // as a trace.
     args.strict = true;
-    // `lossy` is a question about the container, and its first bytes answer it — the same
+    // `lossy` is a question about the container, and its beginning answers it — the same
     // resolution `inkvec::trace` does for a caller who handed over a file.
-    let head: Vec<u8> = source.bytes[..source.bytes.len().min(32)].to_vec();
+    let head: Vec<u8> = source.bytes[..source.bytes.len().min(inkvec_cli::HEAD)].to_vec();
     let args = inkvec_cli::resolve_lossy(&args, move || Some(head));
 
     // The drawing, either from the pipeline or from the one already in hand. Only the
@@ -1228,6 +1228,7 @@ fn trace_denoised(
     let restore_s = started.elapsed().as_secs_f64();
     // Restored input is traced with soft intake on, as the engine's pre-pass forces it.
     intake.args.lossy = inkvec_sr::Mode::On;
+    intake.args.no_undo = true; // the network has done it
     let (w, h) = (intake.img.width, intake.img.height);
     let mut traced = inkvec_cli::trace_prepared(intake)?;
     traced.stats.insert(
@@ -2600,7 +2601,7 @@ mod cache_tests {
                 ..s.clone()
             },
             Settings {
-                bezier_cost: 3.0,
+                bezier_cost: 5.0,
                 ..s.clone()
             },
             Settings {

@@ -133,8 +133,15 @@ pub use limits::optimal_multimodel_forced;
 pub(crate) use limits::Limits;
 use scan::{SpanScorer, Table};
 
-/// Parameters a cubic adds to the document: two control points and an endpoint.
-pub const PARAMS_CUBIC: f64 = 6.0;
+/// What a cubic costs the fit, in parameters, where a line costs [`PARAMS_LINE`]: half the six
+/// numbers it is written with, because its control points are mostly predictable from its end
+/// ([`crate::cost`] says how that was counted).
+pub const PARAMS_CUBIC: f64 = 3.0;
+
+/// Degrees of turn up to which a join that a curve takes part in is offered as an exactly
+/// smooth one ([`join_target`]). Whether it becomes one is settled by the measured points, so
+/// this only bounds what is tried.
+const SMOOTH_TRIED_DEGREES: f64 = 45.0;
 
 /// `INKVEC_DPDBG`: print the dynamic program's decisions to stderr.
 pub fn dp_debug() -> bool {
@@ -156,6 +163,16 @@ const PRUNE_PATIENCE: usize = 8;
 /// to at most this many (see [`optimal_multimodel_capped_full`]). A 128px image never
 /// reaches it, so the benchmark at that size is untouched.
 const DP_MAX_POINTS: usize = 768;
+
+/// An outline of more than this many points is solved coarsely first (see [`solve_open`]).
+const COARSE_FROM: usize = 64;
+
+/// There, a piece may at first end at every so many points only.
+const COARSE: usize = 3;
+
+// So the fine pass offers every span of the coarse solution again: between the two ends of
+// one there are at most `2 · COARSE` others, too few to end the scan.
+const _: () = assert!(2 * COARSE < PRUNE_PATIENCE);
 
 /// [`DP_MAX_POINTS`], or the cap a caller set with [`with_dp_max_points`]. The program is
 /// O(n²) in its points and its early cut-off never fires on smooth, exact input, so a
@@ -647,7 +664,8 @@ struct Solution {
 ///   is looking for the wrong thing.
 /// - **Coarsen where a break may fall.** Allowing breaks only on even indices — corners
 ///   and every local curvature maximum exempted — costs dE00 0.1497 -> 0.2207 at almost
-///   unchanged parameter count. Half the resolution, half again the error.
+///   unchanged parameter count. Half the resolution, half again the error. (As the last word.
+///   As the first it is another matter: see the end of this comment.)
 ///
 /// That last one is the finding. Placement matters to the point because these cubics are
 /// G1: the end tangent *directions* come from a per-vertex estimator and only the arm
@@ -687,6 +705,23 @@ struct Solution {
 /// constant. See [`crate::candidates::wobble_penalty_factor`]. The implementation is in
 /// this branch's history (commit 3f1abc0, reverted in e3746b0) if anyone wants to rerun
 /// it; nothing here suggests it is worth the two hundred lines.
+///
+/// # Coarse, then fine
+///
+/// Where a break falls matters to the point, but which breaks there are hardly depends on
+/// it. So in normal fitting an outline of more than [`COARSE_FROM`] points is solved twice:
+/// first with breaks at every [`COARSE`]rd point and at corners only ([`coarse`]), about a
+/// ninth of the spans, then with breaks at any point near one the first solution has
+/// ([`around`]). Both weigh every point. The second is never the costlier, since it may repeat
+/// the first. It need not be the optimum over all breaks: of 625 outlines of 59 icons 70 % got
+/// it and one in 200 cost more than three numbers too much, 0.7 % in all. Without the corners
+/// a square turned by 23 degrees came back with two of its corners cut by small curves, at
+/// more than twice the price of four lines. That is the first two steps of C. Raphael (2001), "Coarse-to-fine
+/// dynamic programming", *IEEE Transactions on Pattern Analysis and Machine Intelligence*
+/// 23(12):1379–1390, doi:10.1109/34.977562, who goes on until the optimum is certain.
+///
+/// Measured in Quality mode, whole traces on one thread: 14 % less time at 128 px, 24 % at
+/// 512 px, and drawings neither nearer to the artists' nor further on 291 icons.
 #[allow(clippy::too_many_arguments)]
 fn solve_open(
     pts: &[Point],
@@ -708,52 +743,64 @@ fn solve_open(
     if let Some((memo, cut)) = ellipses {
         scorer = scorer.sharing_ellipses(memo, cut);
     }
-    let tab = scorer.fill(lim, |live| {
-        if parallel {
-            scan::fork_width(live, threads)
-        } else {
-            1
-        }
-    });
+    let fill = |ends: &[usize]| {
+        scorer.fill(lim, ends, |live| {
+            if parallel {
+                scan::fork_width(live, threads)
+            } else {
+                1
+            }
+        })
+    };
+    let tab = if lim.is_free() && n > COARSE_FROM {
+        fill(&around(&fill(&coarse(tan, n)).vertices(), n))
+    } else {
+        fill(&(0..n).collect::<Vec<_>>())
+    };
+    let vertices = tab.vertices();
     let Table {
         best,
-        from,
         kind,
         arms,
         tans,
         arcs,
+        ..
     } = tab;
 
-    let mut vertices = Vec::new();
-    let mut kinds = Vec::new();
-    let mut seg_arms = Vec::new();
-    let mut seg_tans = Vec::new();
-    let mut seg_arcs = Vec::new();
-    let mut cur = n - 1;
-    while cur != usize::MAX {
-        vertices.push(cur);
-        if cur == 0 {
-            break;
-        }
-        kinds.push(kind[cur]);
-        seg_arms.push(arms[cur]);
-        seg_tans.push(tans[cur]);
-        seg_arcs.push(arcs[cur]);
-        cur = from[cur];
-    }
-    vertices.reverse();
-    kinds.reverse();
-    seg_arms.reverse();
-    seg_tans.reverse();
-    seg_arcs.reverse();
+    let ends = &vertices[1..];
     Solution {
-        vertices,
-        kinds,
-        arms: seg_arms,
-        tans: seg_tans,
-        arcs: seg_arcs,
+        kinds: ends.iter().map(|&j| kind[j]).collect(),
+        arms: ends.iter().map(|&j| arms[j]).collect(),
+        tans: ends.iter().map(|&j| tans[j]).collect(),
+        arcs: ends.iter().map(|&j| arcs[j]).collect(),
         cost: best[n - 1],
+        vertices,
     }
+}
+
+/// The breaks the first pass may use, of `n` points: every [`COARSE`]rd point, the last, and
+/// each point where the outline turns by a corner's angle or more and by more than next to it.
+fn coarse(tan: &Tangents, n: usize) -> Vec<usize> {
+    let turn = |k: usize| turn_angle(tan.incoming[k], tan.outgoing[k]);
+    let corner = |k: usize| {
+        let t = turn(k);
+        t >= g1_break_radians() && t >= turn(k - 1) && t >= turn(k + 1)
+    };
+    let may = |k: &usize| k.is_multiple_of(COARSE) || *k == n - 1 || corner(*k);
+    (0..n).filter(may).collect()
+}
+
+/// The breaks the second pass may use: every index below `n` within [`COARSE`] of one in `at`,
+/// and what lies between two such stretches where that is no more points. Ascending, as `at`.
+fn around(at: &[usize], n: usize) -> Vec<usize> {
+    let mut out: Vec<usize> = Vec::with_capacity(at.len() * (2 * COARSE + 1));
+    for &v in at {
+        let next = out.last().map_or(0, |&last| last + 1);
+        let near = v.saturating_sub(COARSE);
+        let from = if near <= next + COARSE { next } else { near };
+        out.extend(from..(v + COARSE + 1).min(n));
+    }
+    out
 }
 
 /// Cost of one candidate segment, computed without prefix sums.
@@ -958,7 +1005,7 @@ pub(crate) fn polish_arms(
 /// 1. line–line corners move to the intersection of their fitted lines
 ///    ([`adjust_vertices_at`], as in [`crate::fit_path`]);
 /// 2. each cubic's arms are polished against the full residual ([`polish_arms`]);
-/// 3. at joins the program left smooth (break below [`G1_BREAK_DEGREES`]) the shared
+/// 3. at joins that turn by less than [`SMOOTH_TRIED_DEGREES`] the shared
 ///    tangent is re-estimated symmetrically, or set to the adjacent line's direction, so
 ///    the emitted path is exactly G1 there; accepted only when it does not cost more
 ///    residual than the break it removes.
@@ -1078,10 +1125,10 @@ impl SegState {
 
 /// Step 3 of [`refine`]: make the joins the program left smooth exactly G1.
 ///
-/// At every join whose turn is below the break angle ([`g1_break_radians`]) and that
-/// touches no arc, a shared direction is chosen ([`join_target`]) and the cubic(s) on
-/// either side are refitted to it (G1 arms by moments, then [`polish_arms`]). The change
-/// is kept when it does not cost more residual than the break it removes:
+/// At every join that turns by less than [`SMOOTH_TRIED_DEGREES`] and touches no arc, a
+/// shared direction is chosen ([`join_target`]) and the cubic(s) on either side are
+/// refitted to it (G1 arms by moments, then [`polish_arms`]). The change is kept when it
+/// does not cost more residual than the break it removes:
 /// `½·χ²_new ≤ ½·χ²_old + break_cost(old directions)`. Joins are visited in order, each
 /// seeing the previous ones' changes. `pos` are the vertex positions from step 1, which
 /// give a line its direction.
@@ -1173,8 +1220,8 @@ fn make_joins_smooth(
 /// The shared direction to give the join `k` between segments `a` and `b`, or `None` to
 /// leave it alone.
 ///
-/// Left alone: a turn at or above the break angle (a real corner), two lines (nothing to
-/// refit), and any join with an arc on either side — an arc's direction is its own: it is
+/// Left alone: a turn of [`SMOOTH_TRIED_DEGREES`] or more, two lines (nothing to refit),
+/// and any join with an arc on either side — an arc's direction is its own: it is
 /// the circle the points fit, and turning its end to meet a neighbour would move geometry
 /// the residual already settled. A line next to a cubic gives the cubic the line's
 /// direction. Two cubics take a symmetric tangent estimated at the vertex over at most
@@ -1193,7 +1240,7 @@ fn join_target(
     let kinds = &sol.kinds;
     let m = v.len();
     let angle = turn_angle(out_a, in_b);
-    if angle >= g1_break_radians() {
+    if angle >= g1_break_radians().max(SMOOTH_TRIED_DEGREES.to_radians()) {
         return None;
     }
     if matches!(kinds[a], SegKind::Arc) || matches!(kinds[b], SegKind::Arc) {

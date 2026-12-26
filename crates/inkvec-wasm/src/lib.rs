@@ -248,7 +248,9 @@ fn prepare_inner(bytes: &[u8], options: &str) -> Result<Intake, JsValue> {
         max_dim,
         ..opts.pipeline_args()
     };
-    let args = inkvec_cli::resolve_lossy(&args, || Some(bytes.to_vec()));
+    let args = inkvec_cli::resolve_lossy(&args, || {
+        Some(bytes[..bytes.len().min(inkvec_cli::HEAD)].to_vec())
+    });
     Ok(Intake {
         inner: inkvec_cli::intake(img, &args, Some((arr_w as usize, arr_h as usize))),
         denoised: false,
@@ -372,6 +374,7 @@ impl Intake {
         } = self;
         if denoised {
             inner.args.lossy = inkvec_sr::Mode::On;
+            inner.args.no_undo = true; // the network has done it
         }
         let args = inner.args.clone();
         let t = inkvec_cli::trace_prepared(inner).map_err(|e| JsValue::from_str(&e.to_string()))?;

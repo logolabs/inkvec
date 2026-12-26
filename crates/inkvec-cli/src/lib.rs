@@ -69,6 +69,7 @@ mod select;
 mod soft_intake;
 mod strokes;
 mod uncertainty;
+pub mod undo;
 mod units;
 
 #[cfg(test)]
@@ -248,6 +249,8 @@ pub struct Intake {
     pub img: inkvec_trace::Rgba,
     /// The settings, with the pixel-denominated knobs priced in this raster's own units.
     pub args: Args,
+    /// Those knobs as they were asked for: precision, min-area and lambda scale.
+    pub asked: (f64, f64, f64),
     /// Whether an exact pixel-grid upscale was undone.
     pub replicated: bool,
     /// Whether anything resampled the raster, which is what decides if the SVG must be
@@ -387,11 +390,13 @@ pub fn intake(
         normalised = true;
     }
 
+    let asked = (args.precision, args.min_area, args.lambda_scale);
     let args = price_in_raster_units(&img, args);
 
     Intake {
         img,
         args,
+        asked,
         replicated,
         normalised,
         stretch: replicated || soft_reduced,
@@ -553,12 +558,12 @@ fn trace_prepared_priced(prepared: Intake) -> Result<Traced, Box<dyn std::error:
     let Intake {
         mut img,
         args,
+        asked,
         replicated,
         normalised,
         stretch,
         display,
     } = prepared;
-    let (display_w, display_h) = display;
     let args = &args;
     let mut sr_note: Option<String> = None;
 
@@ -568,12 +573,9 @@ fn trace_prepared_priced(prepared: Intake) -> Result<Traced, Box<dyn std::error:
     img = pass.img;
     let restore_note = pass.note;
     let restored = pass.restored;
-    let mut probe = pass.probe;
     // A probe is traced in colour, because it is measured against the colour input (see
     // `trace_once`); under monochrome it decides and is then traced again as asked.
-    if args.monochrome {
-        probe = None;
-    }
+    let mut probe = pass.probe.filter(|_| !args.monochrome);
     if args.sr == inkvec_sr::Mode::Off {
         // `auto` kept the input, and nothing else is going to look at it: the probe is the
         // trace, stage log and lambda included, as the plain path reports them.
@@ -642,31 +644,35 @@ fn trace_prepared_priced(prepared: Intake) -> Result<Traced, Box<dyn std::error:
 
     // The SVG is presented at the size it arrived at -- or, when SR ran, at the size SR
     // produced -- while the viewBox stays at the (capped) size the tracer actually saw.
-    let (display_w, display_h) = if replicated {
-        (display_w, display_h)
-    } else if sr_on {
+    let display = if sr_on && !replicated {
         (img.width, img.height)
     } else {
-        (display_w, display_h)
+        display
     };
+
+    // What the restorer or an upscaler returns is not a picture that a filter or a codec made.
+    let (img, args, mut traced, note) = if restored || sr_on {
+        (img, args.clone(), None, None)
+    } else {
+        put_back(img, args, asked)?
+    };
+    let (args, sr_note) = (&args, note.or(sr_note));
 
     // With `--hypotheses`, the structural alternatives are traced as well and the trace with
     // the shortest description length against this raster is kept (see `select`). The
     // raster is cloned only then; the default path moves it into the one trace.
     let (w, h) = (img.width, img.height);
+    let mut trace = |img| traced.take().map_or_else(|| trace_bordered(img, args), Ok);
     let (svg, mut stats, lambda) = if args.hypotheses && hypotheses_apply(args) {
-        let base = trace_bordered(img.clone(), args)?;
+        let base = trace(img.clone())?;
         select::choose(&img, args, base, |a| trace_bordered(img.clone(), a))?
     } else {
-        trace_bordered(img, args)?
+        trace(img)?
     };
-    if let Some(n) = sr_note {
-        stats.insert(0, n);
+    for note in [sr_note, restore_note].into_iter().flatten() {
+        stats.insert(0, note);
     }
-    if let Some(n) = restore_note {
-        stats.insert(0, n);
-    }
-    let svg = present_if(svg, normalised, (w, h), (display_w, display_h), stretch);
+    let svg = present_if(svg, normalised, (w, h), display, stretch);
     Ok(Traced {
         svg,
         stats,
@@ -674,6 +680,51 @@ fn trace_prepared_priced(prepared: Intake) -> Result<Traced, Box<dyn std::error:
         height: h,
         lambda: Some(lambda),
     })
+}
+
+/// What [`put_back`] hands on: the picture, the settings to trace it with, its trace if one was
+/// made on the way and still holds, and a note on what was taken out.
+type PutBack = (
+    inkvec_trace::Rgba,
+    Args,
+    Option<select::Trace>,
+    Option<String>,
+);
+
+/// Undo what was done to the picture since it was drawn, if it was resized or saved as a JPEG
+/// ([`undo`]). `asked` are the settings that are priced by the picture, as they were asked for.
+fn put_back(
+    img: inkvec_trace::Rgba,
+    args: &Args,
+    asked: (f64, f64, f64),
+) -> Result<PutBack, Box<dyn std::error::Error>> {
+    let mut args = args.clone();
+    if args.no_undo || args.mode != TraceMode::Quality {
+        return Ok((img, args, None, None));
+    }
+    // What was priced for the picture as it came is priced again for the repaired one.
+    let price = |img: &inkvec_trace::Rgba, args: Args| {
+        let (precision, min_area, lambda_scale) = asked;
+        let args = Args {
+            precision,
+            min_area,
+            lambda_scale,
+            ..args
+        };
+        price_in_raster_units(img, &args)
+    };
+    Ok(
+        match undo::undone(&img, &args, price, trace_bordered, |t| &t.0)? {
+            undo::Outcome::AsItCame { exact } => {
+                args.exact_pixels = exact;
+                (img, args, None, None)
+            }
+            undo::Outcome::Traced(t) => (img, args, Some(t), None),
+            undo::Outcome::Repaired(repaired, priced, note) => {
+                (repaired, *priced, None, Some(note))
+            }
+        },
+    )
 }
 
 /// The SVG presented at `display` (see [`present`]) when the raster was normalised or
@@ -912,33 +963,42 @@ fn run(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
     // is, and not inside the tracer, which only ever sees decoded pixels. Reading the
     // first few bytes is enough for every container the tracer accepts.
     let args = &resolve_lossy(args, || {
-        let mut head = [0u8; 32];
         use std::io::Read;
-        std::fs::File::open(&args.input)
-            .and_then(|mut f| f.read(&mut head).map(|n| head[..n].to_vec()))
-            .ok()
+        let mut head = Vec::new();
+        let file = std::fs::File::open(&args.input).ok()?;
+        file.take(HEAD as u64).read_to_end(&mut head).ok()?;
+        Some(head)
     });
     let t = trace_image_sized(img, args, Some((arr_w as usize, arr_h as usize)))?;
     finish(args, t.svg, t.stats, t.width, t.height, t.lambda)
 }
 
-/// Turn `--lossy auto` into a definite yes or no by looking at the container.
+/// How much of a file to hand [`resolve_lossy`]: a JPEG's tables stand before its picture,
+/// but a colour profile and a thumbnail can stand before them.
+pub const HEAD: usize = 1 << 20;
+
+/// Turn `--lossy auto` into a definite yes or no by looking at the container, and read how a
+/// JPEG was made.
 ///
-/// `head` supplies the first bytes of the source file, or `None` when they cannot be read;
+/// `head` supplies the first [`HEAD`] bytes of the source file, or `None` when they cannot be read;
 /// an unreadable or unrecognised container resolves to `Off`, because the palette's noise
 /// guard costs 10.9 % on the 246-icon screen set when it runs on a clean intake
 /// (0.4005 -> 0.4442, measured 2026-09-08) and must not fire on a guess.
 pub fn resolve_lossy(args: &Args, head: impl FnOnce() -> Option<Vec<u8>>) -> Args {
     let mut out = args.clone();
+    if out.lossy == inkvec_sr::Mode::Off {
+        return out;
+    }
+    let head = head().unwrap_or_default();
     if out.lossy == inkvec_sr::Mode::Auto {
-        let lossy = head()
-            .and_then(|b| inkvec_trace::lossy_container(&b))
-            .unwrap_or(false);
-        out.lossy = if lossy {
+        out.lossy = if inkvec_trace::lossy_container(&head).unwrap_or(false) {
             inkvec_sr::Mode::On
         } else {
             inkvec_sr::Mode::Off
         };
+    }
+    if inkvec_trace::decoded_as_stored(&head) {
+        out.codec = undo::jpeg::Codec::read(&head);
     }
     out
 }

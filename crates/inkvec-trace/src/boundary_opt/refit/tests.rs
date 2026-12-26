@@ -136,6 +136,7 @@ fn run_at(rgb: &[[f32; 3]], (fitted, prims): &mut Drawing, decimals: usize) -> O
         symmetry: &crate::symmetry::detect(&map, &[], &[]),
         decimals,
         written: &vec![1; map.edges.len()],
+        noise: pieces::NOISE,
     };
     refit(&map, &target, fitted, prims, &|_, _| {})
 }

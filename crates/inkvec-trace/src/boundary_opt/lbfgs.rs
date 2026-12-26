@@ -229,6 +229,7 @@ pub(super) fn descend(
             iters,
             moved: 0,
             scale: 1.0,
+            seen: None,
         },
         pos,
     ))

@@ -40,6 +40,7 @@ fn run(rgb: &[[f32; 3]], truth: &[Point], d: &mut Drawing, written: u32) -> Opti
         symmetry: &crate::symmetry::detect(&map, &[], &[]),
         decimals: 2,
         written: &[written],
+        noise: NOISE,
     };
     let cfg = FitConfig {
         lambda: LAMBDA,
@@ -143,7 +144,7 @@ fn two_curves_where_one_would_do_become_one() {
     let truth = leaf(&mut || 0.0);
     let line = outline(&truth, None);
     let rgb = image(&coverage(std::slice::from_ref(&line)));
-    // Its first cubic cut in two: the same outline to the last digit, for six numbers more.
+    // Its first cubic cut in two: the same outline to the last digit, at the price of one more.
     let mut path = truth.clone();
     let (i, a) = (0..path.segments.len())
         .map(|i| (i, vertex(&path, i)))
@@ -161,8 +162,8 @@ fn two_curves_where_one_would_do_become_one() {
     ];
     path.segments.splice(i..=i, halves);
     let mut d: Drawing = (vec![path], vec![None]);
-    let changes = run(&rgb, &line, &mut d, 1).expect("six numbers to save");
-    assert_eq!(changes.numbers, -6.0);
+    let changes = run(&rgb, &line, &mut d, 1).expect("a curve to save");
+    assert_eq!(changes.numbers, -inkvec_fit::cost::cubic_params());
     assert_eq!(d.0[0].segments.len(), truth.segments.len());
     assert!(error(&rgb, &d.0, &d.1) < 2e-3);
 }
@@ -312,6 +313,7 @@ fn boundaries_that_met_still_meet() {
                 symmetry: &crate::symmetry::detect(&map, &[], &[]),
                 decimals: 2,
                 written: &[1, 1],
+                noise: NOISE,
             },
             cfg: &FitConfig {
                 lambda: LAMBDA,
@@ -416,6 +418,7 @@ fn a_change_that_would_cross_is_taken_back() {
         symmetry: &crate::symmetry::detect(&map, &[], &[]),
         decimals: 2,
         written: &[1, 1],
+        noise: NOISE,
     };
     let cfg = FitConfig {
         lambda: LAMBDA,

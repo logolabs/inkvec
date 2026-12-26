@@ -877,11 +877,10 @@ pub const CONTROLS: &[Control] = &[
         curve: 1.0,
         decimals: 1,
         stops: &[
-            Stop { at: 0.0, label: "more curves" },
-            Stop { at: 0.4, label: "default" },
+            Stop { at: 0.1, label: "default" },
             Stop { at: 1.0, label: "more lines" },
         ],
-        help: "What one Bézier curve costs the fit, in parameters; a straight line costs 2. At the default, 6, a chain of short lines is cheaper than the one curve that describes it, which is why traces come out less curved than hand-drawn artwork. Lower it and the tracer draws more curves and fewer lines, at some cost in file size.",
+        help: "What one Bézier curve costs the fit, in parameters; a straight line costs 2. The default, 3, is what the files of 1,202 hand-drawn icons say a curve is worth. Raise it and the tracer draws more straight lines and fewer curves.",
         modes: Modes::QualityOnly,
     },
     Control {
@@ -895,11 +894,10 @@ pub const CONTROLS: &[Control] = &[
         curve: 1.0,
         decimals: 0,
         stops: &[
-            Stop { at: 0.0, label: "sharper" },
-            Stop { at: 0.15, label: "default" },
+            Stop { at: 0.03, label: "default" },
             Stop { at: 1.0, label: "smoother" },
         ],
-        help: "The turn, in degrees, at a join that is charged as a full corner; below it the charge ramps up gradually. Raising it lets gentler bends stay smooth, which tends to give more curves and a little more detail, at a somewhat larger file. The default is 10°.",
+        help: "The turn, in degrees, at a join that is charged as a full corner; below it the charge ramps up gradually. Raising it lets gentler bends stay smooth, which tends to give more curves and a little more detail, at a somewhat larger file. The default is 3°.",
         modes: Modes::QualityOnly,
     },
     // ----------------------------------------------------------------- Output ---
@@ -1040,12 +1038,12 @@ mod tests {
     #[test]
     fn changed_curve_prices_reach_the_engine() {
         let s = Settings {
-            bezier_cost: 3.0,
+            bezier_cost: 5.0,
             corner_angle: 30.0,
             ..Settings::default()
         };
         let a = s.to_args();
-        assert_eq!(a.bezier_cost, Some(3.0));
+        assert_eq!(a.bezier_cost, Some(5.0));
         assert_eq!(a.corner_angle, Some(30.0));
     }
 

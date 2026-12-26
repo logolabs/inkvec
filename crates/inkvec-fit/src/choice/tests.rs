@@ -163,10 +163,33 @@ fn no_path_costs_less_than_the_floor() {
         }
     }
     assert!(checked > 5000);
-    // A 16 px frame: every single line misses the frame badly, so the floor is the
-    // two-segment price.
+    // A 16 px frame: every single line misses the frame badly, so the floor is the price of
+    // one curve.
     let cfg = FitConfig::default();
-    assert_eq!(cost_floor(&frame(16, 16), &cfg), 6.0 * cfg.lambda);
+    assert_eq!(cost_floor(&frame(16, 16), &cfg), 5.0 * cfg.lambda);
+}
+
+/// An arc through its own points costs the start point and its three numbers. When a cubic is
+/// asked to cost more, the floor has to go by the arc.
+#[test]
+fn the_floor_goes_by_the_cheaper_curve() {
+    let at = |k: u32| {
+        let a = f64::from(k) * std::f64::consts::FRAC_PI_2 / 24.0;
+        Point::new(20.0 * a.cos(), 20.0 * a.sin())
+    };
+    let poly = Polyline::with_uniform_sigma((0..=24).map(at).collect(), 0.05, false);
+    let arc = FittedPath {
+        start: at(0),
+        segments: vec![Segment::circular_arc(20.0, false, true, at(24))],
+        closed: false,
+    };
+    let cfg = FitConfig::default();
+    let prices = crate::cost::CostModel::with_overrides(Some(6.0), None);
+    crate::cost::with_cost_model(prices, || {
+        let (cost, floor) = (boundary_cost(&poly, &arc, &cfg), cost_floor(&poly, &cfg));
+        assert!((cost - 5.0 * cfg.lambda).abs() < 1e-3, "{cost}");
+        assert!(floor <= cost, "a floor of {floor} above {cost}");
+    });
 }
 
 /// The floor proves nothing when it cannot: negative or NaN λ, and NaN coordinates.

@@ -166,6 +166,8 @@ pub(crate) fn color_options(args: &Args, width: usize, height: usize) -> ColorOp
         // that, treating it as "not known to be lossy" keeps a clean intake untouched.
         lossy_intake: args.lossy == inkvec_sr::Mode::On,
         restored: args.restored,
+        undone: args.undone,
+        exact_pixels: args.exact_pixels,
         alpha_inks: args.cutout,
         native_alpha: args.native_alpha,
         simplify_faint: args.simplify_faint,
@@ -363,7 +365,7 @@ fn finish_color(
     traced: inkvec_trace::ColorTrace,
 ) -> Result<(String, Vec<String>), Stop> {
     let (w, h) = (img.width, img.height);
-    dump_map(&traced, w, h)?;
+    dump_map(args, &traced, w, h)?;
     refuse_flat(args, &traced)?;
     let mut sw = inkvec_trace::Stopwatch::start();
     inkvec_core::progress::begin("fit_dp");
@@ -536,7 +538,7 @@ fn fit_and_repair(
     // stage too, so that a boundary the repair refitted was polished afterwards.)
     let order = planar::face_edge_order(map);
     let repaired = repair_fits(&order, &mut fits, args, cfg, fast);
-    if args.lossy == inkvec_sr::Mode::On && !args.restored {
+    if args.lossy == inkvec_sr::Mode::On && !args.restored && !args.undone {
         square_corners(&mut fits);
     }
     sw.mark("repair");
@@ -641,9 +643,15 @@ fn monochrome(
 /// half the run. Format (little endian): u32 w, h, n_labels, n_edges; then per edge u32
 /// left, right, u8 closed, u32 n, then n x (f32 x, f32 y, f32 sigma), coordinates in px of
 /// the traced raster. Same intake as a trace. The [`Stop`] to hand back -- written, or the
-/// write failed -- is the error; nothing happens when the variable is not set.
-fn dump_map(traced: &inkvec_trace::ColorTrace, w: usize, h: usize) -> Result<(), Stop> {
-    let Some(path) = inkvec_core::env::path("INKVEC_DUMP_MAP") else {
+/// write failed -- is the error; nothing happens when the variable is not set, or on the draft
+/// that [`crate::undo`] compares with the picture.
+fn dump_map(
+    args: &Args,
+    traced: &inkvec_trace::ColorTrace,
+    w: usize,
+    h: usize,
+) -> Result<(), Stop> {
+    let Some(path) = inkvec_core::env::path("INKVEC_DUMP_MAP").filter(|_| !args.draft) else {
         return Ok(());
     };
     let mut buf: Vec<u8> = Vec::new();

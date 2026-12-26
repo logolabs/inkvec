@@ -103,6 +103,11 @@ pub(super) fn refit_to_pixels(
         symmetry: scene.symmetry,
         decimals: crate::pathdata::emit_decimals(args.precision),
         written: &times_written(scene.order, fitted, scene.clear),
+        noise: if args.undone {
+            refit::pieces::NOISE_LEFT
+        } else {
+            refit::pieces::NOISE
+        },
     };
     let mirror = |f: &mut [FittedPath], p: &mut [Option<PrimitiveFit>]| {
         apply_mirrors(scene.symmetry, f, p);

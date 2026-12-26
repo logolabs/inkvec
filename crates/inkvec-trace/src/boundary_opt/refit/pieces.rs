@@ -35,7 +35,7 @@ use rayon::prelude::*;
 use inkvec_core::math::DetMath;
 use inkvec_core::{Polyline, Vec2};
 use inkvec_fit::curves::{arc_ellipse_center, PARAMS_ARC_WRITTEN};
-use inkvec_fit::{FitConfig, PARAMS_LINE};
+use inkvec_fit::FitConfig;
 
 use super::*;
 
@@ -63,7 +63,13 @@ const ROUNDS: [[(usize, f64); 2]; 3] = [
 /// drawings are about as long as before. It was 4.5 until the search of the paint order
 /// saved numbers; at 2 those are spent here, for 5.7 % less error and 0.5 % fewer numbers
 /// with both than with neither.
-const NOISE: f64 = 2.0;
+pub const NOISE: f64 = 2.0;
+
+/// The same for an image the marks of a codec were taken out of: some of them are left. On 31
+/// JPEGs of the gate, the squared error against the artist's drawing, enlarged, was 1,145
+/// before the marks were taken out, with 1.02 times the artist's numbers. After, it is 606
+/// with 1.26 times as many at `s` = 2, 619 with 1.12 at this, and 625 with 1.09 at 6.
+pub const NOISE_LEFT: f64 = 4.5;
 
 /// The price of one more degree of turning, in numbers: so that a wiggle is not bought with a
 /// few grey levels. This and the next two were set at `s` = 4.5. With turning free the error
@@ -123,12 +129,15 @@ fn vertex(p: &FittedPath, i: usize) -> Point {
     }
 }
 
-/// How many numbers a piece is written with.
+/// What a run of pieces costs, in numbers: the fit's own prices ([`inkvec_fit::cost`]), so that
+/// the two agree on which drawing is the simpler one. Only an arc is charged all seven numbers
+/// it is written with. The pixels have placed it by now, and where a curve draws the same,
+/// the curve is the shorter to write: 2 % fewer coordinates at the same quality, on 194 icons
+/// kept apart.
 fn numbers(pieces: &[Segment]) -> f64 {
     let of = |s: &Segment| match s {
-        Segment::Line(_) => PARAMS_LINE,
-        Segment::Cubic(..) => 6.0,
         Segment::Arc { .. } => PARAMS_ARC_WRITTEN,
+        s => s.params(),
     };
     pieces.iter().map(of).sum()
 }
@@ -274,7 +283,8 @@ impl Desk<'_> {
     /// times as it is written.
     fn price(&self, k: usize) -> f64 {
         let copies = self.target.written.get(k).copied().unwrap_or(1).max(1);
-        self.cfg.lambda * self.map.edges[k].lambda_scale * NOISE * NOISE * f64::from(copies)
+        let noise = self.target.noise;
+        self.cfg.lambda * self.map.edges[k].lambda_scale * noise * noise * f64::from(copies)
     }
 
     /// Whether a change to boundary `k` is worth it: `gain`, half the fall of the squared

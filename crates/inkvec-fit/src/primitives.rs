@@ -2,8 +2,8 @@
 //! (DESIGN.md §2.8, S4).
 //!
 //! The cubic alphabet has a description-length floor of its own. A circle is four cubics
-//! — 26 parameters with the start point — where `<circle>` is three. Under the MDL
-//! objective that gap is worth about 23·λ ≈ 165 nats, which is far more than the fidelity
+//! — 26 numbers with the start point, 14 as they are charged — where `<circle>` is three. Under the MDL
+//! objective that gap is worth about 11·λ ≈ 75 nats, which is far more than the fidelity
 //! term can ever recover, so the only reason primitives are not chosen is that they are
 //! not *offered*. This module offers them, scored by exactly the objective everything
 //! else is scored by: `0.5·chi² + λ·params`, with chi² the weighted sum of squared

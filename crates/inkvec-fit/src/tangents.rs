@@ -20,13 +20,14 @@ use inkvec_core::math::DetMath;
 use inkvec_core::{Point, Polyline, Vec2};
 
 /// Tangent break, in degrees, at which a join is charged the full cost of a corner
-/// (one parameter, `λ`). Below it the charge ramps quadratically.
-pub const G1_BREAK_DEGREES: f64 = 10.0;
+/// (one parameter, `λ`). Below it the charge ramps quadratically. Why so small an angle is in
+/// [`crate::cost`]'s overview.
+pub const G1_BREAK_DEGREES: f64 = 3.0;
 
 /// Widest tangent window, in points on each side.
 pub const TANGENT_WINDOW_MAX: usize = 16;
 
-/// Break angle threshold in radians: 10 degrees unless the trace in progress asked for another
+/// Break angle threshold in radians: [`G1_BREAK_DEGREES`] unless the trace in progress asked for another
 /// (see [`crate::cost`]).
 pub(crate) fn g1_break_radians() -> f64 {
     crate::cost::g1_break_radians()

@@ -509,7 +509,7 @@ fn merge_round(
             // A smoothness prior, expressed where it can be paid for.
             //
             // The objective has no preference between a curve and a polyline that fit
-            // equally well, and a line is a third the price, so runs of short chords
+            // equally well, and a line is the cheaper, so runs of short chords
             // survive wherever they are honest. Preferring the curve is a claim about
             // icons rather than about the pixels, and this is the one place it can be made
             // without disturbing anything else: the run's own vertices are kept, only the

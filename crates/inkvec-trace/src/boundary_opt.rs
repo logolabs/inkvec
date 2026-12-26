@@ -106,6 +106,7 @@ use crate::gradient::FillModel;
 use crate::planar::PlanarMap;
 
 mod band;
+mod doubt;
 mod folds;
 mod lbfgs;
 mod linesearch;
@@ -615,6 +616,8 @@ pub struct Report {
     /// `Σ σ_v·|p_v − p⁰_v| / Σ |p_v − p⁰_v|` it kept (1 when it backed nothing off; see
     /// `fold_guard_local`).
     pub scale: f64,
+    /// What the solved boundary leaves unexplained around each point, for [`settle`].
+    seen: Option<doubt::Seen>,
 }
 
 /// Solve the boundary against the image, in place. `None` when nothing was gained.
@@ -664,7 +667,17 @@ pub(crate) fn optimise_for(
         return None;
     }
     let (budget, cap) = (opts.boundary_ms, opts.boundary_iters);
-    optimise_alpha_capped(map, rgb, face, budget, alpha, cap)
+    solve(map, rgb, face, budget, alpha, cap, !opts.fast)
+}
+
+/// Quality's last word on the solved boundary, once no stage moves its points any more: take
+/// back the overhang a polygon with the right areas has at every bend, and replace each point's
+/// sigma by how far off it may really be ([`doubt`]). A symmetry is confirmed against the
+/// solve's own sigmas, so this comes after `symmetry::enforce`.
+pub(crate) fn settle(map: &mut PlanarMap, solved: Option<&Report>) {
+    if let Some(seen) = solved.and_then(|r| r.seen.as_ref()) {
+        doubt::settle(map, seen);
+    }
 }
 
 /// Whether the trace's options ask for the solve: always in Quality, in Fast only when
@@ -680,7 +693,7 @@ pub(crate) fn optimise_for(
 /// keeps the solve.
 pub(crate) fn solve_wanted(opts: &crate::ColorOptions, lossy_anyway: bool) -> bool {
     let wanted = !opts.fast || opts.boundary_iters.is_some();
-    wanted && (!opts.lossy_intake || opts.restored || lossy_anyway)
+    wanted && (!opts.lossy_intake || opts.restored || opts.undone || lossy_anyway)
 }
 
 /// [`optimise_alpha`] with the descent stopped after at most `max_iters` iterations per
@@ -705,6 +718,20 @@ pub fn optimise_alpha_capped(
     alpha: Option<(&[f32], &[f32])>,
     max_iters: Option<usize>,
 ) -> Option<Report> {
+    solve(map, rgb, face, budget_ms, alpha, max_iters, false)
+}
+
+/// [`optimise_alpha_capped`]; with `look`, the report also holds what the solved boundary
+/// leaves unexplained around each of its points, for [`settle`].
+fn solve(
+    map: &mut PlanarMap,
+    rgb: &[[f32; 3]],
+    face: &[FillModel],
+    budget_ms: Option<u64>,
+    alpha: Option<(&[f32], &[f32])>,
+    max_iters: Option<usize>,
+    look: bool,
+) -> Option<Report> {
     let (w, h) = (map.width, map.height);
     if w == 0 || h == 0 || map.edges.is_empty() || rgb.len() < w * h {
         return None;
@@ -716,7 +743,7 @@ pub fn optimise_alpha_capped(
         return None;
     }
     let dbg = inkvec_core::env::flag("INKVEC_BOPTDBG");
-    let (report, pos) = {
+    let (report, pos, seen) = {
         let mut prob = Problem::new(&*map, &vars, rgb, face, alpha);
         // A band whose tables would pass `band::table_budget` is not solved at all: the map
         // keeps the measured boundary, as when the solve gains nothing.
@@ -724,7 +751,9 @@ pub fn optimise_alpha_capped(
             return None;
         }
         let deadline = budget_ms.map(|ms| (Instant::now(), u128::from(ms)));
-        lbfgs::descend(&mut prob, &vars, deadline, max_iters, dbg)?
+        let (report, pos) = lbfgs::descend(&mut prob, &vars, deadline, max_iters, dbg)?;
+        let seen = look.then(|| doubt::look(&mut prob, &vars, &pos));
+        (report, pos, seen)
     };
     let (mut scaled, scale) = fold_guard_local(map, &vars, &pos, dbg);
     teeth::take_out(map, &vars, &mut scaled);
@@ -732,6 +761,7 @@ pub fn optimise_alpha_capped(
     Some(Report {
         moved,
         scale,
+        seen,
         ..report
     })
 }

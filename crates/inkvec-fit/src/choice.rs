@@ -145,15 +145,15 @@ fn nearest_point(points: &[Point], to: Point) -> usize {
 }
 
 /// A lower bound on [`boundary_cost`] over every [`FittedPath`] of `poly` with finite
-/// coordinates: `min(6λ, (2 + c)λ, 4λ + ½·L)`, with `c` the cubic's price in force and
-/// `L` a lower bound on the χ² of any single straight segment. Minus infinity when `λ` is
+/// coordinates: `min(6λ, (2 + c)λ, 4λ + ½·L)`, with `c` the price in force of a cubic or of
+/// an arc, whichever is less, and `L` a lower bound on the χ² of any single straight segment. Minus infinity when `λ` is
 /// negative or NaN, which proves nothing.
 ///
-/// Why: every segment costs at least two parameters (a line 2, a cubic `c ≥ 2` (the
-/// [`crate::cost::CostModel`] range), an arc 5 or 7) and the start point costs 2, so:
+/// Why: every segment costs at least two parameters (a line 2, a cubic 2 or more (the
+/// [`crate::cost::CostModel`] range), an arc 3 or 7) and the start point costs 2, so:
 ///
 /// - two or more segments: `P ≥ 6`;
-/// - one cubic: `P = 2 + c`; one arc: `P ≥ 7 ≥ 6`;
+/// - one cubic or one arc: `P ≥ 2 + c`;
 /// - one line: `P = 4`, and its χ² is at least the χ² of the whole straight line through
 ///   it, which is at least the smallest eigenvalue of the points' weighted scatter matrix
 ///   (Pearson 1901).
@@ -170,9 +170,9 @@ pub fn cost_floor(poly: &Polyline, cfg: &FitConfig) -> f64 {
         return f64::NEG_INFINITY;
     }
     let two_segments = lambda * (3.0 * PARAMS_LINE);
-    let one_cubic = lambda * (2.0 + crate::cost::cubic_params());
+    let one_curve = lambda * (2.0 + crate::cost::cubic_params().min(crate::cost::arc_params()));
     let one_line = 0.5 * line_chi2_floor(poly) + lambda * (2.0 * PARAMS_LINE);
-    two_segments.min(one_cubic).min(one_line)
+    two_segments.min(one_curve).min(one_line)
 }
 
 /// A lower bound on the χ² `curves::chi2` gives any single straight segment against

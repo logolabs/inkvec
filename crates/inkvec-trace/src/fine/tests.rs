@@ -1,0 +1,268 @@
+//! Small pictures whose shapes are known, against what the labels alone would leave of them.
+
+use super::*;
+
+type Rgb = [f32; 3];
+const PAGE: Rgb = [1.0; 3];
+const SKIN: Rgb = [0.96, 0.78, 0.35];
+const RED: Rgb = [0.86, 0.16, 0.2];
+const SIDE: usize = 24;
+
+/// A picture `SIDE` px square as a renderer makes it, every pixel the mean of 16 × 16 places
+/// in it, and its faces as the labels tell them: every pixel the nearest of `inks`.
+fn picture(inks: &[Rgb], colour_at: impl Fn(f64, f64) -> Rgb) -> (Vec<Rgb>, Faces, Palette) {
+    const N: usize = 16;
+    let place = |i: usize, p: usize| p as f64 - 0.5 + (i as f64 + 0.5) / N as f64;
+    let rgb: Vec<Rgb> = (0..SIDE * SIDE)
+        .map(|p| {
+            let mut sum = [0.0f64; 3];
+            for i in 0..N * N {
+                let c = colour_at(place(i % N, p % SIDE), place(i / N, p / SIDE));
+                for (s, c) in sum.iter_mut().zip(c) {
+                    *s += f64::from(c);
+                }
+            }
+            sum.map(|s| (s / (N * N) as f64 * 255.0).round() as f32 / 255.0)
+        })
+        .collect();
+    let pal = Palette {
+        colors: inks.iter().map(|&c| rgb_to_oklab(c)).collect(),
+        rgb: inks.to_vec(),
+        weight: vec![0.0; inks.len()],
+        alpha: vec![1.0; inks.len()],
+    };
+    let nearest = |&c: &Rgb| pal.nearest(rgb_to_oklab(c)).0 as u16;
+    let of_ink: Vec<u16> = rgb.iter().map(nearest).collect();
+    let (labels, color) = crate::split_components(&of_ink, SIDE, SIDE);
+    let flat = |&k: &usize| FillFit {
+        model: FillModel::Flat(inks[k]),
+        chi2: 0.0,
+        params: gradient::PARAMS_FLAT,
+        cost: 0.0,
+    };
+    let faces = Faces {
+        labels,
+        fill: color.iter().map(flat).collect(),
+        color,
+        alpha: None,
+        fade: Vec::new(),
+    };
+    (rgb, faces, pal)
+}
+
+/// The faces after the search, their map and its symmetry.
+fn found(
+    (rgb, mut faces, mut pal): (Vec<Rgb>, Faces, Palette),
+) -> (PlanarMap, Symmetry, Faces, Palette) {
+    let (map, sym) =
+        shapes((SIDE, SIDE), (&rgb, None), &mut faces, &mut pal).expect("something is missing");
+    assert_eq!(map.n_labels, faces.color.len());
+    (map, sym, faces, pal)
+}
+
+/// As [`found`], its points then moved to where the picture has them.
+fn solved(made: (Vec<Rgb>, Faces, Palette)) -> (PlanarMap, Faces, Palette) {
+    let rgb = made.0.clone();
+    let (mut map, _, faces, pal) = found(made);
+    let models: Vec<_> = faces.fill.iter().map(|f| f.model.clone()).collect();
+    crate::boundary_opt::optimise(&mut map, &rgb, &models, None).expect("the solve gains");
+    (map, faces, pal)
+}
+
+/// The face that a map has at a point.
+fn face_at(map: &PlanarMap, x: f64, y: f64) -> usize {
+    let around = |f: usize| {
+        let mut odd = false;
+        for e in &map.edges {
+            if (usize::from(e.left) == f) == (usize::from(e.right) == f) {
+                continue;
+            }
+            let n = e.points.len();
+            for i in 0..n - usize::from(!e.closed) {
+                let (a, b) = (e.points[i], e.points[(i + 1) % n]);
+                let across = (a.y > y) != (b.y > y);
+                odd ^= across && x < a.x + (y - a.y) / (b.y - a.y) * (b.x - a.x);
+            }
+        }
+        odd
+    };
+    (0..map.n_labels)
+        .find(|&f| around(f))
+        .expect("every point has a face")
+}
+
+/// How much of the way from `a` to `b` has the ink `k`, px.
+fn length(map: &PlanarMap, faces: &Faces, k: usize, a: Point, b: Point) -> f64 {
+    const N: usize = 400;
+    let has = |&i: &usize| {
+        let t = (i as f64 + 0.5) / N as f64;
+        faces.color[face_at(map, a.x + t * (b.x - a.x), a.y + t * (b.y - a.y))] == k
+    };
+    (0..N).filter(has).count() as f64 / N as f64 * a.dist(b)
+}
+
+/// Two fingers, 0.4 px apart down to row 15. No pixel is more page than skin there.
+fn fingers(x: f64, y: f64) -> Rgb {
+    let hand = (4.5..18.5).contains(&x) && (3.5..19.5).contains(&y);
+    let gap = (11.55..11.95).contains(&x) && y < 14.5;
+    if hand && !gap {
+        SKIN
+    } else {
+        PAGE
+    }
+}
+
+#[test]
+fn a_gap_thinner_than_a_pixel_keeps_two_fingers_apart() {
+    let made = picture(&[PAGE, SKIN], fingers);
+    let label = |x: usize, y: usize| made.1.labels[y * SIDE + x];
+    assert_eq!(label(12, 8), label(8, 8), "the labels tell of a mitten");
+    let (map, faces, _) = solved(made);
+    let gap = |y: f64| length(&map, &faces, 0, Point::new(9.0, y), Point::new(15.0, y));
+    for y in 5..14 {
+        let gap = gap(f64::from(y));
+        assert!((gap - 0.4).abs() < 0.05, "row {y}: {gap}");
+    }
+    assert_eq!((gap(17.0), faces.color.len()), (0.0, 2));
+}
+
+#[test]
+fn what_the_labels_tell_in_full_is_left_alone() {
+    let whole = |x: f64, y: f64| {
+        let hand = (x - 11.0).hypot(y - 12.0) < 7.3;
+        if hand {
+            SKIN
+        } else {
+            PAGE
+        }
+    };
+    let (rgb, mut faces, mut pal) = picture(&[PAGE, SKIN], whole);
+    let was = faces.labels.clone();
+    assert!(shapes((SIDE, SIDE), (&rgb, None), &mut faces, &mut pal).is_none());
+    assert_eq!(
+        (faces.labels, faces.color.len(), pal.rgb.len()),
+        (was, 2, 2)
+    );
+}
+
+/// A line a third of a pixel thick, of an ink that shows by itself only elsewhere. It is at a
+/// slight slant: along a row of pixels a paler line as thick as the row would explain as much.
+#[test]
+fn a_thin_line_takes_the_ink_that_explains_it() {
+    let made = picture(&[PAGE, SKIN, RED], |x, y| {
+        let line = (6.5..17.5).contains(&x) && (9.45..9.8).contains(&(y - x / 20.0));
+        let spot = (8.5..13.5).contains(&x) && (18.5..21.5).contains(&y);
+        match (line || spot, (3.5..14.5).contains(&y)) {
+            (true, _) => RED,
+            (false, true) => SKIN,
+            (false, false) => PAGE,
+        }
+    });
+    let of = |x: usize, y: usize| made.1.color[usize::from(made.1.labels[y * SIDE + x])];
+    assert_eq!((of(12, 10), of(10, 20)), (1, 2), "the labels have no line");
+    let (map, faces, pal) = solved(made);
+    assert_eq!(pal.rgb.len(), 3);
+    for x in 8..17 {
+        let x = f64::from(x);
+        let thick = length(&map, &faces, 2, Point::new(x, 8.0), Point::new(x, 12.0));
+        assert!((thick - 0.35).abs() < 0.05, "at {x}: {thick}");
+    }
+}
+
+/// Where one ink passes into another slowly the shares are real, but there is no edge in the
+/// pixel for them to place: dealt out one by one they made a comb of the border.
+#[test]
+fn a_soft_border_does_not_become_a_comb() {
+    let made = picture(&[PAGE, SKIN], |x, _| {
+        let t = ((x - 6.0) / 10.0).clamp(0.0, 1.0) as f32;
+        std::array::from_fn(|c| SKIN[c] + t * (PAGE[c] - SKIN[c]))
+    });
+    let (map, _, faces, _) = found(made);
+    assert_eq!(faces.color.len(), 2);
+    let border: f64 = (map.edges.iter())
+        .filter(|e| !on_frame(e))
+        .flat_map(|e| e.points.windows(2))
+        .map(|p| p[0].dist(p[1]))
+        .sum();
+    assert!(border < 1.02 * SIDE as f64, "{border} px of border");
+}
+
+/// Two gaps, each the other's mirror image. The map has to be symmetric to the last digit,
+/// for every later stage builds on it.
+#[test]
+fn a_symmetric_drawing_stays_symmetric() {
+    let made = picture(&[PAGE, SKIN], |x, y| {
+        let x = (x - 11.5).abs();
+        let gap = (2.55..2.95).contains(&x) && y < 14.5;
+        if x < 7.3 && (3.5..19.5).contains(&y) && !gap {
+            SKIN
+        } else {
+            PAGE
+        }
+    });
+    let (map, sym, _, _) = found(made);
+    let m = sym.mirrors.iter().find(|m| matches!(m, Mirror::V(_)));
+    let m = *m.expect("the mirror is seen");
+    let all: Vec<Point> = map
+        .edges
+        .iter()
+        .flat_map(|e| e.points.iter().copied())
+        .collect();
+    for &p in &all {
+        let off = all
+            .iter()
+            .map(|q| q.dist(m.point(p)))
+            .fold(f64::INFINITY, f64::min);
+        assert!(off < 1e-9, "{p:?} has no image: {off}");
+    }
+}
+
+/// Every pixel on this slope is half one ink, half the other, and that is a third ink's
+/// colour. The labels make a dot of each; they are no shapes.
+#[test]
+fn an_edge_is_not_dotted_with_a_third_ink() {
+    let half: Rgb = std::array::from_fn(|c| 0.5 * (PAGE[c] + SKIN[c]));
+    let made = picture(&[PAGE, SKIN, half], |x, y| {
+        let patch = (0.5..4.5).contains(&x) && (0.5..4.5).contains(&y);
+        // The gap makes the picture worth reading.
+        let gap = (12.6..12.8).contains(&x) && y < 14.5;
+        let hand = x > y && x < 20.5 && (3.5..19.5).contains(&y) && !gap;
+        match (patch, hand) {
+            (true, _) => half,
+            (_, true) => SKIN,
+            _ => PAGE,
+        }
+    });
+    let of_half = |f: &Faces| f.color.iter().filter(|&&k| k == 2).count();
+    assert!(of_half(&made.1) > 9, "the labels dot the slope");
+    assert_eq!(of_half(&found(made).2), 1);
+}
+
+#[test]
+fn faces_nobody_can_tell_apart_share_an_ink() {
+    let level = |l: f32| [l / 255.0; 3];
+    let inks = [level(200.0), level(201.0), level(208.0)];
+    let faces = picture(&inks, |x, _| inks[(x / 8.0).max(0.0) as usize]).1;
+    let ink_of = inks_of(&faces).0;
+    assert_eq!(faces.color, [0, 1, 2]);
+    assert!(
+        ink_of[0] == ink_of[1] && ink_of[1] != ink_of[2],
+        "{ink_of:?}"
+    );
+}
+
+/// Mirrored loops are thinned walking in opposite directions, and have to stay mirrored.
+#[test]
+fn a_row_of_points_is_thinned_alike_both_ways() {
+    let row: Vec<Point> = (0..23)
+        .map(|i| Point::new(f64::from(i), f64::from(i * i % 7)))
+        .collect();
+    let back: Vec<Point> = row.iter().rev().copied().collect();
+    for parts in [1, 5, 6, 23] {
+        let (a, b) = (averages(&row, parts), averages(&back, parts));
+        assert_eq!(a.len(), parts);
+        for (p, q) in a.iter().zip(b.iter().rev()) {
+            assert!(p.dist(*q) < 1e-12, "{p:?} {q:?}");
+        }
+    }
+}

@@ -33,7 +33,9 @@
 //! From here `finish_color_trace_alpha` takes over, shared by every entry point:
 //!
 //! 10. **saddles** (research only, `regions::merge_saddle_faces`);
-//! 11. **build_map** ([`planar::build`]): faces, and the edges and junctions they share;
+//! 11. **build_map** ([`planar::build`]): faces, and the edges and junctions they share. In
+//!     Quality, on a picture whose pixels are known to be exact, shapes that the labels have
+//!     no pixel for are found first ([`fine`]), and their boundaries need no 13 and 14;
 //! 12. **symmetry_detect** ([`symmetry::detect`]): mirrors of the label map;
 //! 13. **refine_subpix** ([`planar::refine_subpixel_alpha`]): each boundary point moved to
 //!     its sub-pixel position by unmixing the two faces' fills. Stages 12 and 13 both only
@@ -83,6 +85,7 @@ pub mod decode;
 pub mod diag;
 pub mod evidence;
 pub mod fast;
+mod fine;
 // Stages the colour entry points share; see the module docs.
 mod front_end;
 pub mod gradient;
@@ -102,14 +105,15 @@ pub mod softness;
 pub mod symmetry;
 pub mod taper;
 
+use front_end::Faces;
 use inkvec_core::progress;
 use inkvec_core::Polyline;
 
 pub use color::{Oklab, Palette};
 pub use coverage::{CoverageField, Rgba};
 pub use load::{
-    decode_image, decode_image_capped, load_image, load_image_capped, lossy_container,
-    rgba8_capped, upright_dimensions, TraceError,
+    decode_image, decode_image_capped, decoded_as_stored, load_image, load_image_capped,
+    lossy_container, rgba8_capped, upright_dimensions, TraceError,
 };
 pub use planar::PlanarMap;
 pub use regions::{
@@ -189,6 +193,14 @@ pub struct ColorOptions {
     /// The image came out of the restorer, which took the codec's damage out: Quality's codec
     /// clean-up (`fast::codec`) does not run, though the intake stays lossy for the palette.
     pub restored: bool,
+    /// The codec's marks were taken out of the image before it came here, though not all of
+    /// them: colours are still looked for as on a lossy intake, but the edges are true enough
+    /// for the boundary solve and what follows it.
+    pub undone: bool,
+    /// Each pixel is known to be the average of what it covers, which is what a renderer
+    /// makes, and no filter or codec has touched it since. Then Quality also looks for shapes
+    /// finer than a pixel ([`fine`]); of anything else it would take the marks for shapes.
+    pub exact_pixels: bool,
     /// Carry transparency natively: inks with opacity, the clear ground as an ink, and
     /// alpha as a fourth channel wherever the tracer unmixes. See [`native`]. Only an image
     /// with transparency takes this path; an opaque one traces as it always has.
@@ -222,6 +234,8 @@ impl Default for ColorOptions {
             boundary_ms: None,
             lossy_intake: false,
             restored: false,
+            undone: false,
+            exact_pixels: false,
             min_region: 4,
             fast: false,
             absorb_blends: true,
@@ -446,7 +460,6 @@ pub fn trace_color_full_with_alpha(
     // not committing one.
     let (labels, face_src) = split_components(&labels, img.width, img.height);
     sw.mark("split");
-    let n_faces = face_src.len();
 
     // Each face inherits the fill of the label it came from, and a representative colour
     // for boundary unmixing: a gradient's midpoint stands in for the whole region there,
@@ -475,14 +488,10 @@ pub fn trace_color_full_with_alpha(
         opts,
         &rgb,
         pal,
-        labels,
-        face_fill,
-        face_color,
-        n_faces,
+        Faces::opaque(labels, face_fill, face_color),
         sigma_noise,
         gates.soft_intake,
         &mut sw,
-        None,
         None,
     );
     evidence::with_noise(ct, &rgb, gates.soft_intake, opts.lossy_intake, &mut sw)
@@ -577,7 +586,6 @@ pub fn trace_color_from_labels(
     // blobs the network gave the same id are two shapes, and an editor should be able to
     // move one of them.
     let (labels, face_src) = split_components(&labels, w, h);
-    let n_faces = face_src.len();
     sw.mark("split");
 
     // Each face inherits the fill of the label it came from, and the palette entry that
@@ -591,16 +599,68 @@ pub fn trace_color_from_labels(
         opts,
         &rgb,
         pal,
-        labels,
-        face_fill,
-        face_color,
-        n_faces,
+        Faces::opaque(labels, face_fill, face_color),
         sigma_noise,
         opts.lossy_intake,
         &mut sw,
         None,
-        None,
     )
+}
+
+/// The map of the faces before any of its points is moved. On an `exact` picture, where pixels
+/// hold shapes that the labels have no pixel for, those shapes come first ([`fine::shapes`]):
+/// then the map's points are already placed below the pixel, and its mirrors come with it.
+/// With transparency, a face without an opacity of its own is given its ink's.
+fn first_map(
+    (w, h): (usize, usize),
+    exact: bool,
+    (rgb, alpha): (&[[f32; 3]], Option<&[f32]>),
+    faces: &mut Faces,
+    pal: &mut Palette,
+) -> (PlanarMap, Option<symmetry::Symmetry>) {
+    if alpha.is_some() && faces.alpha.is_none() {
+        let opacity = |&c: &usize| pal.alpha.get(c).copied().unwrap_or(1.0);
+        faces.alpha = Some(faces.color.iter().map(opacity).collect());
+    }
+    if exact {
+        if let Some((map, sym)) = fine::shapes((w, h), (rgb, alpha), faces, pal) {
+            return (map, Some(sym));
+        }
+    }
+    (planar::build(&faces.labels, w, h, faces.color.len()), None)
+}
+
+/// Find the map's mirrors, and move its points to where `measure` says.
+///
+/// Symmetry is found here, on the lattice the extractor produced, where the comparison is
+/// exact, and applied further down, once every stage that can break a tie has had its turn.
+/// The sub-pixel refinement's measuring phase reads the same lattice map and writes nothing, so
+/// the two run side by side (`rayon::join`) and the refinement is written back afterwards; each
+/// computes exactly what it computed alone, since neither sees the other's output (see
+/// [`planar::measure_subpixel`]). Their time is reported together as `refine_subpix`. Where
+/// rayon has one thread (the WebAssembly build) `join` runs the two in turn, with no work added.
+/// A small map is refined on this thread, after detection: handing it to the pool costs more
+/// than it saves (see [`planar::refine_in_parallel`]).
+///
+/// Inspired by: Ragan-Kelley et al. 2013, "Halide: a language and compiler for optimizing
+/// parallelism, locality, and recomputation in image processing pipelines", PLDI 2013, 519–530,
+/// <https://doi.org/10.1145/2491956.2462176>: independent pipeline stages scheduled to run
+/// concurrently. Here the schedule is written by hand for one pair of stages, not derived by a
+/// compiler.
+fn mirrors_and_points(
+    map: &mut PlanarMap,
+    faces: &Faces,
+    measure: impl FnOnce(&PlanarMap) -> planar::Refined + Send,
+) -> symmetry::Symmetry {
+    let still = &*map;
+    let detect = || symmetry::detect(still, &faces.labels, &faces.color);
+    let (sym, refined) = if planar::refine_in_parallel(still) {
+        rayon::join(detect, || measure(still))
+    } else {
+        (detect(), measure(still))
+    };
+    refined.apply(map);
+    sym
 }
 
 /// Everything from saddle disambiguation onwards: the geometry stages, which do not care
@@ -613,7 +673,8 @@ pub fn trace_color_from_labels(
 ///
 /// # Stages
 ///
-/// saddles (research only) → `build_map` ([`planar::build`]) → `symmetry_detect` →
+/// saddles (research only) → `build_map` ([`fine::shapes`] where it finds something, else
+/// [`planar::build`]) → `symmetry_detect` →
 /// `refine_subpix` ([`planar::refine_subpixel_alpha`]) → `refine_junc` → `boundary_opt`
 /// (skipped in Fast mode unless `opts.boundary_iters` caps it, and with `INKVEC_BOPT=0`)
 /// → decode (research only) → `symmetry`
@@ -623,89 +684,62 @@ pub fn trace_color_from_labels(
 ///
 /// * `rgb`: the image composited onto white, sRGB `[0, 1]`, row-major;
 /// * `pal`: the palette, moved into the result;
-/// * `labels`: the **face** map (one id per 4-connected component, from
-///   [`regions::split_components`]), with `n_faces` ids;
-/// * `face_fill`, `face_color`: per face, its fitted fill and its palette index;
+/// * `faces`: the **face** map (one id per 4-connected component, from
+///   [`regions::split_components`]) and each face's paint. With `source_alpha`, a face
+///   without an opacity of its own takes its ink's `pal.alpha`;
 /// * `sigma_noise`: per-channel noise in sRGB units, which sets how far the sub-pixel
 ///   refinement trusts each pixel;
-/// * `soft_intake`: the intake is soft or lossy (`planar::measure_subpixel`);
+/// * `soft_intake`: the intake is soft or lossy (`planar::measure_subpixel`), which is also
+///   when no shape is looked for below the pixel;
 /// * `sw`: the caller's stopwatch, so stage timings continue in one sequence;
-/// * `source_alpha`: the source's alpha per pixel, or `None` on the opaque path;
-/// * `face_alpha_override`: per face, the opacity at which it meets the ground (the
-///   native path's fades and washes); used only with `source_alpha` and when its length
-///   matches `face_color`, otherwise each face takes its ink's `pal.alpha`.
-///
-/// Returns the finished [`ColorTrace`], with `face_fade` empty (the native path fills it).
+/// * `source_alpha`: the source's alpha per pixel, or `None` on the opaque path.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn finish_color_trace_alpha(
     img: &Rgba,
     opts: &ColorOptions,
     rgb: &[[f32; 3]],
-    pal: Palette,
-    labels: Vec<u16>,
-    face_fill: Vec<gradient::FillFit>,
-    face_color: Vec<usize>,
-    n_faces: usize,
+    mut pal: Palette,
+    mut faces: Faces,
     sigma_noise: f64,
     soft_intake: bool,
     sw: &mut Stopwatch,
     source_alpha: Option<&[f32]>,
-    face_alpha_override: Option<Vec<f32>>,
 ) -> ColorTrace {
     // Four pixels meeting at one corner are the one thing the labels cannot settle on
     // their own. Ask the image, and record the answer where the map can read it. An
     // experiment (`INKVEC_SADDLE`), compiled only in a `research` build.
     #[cfg(feature = "research")]
-    let (labels, mut face_fill, face_color, n_faces) = merge_saddle_faces(
-        labels,
-        img.width,
-        img.height,
-        rgb,
-        &pal,
-        face_fill,
-        face_color,
-        n_faces,
-        sigma_noise,
-    );
+    {
+        let n_faces = faces.color.len();
+        (faces.labels, faces.fill, faces.color, _) = merge_saddle_faces(
+            faces.labels,
+            img.width,
+            img.height,
+            rgb,
+            &pal,
+            faces.fill,
+            faces.color,
+            n_faces,
+            sigma_noise,
+        );
+    }
     sw.mark("saddles");
     progress::begin("build_map");
 
-    let mut map = planar::build(&labels, img.width, img.height, n_faces);
+    let size = (img.width, img.height);
+    let exact = opts.exact_pixels && !opts.fast && !soft_intake;
+    let (mut map, sym) = first_map(size, exact, (rgb, source_alpha), &mut faces, &mut pal);
     sw.mark("build_map");
-    let (edges, faces) = (map.edges.len(), map.n_labels);
-    progress::note(|| format!("{edges} boundaries between {faces} faces"));
-    let face_model: Vec<gradient::FillModel> = face_fill.iter().map(|f| f.model.clone()).collect();
-    let face_alpha: Option<Vec<f32>> = source_alpha.map(|_| {
-        face_alpha_override
-            .filter(|o| o.len() == face_color.len())
-            .unwrap_or_else(|| {
-                face_color
-                    .iter()
-                    .map(|&c| pal.alpha.get(c).copied().unwrap_or(1.0))
-                    .collect()
-            })
-    });
-    let alpha_pair = source_alpha.zip(face_alpha.as_deref());
+    let (n_edges, n_faces) = (map.edges.len(), map.n_labels);
+    progress::note(|| format!("{n_edges} boundaries between {n_faces} faces"));
+    let face_model: Vec<gradient::FillModel> = faces.fill.iter().map(|f| f.model.clone()).collect();
+    let alpha_pair = source_alpha.zip(faces.alpha.as_deref());
     sw.mark("symmetry_detect");
     progress::begin("refine_subpix");
-    // Symmetry is found here, on the lattice the extractor produced, where the comparison
-    // is exact, and applied further down, once every stage that can break a tie has had
-    // its turn. The sub-pixel refinement's measuring phase reads the same lattice map and
-    // writes nothing, so the two run side by side (`rayon::join`) and the refinement is
-    // written back afterwards; each computes exactly what it computed alone, since
-    // neither sees the other's output (see `planar::measure_subpixel`). Their time is
-    // reported together as `refine_subpix`; `symmetry_detect` now only marks the setup
-    // above. Where rayon has one thread (the WebAssembly build) `join` runs the two in
-    // turn, with no work added.
-    //
-    // Inspired by: Ragan-Kelley et al. 2013, "Halide: a language and compiler for
-    // optimizing parallelism, locality, and recomputation in image processing pipelines",
-    // PLDI 2013, 519–530, <https://doi.org/10.1145/2491956.2462176>: independent pipeline
-    // stages scheduled to run concurrently. Here the schedule is written by hand for one
-    // pair of stages, not derived by a compiler.
-    let measure = || {
+    let already_placed = sym.is_some();
+    let measure = |map: &PlanarMap| {
         planar::measure_subpixel(
-            &map,
+            map,
             rgb,
             &face_model,
             sigma_noise,
@@ -714,17 +748,12 @@ pub(crate) fn finish_color_trace_alpha(
             alpha_pair,
         )
     };
-    // A small map is refined on this thread, after detection, as before: handing it to the
-    // pool costs more than it saves (see `planar::refine_in_parallel`).
-    let (mut sym, refined) = if planar::refine_in_parallel(&map) {
-        rayon::join(|| symmetry::detect(&map, &labels, &face_color), measure)
-    } else {
-        (symmetry::detect(&map, &labels, &face_color), measure())
-    };
-    refined.apply(&mut map);
+    let mut sym = sym.unwrap_or_else(|| mirrors_and_points(&mut map, &faces, measure));
     sw.mark("refine_subpix");
     progress::begin("refine_junc");
-    planar::refine_junctions(&mut map);
+    if !already_placed {
+        planar::refine_junctions(&mut map);
+    }
     sw.mark("refine_junc");
     progress::begin("boundary_opt");
 
@@ -747,8 +776,8 @@ pub(crate) fn finish_color_trace_alpha(
         decode::decode_faces(
             &mut map,
             rgb,
-            &labels,
-            &mut face_fill,
+            &faces.labels,
+            &mut faces.fill,
             gradient::bic_lambda(img.width * img.height),
             opts.deadline.map(|_| decode::BUDGETED_MS),
         )
@@ -756,7 +785,9 @@ pub(crate) fn finish_color_trace_alpha(
         None
     };
     sw.mark("decode");
-    let face_rgb: Vec<[f32; 3]> = face_fill.iter().map(|f| f.model.representative()).collect();
+    let face_rgb: Vec<[f32; 3]> = (faces.fill.iter())
+        .map(|f| f.model.representative())
+        .collect();
 
     // The label map is exactly symmetric whenever the artist's drawing was, and every
     // stage above breaks that symmetry a little by breaking ties. Put it back.
@@ -765,6 +796,7 @@ pub(crate) fn finish_color_trace_alpha(
     } else {
         symmetry::enforce(&mut map, &mut sym)
     };
+    boundary_opt::settle(&mut map, boundary_opt.as_ref());
     sw.mark("symmetry");
     ColorTrace {
         map,
@@ -774,15 +806,15 @@ pub(crate) fn finish_color_trace_alpha(
         #[cfg(feature = "research")]
         decode,
         palette: pal,
-        labels,
-        face_color,
-        face_fill,
+        labels: faces.labels,
+        face_color: faces.color,
+        face_fill: faces.fill,
         face_rgb,
         sigma_noise,
-        face_fade: Vec::new(),
+        face_fade: faces.fade,
         noise: inkvec_core::noise::NoiseModel::clean(),
         refit: boundary_opt::refit::wanted(opts),
-        face_alpha,
+        face_alpha: faces.alpha,
     }
 }
 

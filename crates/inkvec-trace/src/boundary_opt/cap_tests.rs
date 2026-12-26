@@ -112,6 +112,7 @@ impl Report {
             iters: self.iters,
             moved: self.moved,
             scale: self.scale,
+            seen: None,
         }
     }
 }

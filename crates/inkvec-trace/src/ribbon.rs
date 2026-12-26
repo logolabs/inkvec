@@ -417,14 +417,17 @@ const BUTT_TRIGGER: f64 = 0.1;
 /// tried as well. Accepted lucide faces (all round) sit at 0.05-0.3 px after the solve.
 const MITER_TRIGGER: f64 = 0.25;
 
-/// Share of a face's pixels (plus two) its strokes may leave unpainted.
+/// Share of a face's pixels its strokes may leave unpainted.
 ///
 /// The boundary residual sees paint where the face is not (boundary points inside the
 /// strokes) and face beyond the paint *at the boundary*, but not an unpainted interior: a
 /// stroke run along the inside of a blob's outline puts every boundary point at the right
 /// distance and paints a ring. So the face's own pixels are checked as well -- every pixel
 /// centre at least a pixel inside the boundary (clear of the anti-aliased rim the label map
-/// draws either way) must lie within the half-width plus half a pixel of a centreline.
+/// draws either way) must lie within the half-width plus a quarter pixel of a centreline.
+/// Sharp corners of true strokes miss that by a tenth of a pixel at most. Two whole pixels
+/// and half a pixel of distance used to be forgiven, which is all there is of the hole in a
+/// shoe eleven pixels long (`twemoji/1f469-1f3fe-200d-1f91d-200d-1f469-1f3fb` at 128 px).
 const MAX_UNCOVERED: f64 = 0.002;
 
 /// Farthest a miter tip may stick out of the face's measured boundary, in px. The score
@@ -472,17 +475,17 @@ fn has_stray_tip(b: &boundary::Boundary, mask: &FaceMask, lines: &[Centreline], 
 }
 
 /// Interior pixels of the face (centres at least 1 px inside its measured boundary) that
-/// the strokes leave unpainted: farther than `h + 0.5` px from every centreline under
+/// the strokes leave unpainted: farther than `h + 0.25` px from every centreline under
 /// `join`. At most every second pixel in each direction is tested on faces of over 20000
 /// pixels (the count is scaled back up), which keeps a 512 px face's test to a few
-/// thousand nearest-segment queries.
+/// thousand nearest-segment queries. Declined when they are more than [`MAX_UNCOVERED`].
 fn uncovered(
     b: &boundary::Boundary,
     mask: &FaceMask,
     lines: &[Centreline],
     h: f64,
     style: Style,
-) -> f64 {
+) -> Result<usize, Decline> {
     let stride = if mask.area() > 20_000 { 2 } else { 1 };
     let mut pts = Vec::new();
     for y in (0..mask.h).step_by(stride) {
@@ -496,8 +499,17 @@ fn uncovered(
             }
         }
     }
-    let d = refine::point_distances(lines, &pts, h, h + 0.5, style);
-    d.iter().filter(|&&x| x > h + 0.5).count() as f64 * (stride * stride) as f64
+    // A pointed corner is painted farther from its vertex than the half-width.
+    let reach = match style.join {
+        Join::Miter => h * join::MITER_LIMIT,
+        Join::Round => h + 0.5,
+    };
+    let d = refine::point_distances(lines, &pts, h, reach, style);
+    let pixels = d.iter().filter(|&&x| x > h + 0.25).count() * stride * stride;
+    if pixels as f64 > MAX_UNCOVERED * mask.area() as f64 {
+        return Err(Decline::Uncovered { pixels });
+    }
+    Ok(pixels)
 }
 
 /// Largest root-mean-square residual, as a fraction of the paired width, a hypothesis
@@ -634,12 +646,7 @@ fn reading(
     if style.join == Join::Miter && has_stray_tip(b, mask, &lines, score.half) {
         return Err(Decline::Undrawable);
     }
-    let uncovered = uncovered(b, mask, &lines, score.half, style);
-    if uncovered > MAX_UNCOVERED * mask.area() as f64 + 2.0 {
-        return Err(Decline::Uncovered {
-            pixels: uncovered as usize,
-        });
-    }
+    let uncovered = uncovered(b, mask, &lines, score.half, style)?;
     Ok(Ribbon {
         lines,
         width: 2.0 * score.half,
@@ -649,7 +656,7 @@ fn reading(
         paired_share: share,
         score,
         pre_rms: pre.rms,
-        uncovered: uncovered as usize,
+        uncovered,
         points: b.len(),
         junctions: topo.junctions,
         caps: topo.caps,
@@ -1108,12 +1115,23 @@ mod tests {
             ],
             closed: true,
         };
-        let ring_stroke = [Centreline {
-            path: sq(3.0),
-            prim: None,
-        }];
-        let gap = uncovered(&b, &mask, &ring_stroke, 3.0, Join::Miter.into());
-        assert!(gap > 100.0, "{gap} pixels unpainted");
+        let ring = |h: f64| {
+            let path = sq(h);
+            uncovered(
+                &b,
+                &mask,
+                &[Centreline { path, prim: None }],
+                h,
+                Join::Miter.into(),
+            )
+        };
+        let gap = ring(3.0);
+        assert!(
+            matches!(gap, Err(Decline::Uncovered { pixels: 101.. })),
+            "{gap:?}"
+        );
+        // A hole of 1.8 px a side is a hole as well.
+        assert_eq!(ring(7.05), Err(Decline::Uncovered { pixels: 4 }));
         // One horizontal stroke as wide as the square paints all of it.
         let fat = [Centreline {
             path: FittedPath {
@@ -1123,6 +1141,6 @@ mod tests {
             },
             prim: None,
         }];
-        assert_eq!(uncovered(&b, &mask, &fat, 15.5, Join::Miter.into()), 0.0);
+        assert_eq!(uncovered(&b, &mask, &fat, 15.5, Join::Miter.into()), Ok(0));
     }
 }

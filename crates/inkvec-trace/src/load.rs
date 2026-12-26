@@ -95,6 +95,41 @@ pub fn lossy_container(bytes: &[u8]) -> Option<bool> {
     }
 }
 
+/// Whether [`decode_image`] hands out a picture's pixels as its file holds them: not turned
+/// by an EXIF orientation, not converted from another colour space. The beginning of the
+/// file is enough; `false` when it does not say.
+///
+/// For a caller that does the codec's arithmetic again: a JPEG's blocks and rounding belong
+/// to the pixels in the file, not to the ones made of them.
+pub fn decoded_as_stored(bytes: &[u8]) -> bool {
+    use image::{metadata::Orientation, DynamicImage, ImageDecoder};
+    let Some(format) = sniff(bytes, None) else {
+        return false;
+    };
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes));
+    reader.set_format(format);
+    let Ok(mut decoder) = reader.into_decoder() else {
+        return false;
+    };
+    if !matches!(
+        decoder.orientation(),
+        Ok(Orientation::NoTransforms) | Err(_)
+    ) {
+        return false;
+    }
+    let Some(icc) = decoder.icc_profile().ok().flatten() else {
+        return true;
+    };
+    // What the profile does to a few colours it does to the picture.
+    let few = vec![200, 30, 90, 60, 160, 40, 128, 128, 128, 20, 70, 230];
+    let probe = if decoder.color_type().has_color() {
+        image::RgbImage::from_raw(4, 1, few).map(DynamicImage::ImageRgb8)
+    } else {
+        image::GrayImage::from_raw(12, 1, few).map(DynamicImage::ImageLuma8)
+    };
+    probe.is_some_and(|p| icc::to_srgb(p.clone(), &icc).as_bytes() == p.as_bytes())
+}
+
 /// Load a raster image from a file path into straight RGBA floats: [`load_image_capped`]
 /// without a cap.
 pub fn load_image(path: &Path) -> Result<Rgba, TraceError> {
@@ -1024,5 +1059,41 @@ mod decode_cap_tests {
             capped.height
         );
         assert_eq!(capped.data.len(), capped.width * capped.height * 4);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use image::ImageEncoder;
+    use moxcms::ColorProfile;
+
+    /// A small JPEG with this EXIF orientation and colour profile.
+    fn jpeg(orientation: Option<u8>, icc: Option<Vec<u8>>) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut e = image::codecs::jpeg::JpegEncoder::new(&mut out);
+        if let Some(o) = orientation {
+            // A TIFF header and one entry: tag 0x0112, one 16-bit value.
+            let mut exif = b"II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0".to_vec();
+            exif.extend([o, 0, 0, 0, 0, 0, 0, 0]);
+            e.set_exif_metadata(exif).unwrap();
+        }
+        if let Some(icc) = icc {
+            e.set_icc_profile(icc).unwrap();
+        }
+        e.write_image(&[128; 3 * 64], 8, 8, image::ExtendedColorType::Rgb8)
+            .unwrap();
+        out
+    }
+
+    #[test]
+    fn a_turned_or_converted_picture_is_not_as_stored() {
+        let srgb = ColorProfile::new_srgb().encode().unwrap();
+        let p3 = ColorProfile::new_display_p3().encode().unwrap();
+        assert!(decoded_as_stored(&jpeg(None, None)));
+        assert!(decoded_as_stored(&jpeg(Some(1), Some(srgb))));
+        assert!(!decoded_as_stored(&jpeg(Some(6), None)));
+        assert!(!decoded_as_stored(&jpeg(None, Some(p3))));
+        assert!(!decoded_as_stored(b"not a picture"));
     }
 }

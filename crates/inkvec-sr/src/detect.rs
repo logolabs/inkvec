@@ -99,6 +99,42 @@ pub fn render_svg(svg: &str, w: usize, h: usize) -> Result<Rgba, RenderError> {
     })
 }
 
+/// A drawing, parsed once and drawn a window at a time.
+pub struct Drawing(resvg::usvg::Tree);
+
+impl Drawing {
+    /// Parse `svg`, with the same reading of gradients as [`render_svg`].
+    pub fn parse(svg: &str) -> Result<Self, RenderError> {
+        let svg = svg.replace(" color-interpolation=\"linearRGB\"", "");
+        let opt = resvg::usvg::Options::default();
+        resvg::usvg::Tree::from_str(&svg, &opt, &resvg::usvg::Resolvers::default())
+            .map(Self)
+            .map_err(|e| RenderError::Parse(e.to_string()))
+    }
+
+    /// The pixels of one window, row by row, premultiplied: of the drawing stretched to
+    /// `whole` pixels, the `size` that begin at `at` (each across, then down).
+    pub fn window(
+        &self,
+        whole: (usize, usize),
+        at: (usize, usize),
+        size: (usize, usize),
+    ) -> Result<Vec<[u8; 4]>, RenderError> {
+        let mut pixmap = resvg::tiny_skia::Pixmap::new(size.0 as u32, size.1 as u32)
+            .ok_or(RenderError::Alloc)?;
+        let own = self.0.size();
+        let place = resvg::tiny_skia::Transform::from_scale(
+            whole.0 as f32 / own.width(),
+            whole.1 as f32 / own.height(),
+        )
+        .post_translate(-(at.0 as f32), -(at.1 as f32));
+        resvg::render(&self.0, place, &mut pixmap.as_mut());
+        Ok((pixmap.pixels().iter())
+            .map(|p| [p.red(), p.green(), p.blue(), p.alpha()])
+            .collect())
+    }
+}
+
 /// Disagreement with the input, on an 8-bit scale, where the trace is flat.
 ///
 /// Both images are composited onto white first, so a transparent input and an

@@ -90,8 +90,8 @@ fn written_arcs_charge_an_arc_seven_and_limit_one_cubic_to_ninety_degrees() {
         "no limit by default"
     );
     let written = CostModel::standard().with_written_arcs();
-    assert_eq!(written.cubic_params, CostModel::standard().cubic_params);
     with_cost_model(written, || {
+        assert_eq!(cubic_params(), 6.0);
         assert_eq!(arc_params(), PARAMS_ARC_WRITTEN);
         assert_eq!(arc.params(), 7.0, "what the SVG writes");
         assert!((cubic_max_turn_radians() - 90f64.to_radians()).abs() < 1e-12);
@@ -154,8 +154,8 @@ fn a_round_cap_is_not_one_cubic_under_written_arcs() {
         most
     };
     let unlimited = CostModel {
-        arc_params: PARAMS_ARC_WRITTEN,
-        ..CostModel::standard()
+        cubic_max_turn_degrees: f64::INFINITY,
+        ..CostModel::standard().with_written_arcs()
     };
     for (r, cap) in [(5.3, 0.05), (8.0, 0.35)] {
         let poly = round_cap(r, cap);

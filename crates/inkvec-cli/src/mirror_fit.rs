@@ -89,9 +89,8 @@ const SAME: f64 = 1e-6;
 const MIN_POINTS: usize = 4;
 
 /// Largest angle, in degrees, between a cubic's end tangent at an axis crossing and the
-/// axis normal for [`polish_joins`] to try making the join smooth. The fitter's own
-/// threshold for a smooth join (`G1_BREAK_DEGREES` in `inkvec_fit::multimodel`) is ten
-/// degrees; a turn larger than that at the axis is a corner the artist drew.
+/// axis normal for [`polish_joins`] to try making the join smooth. A larger turn at the axis
+/// is a corner the artist drew.
 const SNAP_DEGREES: f64 = 10.0;
 
 /// The exactly symmetric fit of `poly` under `mirrors` (the mirrors that carry this

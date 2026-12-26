@@ -56,7 +56,9 @@ use solve::{Part, Work};
 /// 10 % less error with the refit, but 13 icons worse, by up to 49 %, where the codec's error
 /// pulled sides that were right off by a few hundredths of a pixel. There a smaller pixel
 /// error does not mean a better drawing. PNGs that had once been JPEGs did not show it
-/// (41 icons at 128 px, qualities 95, 80, 50: 19 to 24 % less error, 1 to 3 worse).
+/// (41 icons at 128 px, qualities 95, 80, 50: 19 to 24 % less error, 1 to 3 worse). Once the
+/// codec's marks are taken out ([`crate::ColorOptions::undone`]) it runs, too: with this stage
+/// and the next the error of 31 of the tier's icons, enlarged, was 652, without them 1,175.
 pub(crate) fn wanted(opts: &crate::ColorOptions) -> bool {
     !opts.fast && super::solve_wanted(opts, false) && inkvec_core::env::switch("INKVEC_REFIT", true)
 }
@@ -77,6 +79,9 @@ pub struct Target<'a> {
     /// How many times the document writes each boundary: once for every painted face that has
     /// it on its outline.
     pub written: &'a [u32],
+    /// The error a pixel on a boundary is expected to keep, grey levels: [`pieces::NOISE`], or
+    /// [`pieces::NOISE_LEFT`] after a codec.
+    pub noise: f64,
 }
 
 /// What the refit did.

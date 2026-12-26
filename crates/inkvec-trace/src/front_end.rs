@@ -10,8 +10,8 @@ use inkvec_core::progress;
 
 use crate::color::{self, Palette};
 use crate::{
-    absorb_blend_slivers, coverage, despeckle, diag, gradient, reassign_blend_pixels, regularize,
-    ColorOptions, Rgba, Stopwatch,
+    absorb_blend_slivers, coverage, despeckle, diag, gradient, native, reassign_blend_pixels,
+    regularize, ColorOptions, Rgba, Stopwatch,
 };
 
 /// The pixel noise `σ` the palette starts from, estimated on the luminance of `rgb`.
@@ -601,6 +601,37 @@ pub(crate) fn fitted_residual(
         (chi2 / n as f64).sqrt() * sigma_noise * 255.0
     } else {
         0.0
+    }
+}
+
+/// The faces of a picture: which one every pixel belongs to, and each one's paint.
+pub(crate) struct Faces {
+    /// The face of every pixel, row by row.
+    pub(crate) labels: Vec<u16>,
+    /// Each face's fitted fill.
+    pub(crate) fill: Vec<gradient::FillFit>,
+    /// Each face's ink, by its place in the palette.
+    pub(crate) color: Vec<usize>,
+    /// Each face's opacity where it meets the ground, when transparency is traced.
+    pub(crate) alpha: Option<Vec<f32>>,
+    /// Each face's fade, where it has one; empty when transparency is not traced natively.
+    pub(crate) fade: Vec<Option<native::Fade>>,
+}
+
+impl Faces {
+    /// Faces of a picture whose transparency is not traced natively.
+    pub(crate) fn opaque(
+        labels: Vec<u16>,
+        fill: Vec<gradient::FillFit>,
+        color: Vec<usize>,
+    ) -> Self {
+        Self {
+            labels,
+            fill,
+            color,
+            alpha: None,
+            fade: Vec::new(),
+        }
     }
 }
 

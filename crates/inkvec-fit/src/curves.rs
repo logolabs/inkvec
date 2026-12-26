@@ -179,24 +179,20 @@ pub enum Segment {
 
 /// Parameters charged for a circular arc by default.
 ///
-/// SVG writes seven numbers (`rx ry rotation large-arc sweep x y`), but for a *circular*
-/// arc `rx == ry` and the rotation is meaningless, so the document carries one radius,
-/// two one-bit flags and an endpoint. We charge the flags a full parameter each — they
-/// are a choice the designer has to make when editing — which gives 1 + 2 + 2 = 5. It is
-/// deliberately not 3 (radius + endpoint): a description length that ignored the flags
-/// would let an arc undercut a cubic on every short run where the two are
-/// indistinguishable, which is not the compactness the objective is meant to reward.
+/// A circular arc is a radius and an endpoint, three numbers, and two one-bit flags. It is
+/// charged what a cubic is ([`crate::multimodel::PARAMS_CUBIC`]), so between the two the
+/// measured points decide and nothing else.
 ///
 /// The price in force is [`crate::cost::arc_params`]: this one, or [`PARAMS_ARC_WRITTEN`]
 /// under the experimental written-arcs prices.
-pub const PARAMS_ARC: f64 = 5.0;
+pub const PARAMS_ARC: f64 = 3.0;
 
 /// Parameters charged for a circular arc under the experimental written-arcs prices
 /// ([`crate::cost::CostModel::with_written_arcs`], which no product setting selects): the seven numbers the emitter writes
 /// for it (`A rx,ry rot large,sweep x,y`) and the benchmark counts
 /// (`bench/inkvec_bench/svgmodel.py`), so the fit and the document agree on what an arc
-/// costs. At [`PARAMS_ARC`]'s five an arc undercuts a six-number cubic on every span both
-/// fit, where the document charges it one more.
+/// costs. At the five numbers an arc was charged then, it undercut a six-number cubic on every
+/// span both fit, where the document charges it one more.
 ///
 /// Not from the literature: a price-consistency fix. See also Maier, Janda & Schindler
 /// (2012), "Minimum description length arc spline approximation of digital curves",
@@ -257,13 +253,8 @@ impl Segment {
         }
     }
 
-    /// Numeric parameters this segment adds to the document.
-    ///
-    /// Every arm reads the constant that names the count rather than restating it. A line
-    /// really is two numbers and a cubic really is six, so literals here would be correct
-    /// today and silently stale the moment either constant moved -- and this function and
-    /// `merge::params_of`, which does reference them, would then disagree about the
-    /// price of the same segment.
+    /// What this segment costs in the trace that is running, in parameters
+    /// ([`crate::cost`]).
     pub fn params(&self) -> f64 {
         match self {
             Segment::Line(_) => crate::PARAMS_LINE,
@@ -1110,7 +1101,7 @@ mod tests {
     fn test_segment_circular_and_params() {
         let c_arc = Segment::circular_arc(10.0, false, true, Point::new(10.0, 10.0));
         assert!(c_arc.is_circular());
-        assert_eq!(c_arc.params(), 5.0);
+        assert_eq!(c_arc.params(), PARAMS_ARC);
 
         let e_arc = Segment::Arc {
             rx: 10.0,

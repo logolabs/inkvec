@@ -949,7 +949,7 @@ pub const CORNER_DEGREES: f64 = 45.0;
 /// discrete decision.
 ///
 /// Each smooth run is then fitted both ways and the cheaper description wins. A cubic
-/// costs three times a line segment (6 parameters against 2), so it is adopted only where
+/// costs half as much again as a line segment (3 parameters against 2), so it is adopted only where
 /// it removes at least that much residual — on a circle it removes an enormous amount,
 /// on a straight edge none at all, and the objective sorts the two cases out without a
 /// special case for either.

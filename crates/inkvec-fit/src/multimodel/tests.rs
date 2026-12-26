@@ -4,9 +4,10 @@
 //! solutions, and exact values of the path evaluators.
 //!
 //! Reference values here are derived by hand from the objective `0.5·chi² + λ·params`
-//! plus the break terms (`λ·min(1, (angle/10°)²)`), not read back from the code.
+//! plus the break terms (`λ·min(1, (angle/3°)²)`), not read back from the code.
 
 use super::*;
+use crate::curves::PARAMS_ARC;
 
 const DEG: f64 = std::f64::consts::PI / 180.0;
 
@@ -119,11 +120,10 @@ fn closed_square_is_four_lines_costing_exactly_twelve_lambda() {
     assert!(close(fit.cost, 24.0, 1e-9), "cost {}", fit.cost);
 }
 
-/// A quarter circle sampled exactly is one arc, priced at its five parameters and
-/// nothing else: the residual about the true circle is zero and an open run's ends are
+/// A quarter circle sampled exactly is one arc, priced as one and nothing else: the residual about the true circle is zero and an open run's ends are
 /// not joins, so no break is charged.
 #[test]
-fn open_quarter_circle_is_one_arc_costing_five_lambda() {
+fn open_quarter_circle_is_one_arc_and_costs_no_more() {
     let mut pts = vec![Point::new(0.0, 0.0)];
     pts.extend(arc_after(Point::new(0.0, 0.0), 0.0, 10.0, 90.0, 12));
     let poly = Polyline::with_uniform_sigma(pts, 0.02, false);
@@ -131,7 +131,11 @@ fn open_quarter_circle_is_one_arc_costing_five_lambda() {
     let fit = optimal_multimodel_impl(&poly, &cfg(lambda), &Limits::capped(usize::MAX), false);
     assert_eq!(fit.vertices, vec![0, 12]);
     assert_eq!(fit.kinds, vec![SegKind::Arc]);
-    assert!(close(fit.cost, 5.0 * lambda, 1e-6), "cost {}", fit.cost);
+    assert!(
+        close(fit.cost, PARAMS_ARC * lambda, 1e-6),
+        "cost {}",
+        fit.cost
+    );
     match fit.path.segments[..] {
         [Segment::Arc {
             rx,
@@ -164,10 +168,11 @@ fn line_into_tangent_arc_breaks_at_the_tangent_point() {
     let fit = optimal_multimodel_impl(&poly, &cfg(lambda), &Limits::capped(usize::MAX), false);
     assert_eq!(fit.vertices, vec![0, 10, 26]);
     assert_eq!(fit.kinds, vec![SegKind::Line, SegKind::Arc]);
-    // 2λ + 5λ plus whatever the tangent estimator's small disagreement at a curvature
+    // The two prices plus whatever the tangent estimator's small disagreement at a curvature
     // jump charges; it is a small fraction of one corner.
+    let price = (PARAMS_LINE + PARAMS_ARC) * lambda;
     assert!(
-        fit.cost >= 7.0 * lambda - 1e-9 && fit.cost < 7.3 * lambda,
+        fit.cost >= price - 1e-9 && fit.cost < price + 0.3 * lambda,
         "cost {}",
         fit.cost
     );
@@ -433,9 +438,9 @@ fn forcing_nothing_is_the_capped_or_free_program() {
 
 // --- segment_cost_direct -----------------------------------------------------------
 
-/// Hand-priced spans: an exact line costs `2λ`; a join end whose polyline tangent is 5°
-/// off the chord adds `λ·(5/10)²`; a span out of range or of zero length is infinite,
-/// as is a cubic without an interior point; an exact circular arc costs `5λ`.
+/// Hand-priced spans: an exact line costs `2λ`; a join end whose polyline tangent is 1.5°
+/// off the chord adds `λ·(1.5/3)²`; a span out of range or of zero length is infinite,
+/// as is a cubic without an interior point; an exact circular arc costs its price.
 #[test]
 fn segment_cost_direct_prices_hand_built_spans() {
     let pts = run(Point::new(0.0, 0.0), Point::new(8.0, 0.0), 8);
@@ -443,7 +448,7 @@ fn segment_cost_direct_prices_hand_built_spans() {
     let lambda = 1.7;
     let c = cfg(lambda);
     let mut t = vec![(dir(0.0), dir(0.0)); 9];
-    t[2].1 = dir(5.0);
+    t[2].1 = dir(1.5);
     t[6].0 = dir(-10.0);
     let tan = tangents(t);
     let line = |i, j, joins| segment_cost_direct(&poly, &tan, i, j, SegKind::Line, &c, joins);
@@ -472,7 +477,7 @@ fn segment_cost_direct_prices_hand_built_spans() {
             .collect(),
     );
     let arc = segment_cost_direct(&apoly, &atan, 0, 8, SegKind::Arc, &c, true);
-    assert!(close(arc, 5.0 * lambda, 1e-6), "arc {arc}");
+    assert!(close(arc, PARAMS_ARC * lambda, 1e-6), "arc {arc}");
 }
 
 // --- polish_arms ---------------------------------------------------------------------

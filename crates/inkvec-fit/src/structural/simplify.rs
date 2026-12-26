@@ -10,11 +10,11 @@
 //! 1. **Straight Line (`Segment::Line`)**: Connects endpoints directly (rate: 2 params).
 //! 2. **Tangent-Constrained Cubic (`Segment::Cubic`)**: Cubic whose tangent directions
 //!    match the outside neighbouring segments (G1, not parametric C1), with handle lengths fitted via 2x2
-//!    non-negative least squares (NNLS) (rate: 6 params).
+//!    non-negative least squares (NNLS) (rate: 3 params).
 //! 3. **Free Cubic (`Segment::Cubic`)**: Linear least-squares cubic through endpoints
-//!    with both interior control points free (rate: 6 params).
+//!    with both interior control points free (rate: 3 params).
 //! 4. **Circular Arc (`Segment::Arc`)**: Circle through endpoints with center fitted along
-//!    the perpendicular bisector via 1D scalar minimization (rate: 5 params).
+//!    the perpendicular bisector via 1D scalar minimization (rate: 3 params).
 //!
 //! Candidates are evaluated for runs of length 2, 3, 4, 6, 8, 12.
 //!
@@ -50,9 +50,6 @@ use inkvec_core::math::DetMath;
 use inkvec_core::{Point, Polyline, Vec2};
 
 use super::eval_segment;
-
-/// Parameters charged for a cubic segment.
-pub const PARAMS_CUBIC: f64 = 6.0;
 
 /// Default run lengths evaluated for replacement.
 pub const DEFAULT_RUN_LENGTHS: [usize; 6] = [2, 3, 4, 6, 8, 12];

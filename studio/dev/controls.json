@@ -333,11 +333,7 @@
   "decimals": 1,
   "stops": [
    {
-    "at": 0.0,
-    "label": "more curves"
-   },
-   {
-    "at": 0.4,
+    "at": 0.1,
     "label": "default"
    },
    {
@@ -345,7 +341,7 @@
     "label": "more lines"
    }
   ],
-  "help": "What one B\u00e9zier curve costs the fit, in parameters; a straight line costs 2. At the default, 6, a chain of short lines is cheaper than the one curve that describes it, which is why traces come out less curved than hand-drawn artwork. Lower it and the tracer draws more curves and fewer lines, at some cost in file size.",
+  "help": "What one B\u00e9zier curve costs the fit, in parameters; a straight line costs 2. The default, 3, is what the files of 1,202 hand-drawn icons say a curve is worth. Raise it and the tracer draws more straight lines and fewer curves.",
   "modes": "qualityOnly"
  },
  {
@@ -360,11 +356,7 @@
   "decimals": 0,
   "stops": [
    {
-    "at": 0.0,
-    "label": "sharper"
-   },
-   {
-    "at": 0.15,
+    "at": 0.03,
     "label": "default"
    },
    {
@@ -372,7 +364,7 @@
     "label": "smoother"
    }
   ],
-  "help": "The turn, in degrees, at a join that is charged as a full corner; below it the charge ramps up gradually. Raising it lets gentler bends stay smooth, which tends to give more curves and a little more detail, at a somewhat larger file. The default is 10\u00b0.",
+  "help": "The turn, in degrees, at a join that is charged as a full corner; below it the charge ramps up gradually. Raising it lets gentler bends stay smooth, which tends to give more curves and a little more detail, at a somewhat larger file. The default is 3\u00b0.",
   "modes": "qualityOnly"
  },
  {

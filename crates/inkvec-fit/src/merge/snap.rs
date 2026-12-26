@@ -204,6 +204,10 @@ fn chi2_about(poly: &Polyline, a: usize, b: usize, p: Point, q: Point) -> f64 {
 /// numbers, not six: SVG writes it `S`, and the reflection is implied.
 pub const PARAMS_SMOOTH_CUBIC: f64 = 4.0;
 
+/// The share of a cubic's price the reflection saves: two of the six numbers it is written
+/// with.
+const SMOOTH_SAVES: f64 = 1.0 - PARAMS_SMOOTH_CUBIC / 6.0;
+
 /// Make a nearly-smooth join between two cubics exactly smooth, where the picture allows.
 ///
 /// Artists constrain these, and the corpus is unambiguous about it: of the joins between
@@ -212,12 +216,13 @@ pub const PARAMS_SMOOTH_CUBIC: f64 = 4.0;
 /// interquartile range is 1.00. That is the `S` command: give it the reflection and the
 /// first control point need not be written at all.
 ///
-/// The fitter charges `PARAMS_CUBIC` either way, so it has never had a reason to prefer
+/// The fitter charges a cubic the same either way, so it has never had a reason to prefer
 /// the constrained form, and produces it only by accident. This offers the constrained
-/// form as a candidate and settles it the way everything else here is settled:
+/// form as a candidate and settles it the way everything else here is settled, by what the
+/// two numbers it saves out of six are worth:
 ///
 /// ```text
-///     0.5 * (chi2_reflected - chi2_free)  <  lambda * (PARAMS_CUBIC - PARAMS_SMOOTH_CUBIC)
+///     0.5 * (chi2_reflected - chi2_free)  <  lambda * params_cubic * SMOOTH_SAVES
 /// ```
 ///
 /// Note what makes this safe where `snap_axis_aligned` needed two guards to become so:
@@ -246,7 +251,7 @@ pub fn snap_smooth_joins(
     let cx = JoinCtx {
         poly,
         s: arc_lengths_of(&poly.points),
-        budget: 2.0 * cfg.lambda * (crate::multimodel::params_cubic() - PARAMS_SMOOTH_CUBIC),
+        budget: 2.0 * cfg.lambda * crate::multimodel::params_cubic() * SMOOTH_SAVES,
         lambda: cfg.lambda,
         dbg: inkvec_core::env::flag("INKVEC_G1DBG"),
     };
@@ -307,7 +312,7 @@ struct JoinCtx<'a> {
     poly: &'a Polyline,
     /// Its cumulative arc length, px.
     s: Vec<f64>,
-    /// The χ² two cubics may give up for the reflection: `2λ·(params_cubic − 4)`.
+    /// The χ² two cubics may give up for the reflection: `2λ·params_cubic·SMOOTH_SAVES`.
     budget: f64,
     /// `λ`: the χ² a line-cubic join may give up.
     lambda: f64,

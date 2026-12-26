@@ -13,8 +13,8 @@
       },
       "svg": {
         "x86_64-linux-gnu": {
-          "bytes": 7504,
-          "sha256": "4b199bbcbbc08d261d283cac82437343684980c076dba0969c0dfaac325ea248"
+          "bytes": 9995,
+          "sha256": "2f45c3efa54b1264bc0e4ddb309e13e5bdfb3355f4039554b988a674f297260a"
         }
       }
     },
@@ -32,8 +32,8 @@
       },
       "svg": {
         "x86_64-linux-gnu": {
-          "bytes": 7504,
-          "sha256": "4b199bbcbbc08d261d283cac82437343684980c076dba0969c0dfaac325ea248"
+          "bytes": 9995,
+          "sha256": "2f45c3efa54b1264bc0e4ddb309e13e5bdfb3355f4039554b988a674f297260a"
         }
       }
     },
@@ -53,8 +53,8 @@
       },
       "svg": {
         "x86_64-linux-gnu": {
-          "bytes": 4866,
-          "sha256": "847d814a93ed47c8ace4f41ff28f726fd1a6c0d17a4a713974cb4d077a76006f"
+          "bytes": 6456,
+          "sha256": "97dd1a5e715bd9a3d52b6be02ee6287a202034addee2379347d9953d29c8f253"
         }
       }
     },
@@ -71,8 +71,8 @@
       },
       "svg": {
         "x86_64-linux-gnu": {
-          "bytes": 7524,
-          "sha256": "96b33c79362e13669a041cb28d7022b66c08067f0e9b8d6653693f4732aabe7a"
+          "bytes": 10015,
+          "sha256": "2e3b97822481b4975fa4949a060eac268233dd3124190198aa54bcc8e9b86720"
         }
       }
     },
@@ -89,8 +89,8 @@
       },
       "svg": {
         "x86_64-linux-gnu": {
-          "bytes": 3078,
-          "sha256": "ba1e2975d9456fa6d3a7d42712449361ed72b186751cb649f5329371daa38763"
+          "bytes": 5673,
+          "sha256": "b5c57de948bc4a9e4dd73002b6ba286980a64913806055f9bff4d2b664dec72e"
         }
       }
     },
@@ -110,8 +110,8 @@
       },
       "svg": {
         "x86_64-linux-gnu": {
-          "bytes": 3078,
-          "sha256": "ba1e2975d9456fa6d3a7d42712449361ed72b186751cb649f5329371daa38763"
+          "bytes": 5673,
+          "sha256": "b5c57de948bc4a9e4dd73002b6ba286980a64913806055f9bff4d2b664dec72e"
         }
       }
     },
@@ -129,8 +129,8 @@
       },
       "svg": {
         "x86_64-linux-gnu": {
-          "bytes": 3094,
-          "sha256": "c1211cb9a2187396fa0dbe23a27d6fe6a6596318b1cbbee9b706037dbc11d07e"
+          "bytes": 5689,
+          "sha256": "3928405f2b1ed88f2ffc26a9e6e2c5a8d75ab20acf26a89dd61f6fcff4b207f9"
         }
       }
     },
@@ -146,7 +146,7 @@
       "svg": {
         "x86_64-linux-gnu": {
           "bytes": 682,
-          "sha256": "4e0f64e738bbf579ed73fae51046e879d215011e83ea35068e758a3590645924"
+          "sha256": "fcd0277e05c2e82689085a27dd26e8bca029cf7d2227090f76885a16640e0942"
         }
       }
     },
@@ -165,7 +165,7 @@
       "svg": {
         "x86_64-linux-gnu": {
           "bytes": 682,
-          "sha256": "4e0f64e738bbf579ed73fae51046e879d215011e83ea35068e758a3590645924"
+          "sha256": "fcd0277e05c2e82689085a27dd26e8bca029cf7d2227090f76885a16640e0942"
         }
       }
     },
@@ -183,7 +183,7 @@
       "svg": {
         "x86_64-linux-gnu": {
           "bytes": 682,
-          "sha256": "1df5fd395626bfba5646e187abde77d3e4fa3396201ada8de02c1da83da6efe6"
+          "sha256": "94c0bd03003c1f3b80ce249e75742c47192fda08d7e7b86e19ed845cb9ae3165"
         }
       }
     },
@@ -202,7 +202,7 @@
       "svg": {
         "x86_64-linux-gnu": {
           "bytes": 682,
-          "sha256": "1df5fd395626bfba5646e187abde77d3e4fa3396201ada8de02c1da83da6efe6"
+          "sha256": "94c0bd03003c1f3b80ce249e75742c47192fda08d7e7b86e19ed845cb9ae3165"
         }
       }
     },
@@ -224,7 +224,7 @@
       "svg": {
         "x86_64-linux-gnu": {
           "bytes": 682,
-          "sha256": "1df5fd395626bfba5646e187abde77d3e4fa3396201ada8de02c1da83da6efe6"
+          "sha256": "94c0bd03003c1f3b80ce249e75742c47192fda08d7e7b86e19ed845cb9ae3165"
         }
       }
     },

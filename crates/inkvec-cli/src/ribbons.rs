@@ -18,7 +18,7 @@
 //!
 //! **The decision** ([`decide`]) is by description length, in the fitter's own units
 //! (nats), on the same evidence for both descriptions -- the face's measured boundary
-//! points with their sigmas:
+//! points, each with its sigma or [`SEEN`], whichever is larger:
 //!
 //! `ΔL = (χ²_stroke - χ²_outline)/2 + λ·(k_stroke - k_vanish)`
 //!
@@ -36,9 +36,9 @@
 //! The face becomes strokes when `ΔL < 0` and `k_stroke < k_vanish`: cheaper overall and
 //! strictly fewer parameters, because a representation change that spends more
 //! parameters to buy fidelity is not what this stage is for; and when the strokes fit
-//! the boundary as well as the outline does, to within the noise of the chi-squared
-//! statistic ([`FIT_MARGIN_SD`]), because parameters saved do not buy back a visibly
-//! worse edge.
+//! the boundary as well as the outline does, or better than anyone could see, to within the
+//! noise of the chi-squared statistic ([`allowed`]), because parameters saved do not buy
+//! back a visibly worse edge.
 //!
 //! Method from: Rissanen (1978), Modeling by shortest data description, Automatica 14(5),
 //! doi:10.1016/0005-1098(78)90005-5 -- the two-part code the whole fitter uses, here
@@ -256,7 +256,7 @@ pub(crate) fn choose(inp: &Inputs) -> Ribbons {
                 return None;
             }
             // The fidelity half of [`decide`], for the solve's merges to stay within.
-            let cap = |n: usize| chi2_outline + FIT_MARGIN_SD * (2.0 * n as f64).sqrt();
+            let cap = |n: usize| allowed(chi2_outline, n);
             let fit = ribbon::fit_face(&face_rings(inp, f), &mask, inp.cfg, k_vanish, &cap);
             Some(Outcome {
                 face: f,
@@ -313,7 +313,7 @@ fn decide(o: &Outcome, lambda: f64) -> Option<f64> {
     let r = o.fit.as_ref().ok()?;
     let k = r.params();
     let dl = 0.5 * (r.score.chi2 - o.chi2_outline) + lambda * (k - o.k_vanish);
-    let as_good = r.score.chi2 - o.chi2_outline <= FIT_MARGIN_SD * (2.0 * r.points as f64).sqrt();
+    let as_good = r.score.chi2 <= allowed(o.chi2_outline, r.points);
     (dl < 0.0 && as_good && k < o.k_vanish && dl.is_finite()).then_some(dl)
 }
 
@@ -344,6 +344,25 @@ fn decide(o: &Outcome, lambda: f64) -> Option<f64> {
 /// with the same data, it turned the gear back but let `wxt` through (99 against 122 for
 /// 88 parameters).
 const FIT_MARGIN_SD: f64 = 2.0;
+
+/// The doubt a boundary point has at least when strokes are weighed against an outline, px:
+/// what can be seen, not what can be measured. The curve fitter's own doubts go down to
+/// 0.012 px, and a true stroke misses the points by more: a renderer rounds its curves and
+/// caps, and the boundary solve its joins. At the fitter's doubts 45 of the 244 strokes in
+/// the gate's icons at 512 px were turned back to fills, for misses of 0.02 px.
+const SEEN: f64 = 0.05;
+
+/// The chi-squared a point may cost in strokes however well the outline fits: a miss of
+/// 0.035 px, root mean square. Of the test icons' strokes the true ones cost up to 0.44 a
+/// point, the false ones 2 and more.
+const PER_POINT: f64 = 0.5;
+
+/// The most the strokes' chi-squared on a face's `n` boundary points may be when the
+/// outline's is `outline` ([`decide`]).
+fn allowed(outline: f64, n: usize) -> f64 {
+    let n = n as f64;
+    outline.max(PER_POINT * n) + FIT_MARGIN_SD * (2.0 * n).sqrt()
+}
 
 /// `INKVEC_RIBBONS_DEBUG`: one line per candidate on stderr.
 fn debug_line(o: &Outcome, verdict: Option<f64>) {
@@ -376,7 +395,7 @@ fn debug_line(o: &Outcome, verdict: Option<f64>) {
 }
 
 /// Face `f`'s rings as closed polylines of the map's solved boundary points and sigmas,
-/// each edge walked in the ring's direction.
+/// each edge walked in the ring's direction, no point doubted by less than [`SEEN`].
 fn face_rings(inp: &Inputs, f: usize) -> Vec<Polyline> {
     inp.order[f]
         .iter()
@@ -388,7 +407,7 @@ fn face_rings(inp: &Inputs, f: usize) -> Vec<Polyline> {
                 for i in 0..n {
                     let j = if rev { n - 1 - i } else { i };
                     pts.push(e.points[j]);
-                    sig.push(e.sigma.get(j).copied().unwrap_or(0.1));
+                    sig.push(e.sigma.get(j).copied().unwrap_or(0.1).max(SEEN));
                 }
             }
             Polyline::new(pts, sig, true)
@@ -409,7 +428,8 @@ fn outline_chi2(inp: &Inputs, f: usize) -> f64 {
             }
             let e = &inp.map.edges[k];
             let p = &inp.fitted[k];
-            chi2 += ribbon::path_chi2(&e.points, &e.sigma, p);
+            let sigma: Vec<f64> = e.sigma.iter().map(|s| s.max(SEEN)).collect();
+            chi2 += ribbon::path_chi2(&e.points, &sigma, p);
         }
     }
     chi2
@@ -663,6 +683,10 @@ mod tests {
         assert!(decide(&outcome(Ok(r.clone()), -150.0, 20.0), 7.0).is_none());
         // Not fewer parameters: never, however good the fit.
         assert!(decide(&outcome(Ok(r.clone()), 1e6, 5.0), 7.0).is_none());
+        // A precise outline fits its points far better than any stroke does. Then a stroke
+        // still wins at half a point's doubt, and not at two.
+        let fits = |chi2| decide(&outcome(Ok(ribbon(chi2, Join::Round)), 3.0, 40.0), 7.0);
+        assert!(fits(44.0).is_some() && fits(200.0).is_none());
         // An outline that could not be measured (infinite) keeps the outline.
         assert!(decide(&outcome(Ok(r), f64::INFINITY, 20.0), 7.0).is_none());
         // A declined face is never written as strokes.

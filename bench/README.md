@@ -48,6 +48,8 @@ measures how far a trace is from what the artist made.
 | `colour_gap` | which colours: the share that only one of the two files has (`design.palette_gap`) | 5 % |
 | `steps` | shading: false steps where the artist's is smooth (`steps.py`) | 5 % |
 | `holes` | solid parts: page showing through them, paint on the empty page (`holes.py`) | 5 % |
+| `flaws` | what a person sees: places where an outline is missing, made up or runs the wrong way (`looks.py`) | 5 % |
+| `direction` | which way the outlines run, in degrees (`looks.py`) | 3 % |
 | `time` | (the tracer's CPU time against the build of `--time-ref`) | 25 %, 40 % in Fast; twice that in any one family |
 | `stop_gap`, `element_gap`, `byte_gap` | gradient stops, elements, file size, as ratios | shown only |
 | `turning`, `ratio`, `self_res`, `geom_far`, seconds, memory | (raw numbers, for reading a change) | shown only |
@@ -57,7 +59,7 @@ pixel the nearest of the artist's colours, and divides the area where they disag
 the artist's edges: an edge moved by `d` reads `d` in any colour, where colour error reads the
 contrast as much as the displacement (`bench/theory/geom_calibration.py`).
 
-The last four that block joined on 2026-12-25, each for a defect that had passed everything before it.
+`steps`, `holes`, `gradient_gap` and `colour_gap` joined on 2026-12-25, each for a defect that had passed everything before it.
 `steps` looks at how fast the colour changes: a gradient that comes back as strips is within a few grey
 levels of right everywhere, so the colour error hardly moves, and `geom` compares a few flat colours.
 `holes` looks at coverage: every other measure sees the file on a white page, where a hole in a white
@@ -66,6 +68,12 @@ trace of an opaque picture or a JPEG holds a page of its own, which is taken awa
 cracks between shapes show. `gradient_gap` and `colour_gap` look at what the file is made of: a flat
 emoji that comes back with eight gradients, or one black that comes back as three, looks almost right
 and is not what the artist drew.
+
+`flaws` and `direction` joined on 2026-12-26 and are the nearest the gate comes to asking a person. Both
+look at the two files drawn large. A hand whose fingers have melted together, or a bristle that is gone,
+changes a few dozen pixels a little: the colour error hardly moves, and `flaws` counts each such place.
+A round shape that comes back as straight pieces, or that wobbles, is nowhere far out of place, and
+`direction` reads by how many degrees its outline runs the wrong way.
 
 ### What blocks a change
 

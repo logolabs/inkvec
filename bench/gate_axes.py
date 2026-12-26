@@ -22,6 +22,10 @@ made, not how little it holds.
                   (`inkvec_bench/steps.py`)
     holes         page showing through solid parts, and paint on the empty page, in millionths
                   of the picture (`inkvec_bench/holes.py`)
+    flaws         places where a person would see that it is not the same drawing: an outline of
+                  the artist's that is gone, one of ours that is not theirs, or one that runs the
+                  wrong way (`inkvec_bench/looks.py`)
+    direction     how far off the artist's our outlines run, in degrees (`inkvec_bench/looks.py`)
     time          the tracer's time against a reference build (`ci_gate`, "Trace time")
 
 Shown only: `stop_gap`, `element_gap` and `byte_gap` (gradient stops, elements, file size, as
@@ -34,6 +38,8 @@ artists' files turn more than the traces of lucide, material-icons and simple-ic
 noto-emoji on `web` writes fewer numbers than its artists, so a trace moving toward the artist
 read as a regression. `steps`, `holes` and the counts joined on 2026-12-25, after gradients that
 had come back as strips and halves of shapes that had gone see-through passed every axis there was.
+`flaws` and `direction` joined on 2026-12-26: a hand that had come back as a mitten, and a round
+collar as five straight lines, had passed them too.
 """
 from __future__ import annotations
 
@@ -76,6 +82,8 @@ AXES = (
     Axis("colour_gap", "macro", 0.05, "colours that are not the artist's, share", slack=0.003),
     Axis("steps", "macro", 0.05, "false steps in shading, grey levels", slack=0.02),
     Axis("holes", "macro", 0.05, "page showing through, millionths of the picture", slack=0.5),
+    Axis("flaws", "macro", 0.05, "places that look wrong", slack=0.02),
+    Axis("direction", "macro", 0.03, "direction of the outlines, degrees from the artist's"),
     Axis(TIME_AXIS, "geo", 0.25, "tracing time"),
     Axis("stop_gap", "macro", None, "gradient stops, from the artist's"),
     Axis("element_gap", "macro", None, "elements, from the artist's"),
@@ -89,7 +97,7 @@ BY_AXIS = {a.name: a for a in AXES}
 #: The scores kept per icon, in the order of a baseline's rows; a row ends with the SVG's hash.
 #: New ones go last: a row written before them is shorter, and lacks only those.
 ROW_AXES = ("de00", "turning", "ratio", "self_res", "geom", "geom_far", "steps", "holes",
-            "colour_gap", *design.GATE_COUNTS)
+            "colour_gap", *design.GATE_COUNTS, "flaws", "direction")
 #: Which count of the file each distance is taken of (`with_gaps`).
 GAP_OF = {"gradient_gap": "gradients", "stop_gap": "stops", "element_gap": "elements",
           "byte_gap": "bytes"}

@@ -108,6 +108,8 @@ const share = v => Math.round(v) + '\u00a0%', whole = places(0);
 // Which box a measure goes in, and how it reads. `total`: summed over the families, not averaged;
 // `points`: already a percentage, so a change of it is said in points.
 const MEASURES = [
+  {id: 'flaws', box: 'blocks', name: 'Places that look wrong', what: 'outlines missing, made up or running the wrong way, per icon', show: places(2)},
+  {id: 'direction', box: 'blocks', name: 'Direction', what: 'how far off theirs our outlines run, degrees', show: places(2)},
   {id: 'de00', box: 'blocks', name: 'Colour error', what: 'CIEDE2000, on a white page', show: places(3)},
   {id: 'geom', box: 'blocks', name: 'Edge distance', what: 'between our edges and theirs, px', show: places(3)},
   {id: 'turning_gap', box: 'blocks', name: 'Smoothness', what: 'how much more or less our outlines turn', show: places(2)},
@@ -293,7 +295,7 @@ function changes() {
 function finding() {
   const first = shown[0], last = shown.at(-1);
   if (!first || first === last) return;
-  const moved = ['de00', 'geom', 'turning_gap', 'steps', 'ratio_gap', 'gradient_gap'].map(id => MEASURES.find(m => m.id === id))
+  const moved = ['flaws', 'direction', 'de00', 'geom', 'turning_gap', 'steps', 'ratio_gap', 'gradient_gap'].map(id => MEASURES.find(m => m.id === id))
     .map(m => [m, value(first, m, 'all'), value(last, m, 'all')]).filter(([, a, b]) => a && b != null)
     .sort(([, a, b], [, c, d]) => Math.abs(Math.log((d || 1e-9) / c)) - Math.abs(Math.log((b || 1e-9) / a))).slice(0, 3)
     .map(([m, a, b]) => `${m.name.toLowerCase()}${m.points ? ' off the artist’s count' : ''} ${change(m, b, a)[0]}`);

@@ -36,7 +36,7 @@ def rows(scale: float = 1.0, changed: tuple[str, ...] | None = None) -> dict:
                   "ratio": 1.2 * s, "self_res": 0.003, "geom": 0.02 * s, "geom_far": 0.001 * s,
                   "steps": 0.4 * s, "holes": 0.1 * s, "colour_gap": 0.2 * s, "gradients": n % 3,
                   "colours": 4, "stops": 2 * (n % 3), "elements": 9, "bytes": 4000 + 100 * n,
-                  "subpaths": 12,
+                  "subpaths": 12, "flaws": 2.0 * s, "direction": 0.4 * s,
                   "sha256": digest, "time": 0.5 + 0.25 * (n % 4), "time_ref": None,
                   "peak_mb": 20.0 + n}
     return out
@@ -121,7 +121,7 @@ class GateFlowTests(unittest.TestCase):
                          {r["sha256"][:ci_gate.SHA_CHARS] for r in rows().values()})
         v = self.compared(base, rows(1.5))
         self.assertFalse(v["de00"][1].passed)
-        for ax in ("steps", "holes", "gradient_gap", "colour_gap"):
+        for ax in ("steps", "holes", "gradient_gap", "colour_gap", "flaws", "direction"):
             self.assertNotIn(ax, v)
         self.assertEqual(ci_gate.unrecorded(rows()), [])
 

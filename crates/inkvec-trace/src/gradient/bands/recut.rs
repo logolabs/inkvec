@@ -39,8 +39,8 @@
 //! # Measured
 //!
 //! On the gate's 29 icons with gradients, with this step and without it: false steps inside the
-//! artist's shading (`bench/inkvec_bench/steps.py`) 4.0 against 5.4 grey levels at 128 px,
-//! 2.8 against 4.7 at 512 px and 6.7 against 9.3 on JPEGs; colour error -5 %, -3 % and -8 %.
+//! artist's shading (`bench/inkvec_bench/steps.py`) 3.2 against 5.4 grey levels at 128 px,
+//! 2.4 against 4.3 at 512 px and 6.6 against 9.3 on JPEGs; colour error -7 %, -2 % and -11 %.
 
 use super::*;
 use crate::gradient::eval::FillEval;
@@ -84,7 +84,9 @@ const BLURRED: (usize, usize) = (4, 2);
 const EDGE_REACH: usize = 2;
 /// How much a pixel just past a part counts ([`Area::rim`]), a pixel in it counting 1.
 const RIM_WEIGHT: f64 = 0.1;
-/// Fewest pixels of a lost shape.
+/// Fewest pixels of a lost shape, and fewest that a layer on a flat colour covers, a
+/// half-covered one counting half. Two or three strays beside an outline cost as much as a
+/// layer, and would turn a flat shape into a shaded one.
 const MIN_LOST: usize = 6;
 /// Fits an area is charged for: those of the bases, and what the layers cost beside them.
 const FITS_PER_AREA: u64 = 8;
@@ -386,6 +388,7 @@ impl<'a> Area<'a> {
     /// as the best gradient of them all, as the flat colour most of them have, and as the best
     /// gradient of those that are not flat.
     fn glaze(&self, px: &[usize], flats: &[Paint]) -> FillFit {
+        let place = |p: usize| ((p % self.fitter.w) as f64, (p / self.fitter.w) as f64);
         let mut cores: Vec<(usize, glaze::Core)> = Vec::new();
         let mut flat = vec![false; px.len()];
         for f in flats {
@@ -397,12 +400,7 @@ impl<'a> Area<'a> {
                 continue;
             }
             at.iter().for_each(|&i| flat[i] = true);
-            let xy = |i: usize| {
-                (
-                    (px[i] % self.fitter.w) as f64,
-                    (px[i] / self.fitter.w) as f64,
-                )
-            };
+            let xy = |i: usize| place(px[i]);
             let n = at.len() as f64;
             let mean =
                 |g: &dyn Fn((f64, f64)) -> f64| at.iter().map(|&i| g(xy(i))).sum::<f64>() / n;
@@ -441,8 +439,18 @@ impl<'a> Area<'a> {
         let layer = self.price;
         let rim = self.rim(px);
         let narrowest = least_ramp(self.fitter.sigma_noise);
+        let covers = |glaze: &Glaze| {
+            let turn = glaze.sin_cos();
+            let on = |&p: &usize| glaze.opacity_at(place(p).0, place(p).1, turn);
+            px.iter().map(on).sum::<f64>()
+        };
+        // A flat colour with layers that hardly show on it.
+        let is_flat = |f: &FillModel| {
+            matches!(f, FillModel::Glazed { base, glazes } if !base.is_gradient()
+                && glazes.iter().all(|g| covers(g) < MIN_LOST as f64))
+        };
         let cost = |f: &FillModel| {
-            if f.has_edge(narrowest) {
+            if f.has_edge(narrowest) || is_flat(f) {
                 return f64::INFINITY;
             }
             let eval = f.eval();
@@ -464,6 +472,8 @@ impl<'a> Area<'a> {
             px,
             rim: &rim,
             rim_weight: RIM_WEIGHT,
+            // Just past what is refused, for the rounding.
+            least_ramp: narrowest.1 * 1.000_001,
         };
         let least = layer + self.fitter.lambda * Glaze::LEAST_PARAMS;
         self.priced(glaze::solve(&seen, &starts, &cores, cost, least, late), px)

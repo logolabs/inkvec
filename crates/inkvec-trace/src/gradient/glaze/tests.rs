@@ -27,29 +27,27 @@ fn drawn(fill: &FillModel) -> Vec<[f32; 3]> {
         .collect()
 }
 
-/// What `solve` makes of `rgb` from a flat start, at half the squared error in levels plus
-/// `price` per number.
-fn solved(rgb: &[[f32; 3]], price: f64) -> FillModel {
-    let px: Vec<usize> = (0..rgb.len()).collect();
-    let seen = Seen {
+/// All of `rgb`, where a ramp narrower than `least_ramp` px may not be drawn.
+fn seen<'a>(rgb: &'a [[f32; 3]], px: &'a [usize], least_ramp: f64) -> Seen<'a> {
+    Seen {
         rgb,
         size: SIZE,
-        px: &px,
+        px,
         rim: &[],
         rim_weight: 0.0,
-    };
-    let cost = |f: &FillModel| {
-        let own = drawn(f);
-        let off = own
-            .iter()
-            .zip(rgb)
-            .flat_map(|(a, b)| (0..3).map(move |k| a[k] - b[k]));
-        let sum: f64 = off.map(|d| f64::from(d * 255.0).powi(2)).sum();
-        0.5 * sum + price * f.params()
-    };
-    let starts = [FillModel::Flat(rgb[0]), FillModel::Flat([0.5; 3])];
-    let layer = price * Glaze::LEAST_PARAMS;
-    solve(&seen, &starts, &[], cost, layer, || false)
+        least_ramp,
+    }
+}
+
+/// Half the squared error of `f` in levels, and 8 per number.
+fn cost(f: &FillModel, rgb: &[[f32; 3]]) -> f64 {
+    let own = drawn(f);
+    let off = own
+        .iter()
+        .zip(rgb)
+        .flat_map(|(a, b)| (0..3).map(move |k| a[k] - b[k]));
+    let sum: f64 = off.map(|d| f64::from(d * 255.0).powi(2)).sum();
+    0.5 * sum + 8.0 * f.params()
 }
 
 /// Two highlights that run into each other over one colour: the picture no set of regions with
@@ -62,7 +60,11 @@ fn overlapping_layers_are_told_apart() {
     ];
     let base = Box::new(FillModel::Flat([0.8, 0.3, 0.2]));
     let rgb = drawn(&FillModel::Glazed { base, glazes });
-    let fill = solved(&rgb, 8.0);
+    let px: Vec<usize> = (0..rgb.len()).collect();
+    let starts = [FillModel::Flat(rgb[0]), FillModel::Flat([0.5; 3])];
+    let layer = 8.0 * Glaze::LEAST_PARAMS;
+    let own = |f: &FillModel| cost(f, &rgb);
+    let fill = solve(&seen(&rgb, &px, 0.0), &starts, &[], own, layer, || false);
     let worst = drawn(&fill)
         .iter()
         .zip(&rgb)
@@ -85,19 +87,93 @@ fn a_plain_ramp_gets_no_layers() {
     };
     let rgb = drawn(&ramp);
     let px: Vec<usize> = (0..rgb.len()).collect();
-    let seen = Seen {
-        rgb: &rgb,
-        size: SIZE,
-        px: &px,
-        rim: &[],
-        rim_weight: 0.0,
-    };
+    let seen = seen(&rgb, &px, 0.0);
     let cost = |f: &FillModel| 8.0 * f.params() + if drawn(f) == rgb { 0.0 } else { 50.0 };
     let layer = 8.0 * Glaze::LEAST_PARAMS;
     let fill = solve(&seen, std::slice::from_ref(&ramp), &[], cost, layer, || {
         false
     });
     assert!(fill.glazes().is_empty());
+}
+
+/// One part that may not be drawn does not end the search. In turn: a stop the base has in
+/// excess, which drifts to its centre and takes a colour of its own (the search on
+/// `noto-emoji/emoji_u1f351` ended there without a layer, and it came back in 19 pieces); a
+/// highlight whose ramp is narrower than one may be; and a needle of a layer.
+#[test]
+fn a_part_that_may_not_be_drawn_does_not_end_the_search() {
+    // The body's centre, radius, aspect, colours and the end of its flat core; the highlight's
+    // centre, radius and aspect.
+    type Body = ((f64, f64), f64, f64, [[f32; 3]; 2], f64);
+    let cases: [(Body, ((f64, f64), f64, f64)); 3] = [
+        (
+            (
+                (37.0, 27.0),
+                30.0,
+                1.4,
+                [[0.8, 0.5, 0.3], [0.9, 0.3, 0.0]],
+                0.6,
+            ),
+            ((36.0, 30.0), 20.0, 1.7),
+        ),
+        (
+            (
+                (37.0, 33.0),
+                59.0,
+                1.4,
+                [[0.8, 0.7, 0.2], [0.8, 0.4, 0.2]],
+                0.4,
+            ),
+            ((41.0, 43.0), 9.0, 2.1),
+        ),
+        (
+            (
+                (41.0, 18.0),
+                38.0,
+                1.1,
+                [[0.9, 0.6, 0.2], [0.9, 0.2, 0.2]],
+                0.6,
+            ),
+            ((37.0, 16.0), 19.0, 2.0),
+        ),
+    ];
+    let edge = (3.0, 3.0);
+    for ((c, r, aspect, [c0, c1], core), light) in cases {
+        let body = |mids: Vec<(f64, [f32; 3])>| FillModel::Radial {
+            c,
+            r,
+            c0,
+            c1,
+            interp: Interp::Srgb,
+            aspect,
+            angle: 0.4,
+            mids,
+        };
+        let picture = FillModel::Glazed {
+            base: Box::new(body(vec![(core, c0)])),
+            glazes: vec![glaze(light.0, light.1, light.2, [1.0, 0.8, 0.6], true)],
+        };
+        let rgb = drawn(&picture);
+        // The body with a stop at every third, as the fitter leaves one.
+        let at = |t: f64| {
+            let on = ((t - core) / (1.0 - core)).max(0.0) as f32;
+            (t, std::array::from_fn(|k| c0[k] + (c1[k] - c0[k]) * on))
+        };
+        let start = body(vec![at(0.33), at(0.67)]);
+        let px: Vec<usize> = (0..rgb.len()).collect();
+        let allowed = |f: &FillModel| {
+            if f.has_edge(edge) {
+                f64::INFINITY
+            } else {
+                cost(f, &rgb)
+            }
+        };
+        let seen = seen(&rgb, &px, edge.1 * 1.000_001);
+        let layer = 8.0 * Glaze::LEAST_PARAMS;
+        let fill = solve(&seen, &[start], &[], allowed, layer, || false);
+        // They cost 220 to 530, and 16,000 to 260,000 where the search ends early.
+        assert!(allowed(&fill) < 1000.0, "{}: {fill:?}", allowed(&fill));
+    }
 }
 
 /// The file says what the model does: solid to `from`, clear at the rim, or the reverse.

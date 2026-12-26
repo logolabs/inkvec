@@ -6,6 +6,13 @@
 //! Levenberg–Marquardt with exact derivatives. Layers are added one by one, each where the
 //! drawing so far is furthest off, for as long as they pay.
 //!
+//! Two rules about what may be drawn are kept while solving, and not only checked afterwards.
+//! No layer or its ramp is narrower than an edge ([`Seen::least_ramp`]): what the solver would
+//! find without that is no drawing that is allowed, and the best one that is lies elsewhere.
+//! And a stop of the base that the pixels do not pay for goes ([`plainest`]): one in excess
+//! drifts to where hardly any pixel is, takes any colour there and looks like an edge. On
+//! `noto-emoji/emoji_u1f351` that ended the search before the first layer.
+//!
 //! An ellipse is held as the matrix `L = [l11 l12; 0 l22]` with `ρ = |L·(p − c)|`. An angle
 //! and an aspect say the same, but the angle has no derivative at a circle, and every patch
 //! starts out as nearly one.
@@ -87,6 +94,8 @@ struct Solver {
     size: f64,
     /// Least and greatest value of the base's colours, per channel.
     range: [(f64, f64); 3],
+    /// The least width of a layer's ramp, px.
+    least_ramp: f64,
     /// The base's place, its middle stops' offsets, its colours; then [`GLAZE`] per layer.
     p: Vec<f64>,
 }
@@ -265,10 +274,55 @@ impl Solver {
         (0..pts.xy.len()).map(one).sum()
     }
 
-    /// Levenberg–Marquardt from the current parameters.
+    /// The latest that the ramp of the layer `q` may start: [`Self::least_ramp`] before its
+    /// end, along the short axis.
+    fn latest(&self, q: &[f64]) -> f64 {
+        let (a, b, c) = (q[2] * q[2], q[2] * q[3], q[3] * q[3] + q[4] * q[4]);
+        let most = 0.5 * (a + c) + (0.25 * (a - c) * (a - c) + b * b).sqrt();
+        (1.0 - self.least_ramp * most.sqrt()).clamp(0.0, 0.97)
+    }
+
+    /// Start every ramp that is too narrow earlier.
+    fn widen(&mut self) {
+        for i in (self.base()..self.p.len()).step_by(GLAZE) {
+            self.p[i + 5] = self.p[i + 5].min(self.latest(&self.p[i..i + GLAZE]));
+        }
+    }
+
+    /// Grow every needle, a layer narrower altogether than its ramp may be, to that width.
+    /// Whether there was one.
+    fn grow(&mut self) -> bool {
+        let mut any = false;
+        for i in (self.base()..self.p.len()).step_by(GLAZE) {
+            let (r, aspect, angle) = axes(&self.p[i..i + GLAZE]);
+            if r < self.least_ramp * aspect {
+                let r = r.max(self.least_ramp);
+                let l = matrix(r, r / self.least_ramp, angle.det_sin_cos());
+                self.p[i + 2..i + 5].copy_from_slice(&l);
+                any = true;
+            }
+        }
+        any
+    }
+
+    /// Solve for all parameters, from where they are. Most needles on the way are none at the
+    /// end, and one that is may not be drawn: only then is it grown, and kept from shrinking.
+    /// Growing them on the way cost `noto-emoji/emoji_u1f351` 1.2 times as much.
     fn descend(&mut self, pts: &Points) -> f64 {
+        let loss = self.steps(pts, false);
+        if self.grow() {
+            self.steps(pts, true)
+        } else {
+            loss
+        }
+    }
+
+    /// Levenberg–Marquardt from the current parameters, with every needle grown at every step
+    /// if `grow`.
+    fn steps(&mut self, pts: &Points, grow: bool) -> f64 {
         let (n, m) = (self.p.len(), 3 * pts.xy.len());
-        let bounds = self.bounds();
+        let mut bounds = self.bounds();
+        self.widen();
         let mut loss = self.loss(pts);
         let mut damp = 1e-3;
         let mut jac = vec![[0.0; 3]; n];
@@ -300,6 +354,9 @@ impl Solver {
                 }
                 g[i] = dot(&row, &rows[n * m..]);
             }
+            for i in (self.base()..n).step_by(GLAZE) {
+                bounds[i + 5].1 = self.latest(&self.p[i..i + GLAZE]);
+            }
             // A parameter on its bound that would leave it is held there.
             let held: Vec<bool> = (0..n)
                 .map(|i| {
@@ -313,12 +370,16 @@ impl Solver {
                     damp *= 8.0;
                     continue;
                 };
-                let next = Solver {
+                let mut next = Solver {
                     p: (0..n)
                         .map(|i| (self.p[i] + step[i]).clamp(bounds[i].0, bounds[i].1))
                         .collect(),
                     ..self.clone()
                 };
+                if grow {
+                    next.grow();
+                }
+                next.widen();
                 let got = if next.in_order() {
                     next.loss(pts)
                 } else {
@@ -733,6 +794,8 @@ pub(crate) struct Seen<'a> {
     /// Pixels beyond them, with the colour they should have, and how much each counts.
     pub(crate) rim: &'a [(usize, [f32; 3])],
     pub(crate) rim_weight: f64,
+    /// The least width of a layer's ramp, px: what is narrower is an edge.
+    pub(crate) least_ramp: f64,
 }
 
 /// A base with layers over it for the pixels `seen`. The base starts as whichever of `starts`
@@ -750,19 +813,21 @@ pub(crate) fn solve(
     let lattice = Lattice::of(seen.px, w, h);
     let pts = lattice.points(seen);
     // Both ends of every base's descent: the fitter's own may be the better.
-    let bases: Vec<(Solver, f64, f64)> = starts
+    let bases: Vec<(Solver, (f64, FillModel), f64)> = starts
         .par_iter()
         .map(|start| {
             let mut s = Solver::start(start, w.max(h) as f64);
+            s.least_ramp = seen.least_ramp;
             s.descend(&pts);
-            let c = cost(&s.model());
-            (s, c, cost(start))
+            let solved = plainest(s.model(), &cost);
+            (s, solved, cost(start))
         })
         .collect();
-    let Some((mut s, solved, _)) = bases.iter().min_by(|a, b| a.1.total_cmp(&b.1)).cloned() else {
+    let Some((mut s, mut best, _)) =
+        (bases.iter().min_by(|a, b| a.1 .0.total_cmp(&b.1 .0))).cloned()
+    else {
         return FillModel::Flat([0.0; 3]);
     };
-    let mut best = (solved, s.model());
     for (start, base) in starts.iter().zip(&bases) {
         if base.2 <= best.0 {
             best = (base.2, start.clone());
@@ -775,14 +840,56 @@ pub(crate) fn solve(
             break;
         };
         s = next;
-        let model = s.model();
-        let c = cost(&model);
-        if c >= best.0 {
+        let more = plainest(s.model(), &cost);
+        if more.0 >= best.0 {
             break;
         }
-        best = (c, model);
+        best = more;
     }
     best.1
+}
+
+/// `fill`, and its cost, without the stops of its base that the pixels do not pay for.
+fn plainest(fill: FillModel, cost: &impl Fn(&FillModel) -> f64) -> (f64, FillModel) {
+    let mut best = (cost(&fill), fill);
+    loop {
+        let fewer = fewer_stops(&best.1).into_iter().map(|f| (cost(&f), f));
+        match fewer.min_by(|a, b| a.0.total_cmp(&b.0)) {
+            Some(plainer) if plainer.0 <= best.0 => best = plainer,
+            _ => return best,
+        }
+    }
+}
+
+/// `fill` with one colour fewer in its base, in every way: a middle stop left out, or an end
+/// that takes the colour of the stop beside it.
+fn fewer_stops(fill: &FillModel) -> Vec<FillModel> {
+    let stops = fill.stops();
+    let last = stops.len() - 1;
+    let without = |at: usize| {
+        let mut fill = fill.clone();
+        let base = match &mut fill {
+            FillModel::Glazed { base, .. } => base.as_mut(),
+            bare => bare,
+        };
+        if let FillModel::Linear { c0, c1, mids, .. } | FillModel::Radial { c0, c1, mids, .. } =
+            base
+        {
+            match at {
+                0 => *c0 = stops[1].1,
+                _ if at == last => *c1 = stops[last - 1].1,
+                _ => drop(mids.remove(at - 1)),
+            }
+        }
+        fill
+    };
+    let says = |&at: &usize| match at {
+        0 => stops[0].1 != stops[1].1,
+        _ => at < last || stops[last].1 != stops[last - 1].1,
+    };
+    // A gradient needs two stops, and those differ.
+    let all = if last > 1 { 0..last + 1 } else { 0..0 };
+    all.filter(says).map(without).collect()
 }
 
 /// One gradient being fitted to the pixels of several shapes.
@@ -899,6 +1006,7 @@ impl Solver {
                     highlight: vec![highlight],
                     size: self.size,
                     range: self.range,
+                    least_ramp: self.least_ramp,
                     p: glaze.to_vec(),
                 };
                 (one.descend(&over), one)
@@ -1061,6 +1169,7 @@ impl Solver {
             highlight: Vec::new(),
             size,
             range: [(0.0, 1.0); 3],
+            least_ramp: 0.0,
             p: [place, mids, stops].concat(),
         }
     }

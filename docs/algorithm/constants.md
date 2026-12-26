@@ -182,7 +182,7 @@ stage's own reference document — this table only summarizes. Paths are relativ
 | `MIN_CORE`, `MAX_CORES` | 1/66, 4 | `inkvec-trace/src/gradient/bands/recut.rs` | smallest share of a part, and most, of the flat patches tried as a layer's solid core | none |
 | `LAYER_ROUNDING` | 0.3/255 | `inkvec-trace/src/gradient/bands/recut.rs` | error a see-through layer adds to a pixel, for the renderer's rounding after each | motivated (a uniform half level is off by a quarter on average) |
 | `RIM_WEIGHT` | 0.1 | `inkvec-trace/src/gradient/bands/recut.rs` | what a pixel just past a part counts | measured (0 and 0.1: 0.969 and 0.925 of the colour error; 1 made the peach worse) |
-| `MIN_LOST` | 6 px | `inkvec-trace/src/gradient/bands/recut.rs` | fewest pixels of a lost shape | none |
+| `MIN_LOST` | 6 px | `inkvec-trace/src/gradient/bands/recut.rs` | fewest pixels of a lost shape, and fewest that one of the layers over a flat colour covers | none; without the second 10 instead of 7 of 1,021 flat icons the gate does not hold come back with a gradient |
 | `MAX_GLAZES` | 8 | `inkvec-trace/src/gradient/glaze/solve.rs` | most see-through layers over one base | motivated; measured (12: the same) |
 | `POINTS`, `LATTICE` | 1024, 8192 | `inkvec-trace/src/gradient/glaze/solve.rs` | points the layers are solved on, and looked for on | measured (700, 1024, 2048: 1.008, 1, 0.992 of the cost) |
 | `ROBUST` | 1.5/255 | `inkvec-trace/src/gradient/glaze/solve.rs` | residual from which a point counts less than its square | motivated; measured (other values: the same cost) |

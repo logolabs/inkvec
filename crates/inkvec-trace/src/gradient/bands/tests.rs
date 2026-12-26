@@ -262,9 +262,19 @@ fn merged_at(
     inks: &[f32],
     sigma: f64,
 ) -> (Vec<[f32; 3]>, Vec<FillModel>) {
-    let inks: Vec<[f32; 3]> = inks.iter().map(|&v| [v; 3]).collect();
+    merged_in(rgb, w, h, inks.iter().map(|&v| [v; 3]).collect(), sigma)
+}
+
+/// [`merged_at`] in any colours.
+fn merged_in(
+    rgb: &[[f32; 3]],
+    w: usize,
+    h: usize,
+    inks: Vec<[f32; 3]>,
+    sigma: f64,
+) -> (Vec<[f32; 3]>, Vec<FillModel>) {
     let near = |c: &[f32; 3]| {
-        let d = |k: &usize| (inks[*k][0] - c[0]).abs();
+        let d = |k: &usize| (0..3).map(|i| (inks[*k][i] - c[i]).abs()).sum::<f32>();
         (0..inks.len())
             .min_by(|a, b| d(a).total_cmp(&d(b)))
             .unwrap()
@@ -546,5 +556,51 @@ fn strays_do_not_buy_a_shape() {
         let rgb: Vec<[f32; 3]> = rgb.collect();
         let (_, fills) = merged(&rgb, w, h, &[0.4, 1.0]);
         assert_eq!(fills, want, "{strays:?}");
+    }
+}
+
+/// The line around a shape, of a colour between the two it parts, is no shading where it runs
+/// along a diagonal either, though its flank is not as steep there as an edge is along a row.
+/// See-through layers over a few of its pixels made one of it (eight on
+/// `twemoji/1f486-1f3fb-200d-2642-fe0f`, which has none).
+#[test]
+fn a_contour_along_a_diagonal_is_not_shading() {
+    let (w, h) = (48usize, 48usize);
+    let (skin, line, hair) = (
+        [247.0, 222.0, 206.0],
+        [200.0, 116.0, 88.0],
+        [41.0, 2.0, 5.0],
+    );
+    let mix = |a: [f64; 3], b: [f64; 3], t: f64| -> [f64; 3] {
+        std::array::from_fn(|k| a[k] + t * (b[k] - a[k]))
+    };
+    let across = [
+        mix(skin, line, 0.29),
+        mix(skin, line, 0.49),
+        mix(mix(skin, line, 0.55), hair, 0.2),
+        mix(line, hair, 0.9),
+        hair,
+    ];
+    for long in [5usize, 7, 10] {
+        // Skin at the top left. Its edge runs down, `long` pixels along the diagonal, and left.
+        let edge = 26 + long;
+        let rgb: Vec<[f32; 3]> = (0..w * h)
+            .map(|p| {
+                let (x, y) = (p % w, p / w);
+                let past = (x + y + long).checked_sub(2 * edge + 1);
+                let c = match past {
+                    _ if x.min(y) < 3 || x.max(y) >= 45 => [255.0; 3],
+                    _ if x.max(y) > edge => hair,
+                    Some(past) => across[past.min(4)],
+                    None if x.max(y) == edge => mix(skin, line, 0.5),
+                    None => skin,
+                };
+                c.map(|v| v.round() as f32 / 255.0)
+            })
+            .collect();
+        // The line is too thin for a colour of its own in the palette.
+        let inks = [skin, hair, [255.0; 3]].map(|c| c.map(|v| v as f32 / 255.0));
+        let (_, fills) = merged_in(&rgb, w, h, inks.to_vec(), 0.5 / 255.0);
+        assert!(fills.iter().all(|f| !f.is_gradient()), "{long}: {fills:?}");
     }
 }

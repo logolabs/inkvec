@@ -104,8 +104,10 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.11"
+      # `resvg_py` in the version whose pixels the baselines were read from. 0.6.0 draws gradients
+      # that are mixed in linear light differently.
       - run: |
-          pip install numpy scipy pillow scikit-image resvg_py svgelements
+          pip install numpy scipy pillow scikit-image resvg_py==0.5.0 svgelements
           pip freeze > python-packages.txt
       # What the scorer has worked out before: the artist's side of every measure, and the scores
       # of every SVG that an earlier run scored.
@@ -166,7 +168,7 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.11"
-      - run: pip install numpy pillow scikit-image resvg_py svgelements
+      - run: pip install numpy pillow scikit-image resvg_py==0.5.0 svgelements
       - run: python bench/svgmin_gate.py --exe target/release/inkvec-svgmin
 
   quality:

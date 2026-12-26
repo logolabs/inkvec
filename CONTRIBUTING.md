@@ -96,7 +96,7 @@ python bench/ci_gate.py --exe target/release/inkvec --workers 4
 python bench/ci_gate.py --exe target/release/inkvec --against OLD --conditions quality-web,quality-128ss
 ```
 
-(needs `numpy`, `scipy`, `pillow`, `scikit-image`, `resvg_py`). An icon whose SVG was scored
+(needs `numpy`, `scipy`, `pillow`, `scikit-image`, `resvg_py==0.5.0`). An icon whose SVG was scored
 before is traced but not scored again. The gate also reports, without gating them, how far
 each trace is from the artist's file in how it is *drawn* (segment kinds, smooth joins, nodes
 at the extrema, the design grid, ...); to tune a build or a flag against those statistics:

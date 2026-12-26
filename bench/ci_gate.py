@@ -281,7 +281,7 @@ def score_condition(exe: Path, cond: Condition, items: list[dict], workers: int,
     known = {} if rescore else seen.known
     if not rescore:
         for k, r in (base_rows or {}).items():
-            if r.get("sha256") and all(ax in r for ax in ROW_AXES):
+            if r.get("sha256") and all(r.get(ax) is not None for ax in ROW_AXES):
                 known.setdefault(k, {})[r["sha256"][:SHA_CHARS]] = {ax: r[ax] for ax in ROW_AXES}
     t0 = time.time()
     ss = svgeval.score_set(exe, cond.name, items, work, extra_args=cond.args, workers=workers,
@@ -313,7 +313,7 @@ def cpu_line(rows: dict) -> str:
 
 def measured(rows: dict, axis: str) -> bool:
     """Whether every icon has a value on an axis: a baseline recorded before the axis has none
-    (`unrecorded`), and an opaque input none for `holes`."""
+    (`unrecorded`)."""
     return bool(rows) and all(r.get(axis) is not None for r in rows.values())
 
 
@@ -398,7 +398,7 @@ def write_json(path: Path, doc: dict) -> None:
 # --------------------------------------------------------------------------- comparison
 def unrecorded(base_rows: dict) -> list[str]:
     """The axes that some icon of a baseline has no value for: it was recorded before them."""
-    return [ax for ax in ROW_AXES if any(ax not in r for r in base_rows.values())]
+    return [ax for ax in ROW_AXES if any(r.get(ax) is None for r in base_rows.values())]
 
 
 def compare_condition(base_rows: dict, cur_rows: dict, margins: dict) -> dict:

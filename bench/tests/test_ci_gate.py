@@ -125,15 +125,16 @@ class GateFlowTests(unittest.TestCase):
             self.assertNotIn(ax, v)
         self.assertEqual(ci_gate.unrecorded(rows()), [])
 
-    def test_an_axis_without_a_value_for_this_input_is_left_out(self):
-        # An opaque picture has no page to show through it.
+    def test_an_axis_the_baseline_has_no_value_for_is_left_out_and_named(self):
+        # `holes` of an opaque picture, in a baseline of before 2026-12-26.
         base, cur = rows(), rows(1.5)
-        for r in (*base.values(), *cur.values()):
+        for r in base.values():
             r["holes"] = None
         v = self.compared(base, cur, "512ssop")
         self.assertNotIn("holes", v)
         self.assertIn("steps", v)
         self.assertNotIn("holes", ci_gate.summarise(base))
+        self.assertEqual(ci_gate.unrecorded(base), ["holes"])
 
     def test_gaps_measure_distance_from_the_artist(self):
         theirs = {"turning": 10.0, "gradients": 4, "colours": 6, "stops": 8, "elements": 5,

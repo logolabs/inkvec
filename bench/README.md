@@ -57,14 +57,15 @@ pixel the nearest of the artist's colours, and divides the area where they disag
 the artist's edges: an edge moved by `d` reads `d` in any colour, where colour error reads the
 contrast as much as the displacement (`bench/theory/geom_calibration.py`).
 
-The last four that block joined on 2026-12-25, each for a defect that had passed everything before
-it. `steps` looks at how fast the colour changes: a gradient that comes back as strips is within a
-few grey levels of right everywhere, so the colour error hardly moves, and `geom` compares a few flat
-colours. `holes` looks at coverage: every other measure sees the file on a white page, where a hole in
-a white shape does not show, nor a shape drawn half see-through in a colour that comes out right over
-white. `gradient_gap` and `colour_gap` look at what the file is made of: a flat emoji that comes back
-with eight gradients, or one black that comes back as three, looks almost right and is not what the
-artist drew.
+The last four that block joined on 2026-12-25, each for a defect that had passed everything before it.
+`steps` looks at how fast the colour changes: a gradient that comes back as strips is within a few grey
+levels of right everywhere, so the colour error hardly moves, and `geom` compares a few flat colours.
+`holes` looks at coverage: every other measure sees the file on a white page, where a hole in a white
+shape does not show, nor a shape drawn half see-through in a colour that comes out right over white. A
+trace of an opaque picture or a JPEG holds a page of its own, which is taken away first, so that the
+cracks between shapes show. `gradient_gap` and `colour_gap` look at what the file is made of: a flat
+emoji that comes back with eight gradients, or one black that comes back as three, looks almost right
+and is not what the artist drew.
 
 ### What blocks a change
 
@@ -93,10 +94,10 @@ in the format to commit.
 
 ### What it does not see
 
-Pictures over 512 px or under 128 px (small logos), `--mode balanced` and one-colour tracing; damage other than one kind of JPEG
-(rescaled screenshots, palette PNGs, photographs: `bench/resampled_eval.py`, `bench/cases.py`); how
-renderers other than resvg draw the file; and whether two platforms write the same bytes (the
-contract tests in `cargo test`).
+Pictures over 512 px or under 128 px (small logos), `--mode balanced` and one-colour tracing; damage
+other than one kind of JPEG (rescaled screenshots, palette PNGs, photographs: `bench/resampled_eval.py`,
+`bench/cases.py`); how renderers other than resvg draw the file; and whether two platforms write the
+same bytes (the contract tests in `cargo test`).
 
 ### What a run costs
 

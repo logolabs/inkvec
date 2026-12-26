@@ -442,7 +442,7 @@ class ImageScore:
     # Sharp changes where the artist's shading is smooth (`inkvec_bench/steps.py`).
     steps: float = 0.0
     # Page showing through solid parts, or paint on the empty page (`inkvec_bench/holes.py`);
-    # None for an opaque raster, which has no page of its own to show.
+    # None in a row recorded before it was read there.
     holes: float | None = None
     # Share of the two files' colours that only one has (`design.palette_gap`).
     colour_gap: float = 0.0
@@ -674,20 +674,22 @@ def gt_pixels(gt: Path, corpus: str, stem: str) -> np.ndarray:
 
 def artist_page(gt: Path, ref8: np.ndarray, raster_px: int) -> dict[str, np.ndarray]:
     """What the measures read of the artist's file at every pixel of its render `ref8`:
-    `smooth` (`steps.smooth`), its coverage `cover` and where that is `even` (`holes.even`).
+    `smooth` (`steps.smooth`), its coverage `cover`, where that is `even` (`holes.even`) and
+    where it is `inked` (`holes.inked`).
     Kept in the cache by the file's hash: it is the same in every run."""
     from inkvec_bench import holes, render, steps
-    rule = f"1|{JUDGE_SIZE}|{raster_px}|{steps.SPAN}|{steps.EDGE}|"
+    rule = f"3|{JUDGE_SIZE}|{raster_px}|{steps.SPAN}|{steps.EDGE}|{holes.NEAR_WHITE}|"
     key = hashlib.sha256(rule.encode() + gt.read_bytes()).hexdigest()[:32]
     cp = CACHE / "page" / f"{key}.npz"
     n = ref8.shape[0]
     if cp.exists():
         with suppress(OSError, ValueError, KeyError, zipfile.BadZipFile), np.load(cp) as z:
             bits = {k: np.unpackbits(z[k], count=n * n).reshape(n, n).astype(bool)
-                    for k in ("smooth", "even")}
+                    for k in ("smooth", "even", "inked")}
             return {**bits, "cover": z["cover"]}
     cover = render.pixels(gt.read_text(encoding="utf-8"), n, n)[..., 3]
-    page = {"smooth": steps.smooth(ref8, raster_px), "even": holes.even(cover, raster_px)}
+    page = {"smooth": steps.smooth(ref8, raster_px), "even": holes.even(cover, raster_px),
+            "inked": holes.inked(cover, ref8, raster_px)}
     cp.parent.mkdir(parents=True, exist_ok=True)
     tmp = cp.with_name(f"{cp.stem}.{os.getpid()}.tmp.npz")
     np.savez_compressed(tmp, cover=cover, **{k: np.packbits(v) for k, v in page.items()})
@@ -980,7 +982,7 @@ def score_svg(svg: str, it: dict, png: Path, gt: Path, render_path: Path | None 
     (for DISTS, scored in the parent)."""
     from PIL import Image
     from inkvec_bench import design, render, svgmodel
-    from inkvec_bench.holes import holes
+    from inkvec_bench.holes import holes, without_page
     from inkvec_bench.metrics import color as mcolor
     from inkvec_bench.steps import steps
     n = JUDGE_SIZE
@@ -1007,9 +1009,12 @@ def score_svg(svg: str, it: dict, png: Path, gt: Path, render_path: Path | None 
         side = im.size[0]
     page, prof = artist_page(gt, ref8, side), design.profile(svg)
     opaque, palette = is_opaque(png), artist_design(gt, side)["palette"]
+    cover, solid = drawn[..., 3], page["inked" if opaque else "even"]
+    if opaque and prof["page"]:
+        cover = render.pixels(without_page(svg), n, n)[..., 3]
     return dict(**sig, de00=float(mcolor.delta_e00(ref, ours)["de00_mean"]),
                 steps=steps(ours8, ref8, page["smooth"]),
-                holes=None if opaque else holes(drawn[..., 3], page["cover"], page["even"]),
+                holes=holes(cover, page["cover"], solid),
                 colour_gap=design.palette_gap(prof["palette"], palette, opaque),
                 **{k: prof[k] for k in design.GATE_COUNTS},
                 ratio=svgmodel.parse(svg).n_params / max(1, it["gt_params"]))

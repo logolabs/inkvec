@@ -21,7 +21,7 @@ made, not how little it holds.
     steps         false steps inside the artist's shading, in grey levels
                   (`inkvec_bench/steps.py`)
     holes         page showing through solid parts, and paint on the empty page, in millionths
-                  of the picture (`inkvec_bench/holes.py`); transparent inputs only
+                  of the picture (`inkvec_bench/holes.py`)
     time          the tracer's time against a reference build (`ci_gate`, "Trace time")
 
 Shown only: `stop_gap`, `element_gap` and `byte_gap` (gradient stops, elements, file size, as

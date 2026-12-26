@@ -39,13 +39,19 @@
 //!    lines meet at, or by a chord reaching a pixel under the cover;
 //! 3. each candidate is accepted only by [`check::certify_completion`], the painter-interval
 //!    check, and only when it writes fewer numbers than the face does now
-//!    ([`check::gate_count`]).
+//!    ([`check::gate_count`]); of those, the cheapest in numbers and turning ([`score`]).
 //!
-//! A completed face is written from its completion and not underlapped: its edge already
-//! lies under what covers it. Everything else is as before.
+//! A run nothing cheaper replaces is written as it would be without this stage ([`kept`]), so
+//! it does not cost the face the others. A completed face is not underlapped: its edge
+//! already lies under what covers it.
+//!
+//! What is painted over a face is a choice where faces lie side by side, and decides which
+//! of the two is whole. So before the faces are completed for good, the paint order that
+//! makes them cheapest is looked for ([`order`]).
 //!
 //! **Where it sits.** Inside [`crate::emit::emit_color`], after the first writing pass (which
-//! fixes the paint ranks) and before the seams: Quality mode, unless `INKVEC_COMPLETION=0`.
+//! says what is painted, and in which order to begin with) and before the seams: Quality
+//! mode, unless `INKVEC_COMPLETION=0`.
 //!
 //! Not from the literature in this form; the closest are layered vectorisers that recover
 //! occluded shapes by generative inpainting (LayerPeeler, AmodalSVG; `docs/DESIGN.md` §2.4),
@@ -53,20 +59,31 @@
 
 use inkvec_core::math::DetMath;
 mod check;
+mod kept;
+pub(crate) mod order;
 mod region;
+mod runs;
 mod shape;
 
 use std::collections::HashMap;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use inkvec_core::Point;
 use inkvec_fit::curves::Segment;
-use inkvec_fit::primitives::{PrimitiveFit, PrimitiveKind};
+use inkvec_fit::primitives::{fit_ellipse_screened, taubin_ellipse, PrimitiveFit, PrimitiveKind};
 use inkvec_fit::FittedPath;
+use rayon::prelude::*;
 
 use crate::faces::FaceRings;
-use crate::pathdata::{fmt_segments, ring_to_segments};
+use crate::pathdata::ring_to_segments;
+use crate::seams::Overrides;
 pub(crate) use check::gate_count;
+use order::Around;
 use region::{Region, Rule};
+use runs::{
+    bridges, cheapest_first, corner_cuts, mark_tried, next_run, offset_run, replacements, run_band,
+    segment_covered, underlapped, CycRing,
+};
 pub(crate) use shape::{EndCap, JoinKind};
 
 /// How far a completed edge first tries to reach under its cover, px: a pixel, so the
@@ -80,9 +97,22 @@ const MARGIN: f64 = 0.0;
 /// How far around a face the cover is read, px.
 const PAD: f64 = 8.0;
 
+/// Regions nearer than this meet, px: past the seam between what neighbours are written as.
+const MEETS: f64 = 0.75;
+
 /// How far around what one run's replacement changes it is judged, px: past the reach and
 /// the junction taper of the lower bound.
 const WINDOW: f64 = 3.0;
+
+/// What a radian an outline turns is worth, in numbers: of two shapes with as many numbers
+/// the one with fewer corners is nearer to what an artist draws. Between 0.01 and 3 the
+/// drawings are the same but for a few icons.
+const TURN: f64 = 1.0;
+
+/// What a shape costs: the numbers it is written with, and how far it turns, radians.
+fn score(numbers: f64, turning: f64) -> f64 {
+    numbers + TURN * turning
+}
 
 /// Whether every candidate's verdict is printed (`INKVEC_COMPLETION_DEBUG=2`; `1` prints
 /// one summary line per trace).
@@ -122,15 +152,18 @@ pub(crate) struct Input<'a> {
     pub(crate) outer: &'a [Vec<usize>],
     /// Per face, the faces punched out of it.
     pub(crate) holes: &'a [Vec<usize>],
-    /// Per face, its paint rank in the first writing pass; `None` when not painted.
-    pub(crate) rank: &'a [Option<usize>],
+    /// Per face, whether it is painted as a fill.
+    pub(crate) painted: &'a [bool],
     /// Per face, whether it paints opaque everywhere it paints (it can cover).
     pub(crate) covers: &'a [bool],
     /// Per face, whether it may be completed (opaque, written from its own rings, nothing
     /// punched out of it).
     pub(crate) candidate: &'a [bool],
-    /// Per face, the gate's count of the element it is written as now.
-    pub(crate) cost_now: &'a dyn Fn(usize) -> f64,
+    /// The gate's count of the element a face is written as without a completion, with its
+    /// edges moved as the underlap moves them.
+    pub(crate) written: &'a (dyn Fn(usize, &Overrides) -> f64 + Sync),
+    /// How the underlap moves a face's edges under the faces painted above it.
+    pub(crate) lap: &'a (dyn Fn(usize, &[usize]) -> Overrides + Sync),
     /// Strokes painted over every face.
     pub(crate) strokes: &'a [StrokeShape],
     /// The faces those strokes are written for: their regions in the map lie above every
@@ -176,6 +209,8 @@ pub(crate) struct Completion {
     pub(crate) shape: Shape,
     pub(crate) before: f64,
     pub(crate) after: f64,
+    /// What it costs, turning included ([`score`]).
+    cost: f64,
     /// Which candidate won: `circle`, `ellipse`, `rect`, or for a path the replacements its
     /// runs took (`corner`, `corner-cut`, `chord`, `offset`, `bulge`, `bridge`), joined by `+`.
     pub(crate) kind: String,
@@ -270,7 +305,7 @@ pub(crate) const UNDER: f64 = 0.5;
 const TAPER: f64 = 12.0;
 
 /// Steps of the ramp in [`required_region`].
-const RAMP: usize = 4;
+const RAMP: u32 = 4;
 
 /// The region a completion of a face that shows `v` must cover: what it shows, and the
 /// cover `u` within [`UNDER`] of it, the reach ramping from nothing at a third paint to
@@ -300,93 +335,262 @@ pub(crate) fn allowed_region(e_now: &Region, v: &Region, u: &Region, m: f64) -> 
     v.union(&e_now.union(u).erode(m))
 }
 
-/// Completes every face it can; returns the completed faces.
-#[cfg(test)]
-pub(crate) fn complete(inp: &Input) -> HashMap<usize, Completion> {
-    complete_report(inp).0
+/// What a face is drawn as under some set of covers.
+pub(crate) struct Drawn {
+    /// Its cost ([`score`]).
+    pub(crate) cost: f64,
+    /// Whether something painted over it lies on what it draws.
+    pub(crate) tried: bool,
+    /// Its completion, when one is cheaper than what it is without.
+    pub(crate) completion: Option<Completion>,
 }
 
-/// [`complete`], and the faces it tried: those with something painted over them that were
-/// candidates. A tried face missing from the completions was refused (no candidate was
-/// cheaper and certified).
-pub(crate) fn complete_report(inp: &Input) -> (HashMap<usize, Completion>, Vec<usize>) {
-    let n = inp.order.len();
-    let mut out = HashMap::new();
-    let mut tried = Vec::new();
-    let mut painted: Vec<usize> = (0..n)
-        .filter(|&f| inp.rank.get(f).copied().flatten().is_some())
-        .collect();
-    if painted.is_empty() {
-        return (out, tried);
-    }
-    // From the top down, with the running union of everything above.
-    painted.sort_by_key(|&f| std::cmp::Reverse(inp.rank[f]));
-    let regions: HashMap<usize, Region> =
-        painted.iter().map(|&f| (f, face_region(inp, f))).collect();
-    let mut above = stroke_cover(inp.strokes);
-    // What the faces above cover in the map, as against what they paint (`above`): where
-    // the two differ next to a face, its underlap painted the gap, and so must its completion.
-    let mut map_above = inp
-        .stroke_faces
-        .iter()
-        .fold(Region::empty(), |acc, &s| acc.union(&map_region(inp, s)));
-    // Every painted face's region in the map, to tell a seam only one face borders from one
-    // at a junction.
-    let maps: HashMap<usize, Region> = painted.iter().map(|&f| (f, map_region(inp, f))).collect();
-    let all_faces = maps.values().fold(Region::empty(), |acc, r| acc.union(r));
-    let mut i = 0;
-    while i < painted.len() {
-        let r = inp.rank[painted[i]];
-        let mut j = i;
-        while j < painted.len() && inp.rank[painted[j]] == r {
-            j += 1;
-        }
-        for &f in &painted[i..j] {
-            if inp.candidate.get(f).copied().unwrap_or(false) {
-                if let Some(attempt) =
-                    complete_face(inp, f, &regions[&f], &above, &map_above, &all_faces)
-                {
-                    tried.push(f);
-                    if let Some(c) = attempt {
-                        out.insert(f, c);
+/// A face as the document has it, whatever is painted over it.
+struct Face {
+    /// What it is written as now.
+    region: Region,
+    /// That grown by [`MEETS`], and by each step of the reach into a seam ([`shown`]).
+    round: Region,
+    steps: Vec<Region>,
+    /// What it holds in the map.
+    map: Region,
+    /// How far its outline turns, radians.
+    turning: f64,
+}
+
+/// [`Drawn`] by the face and the faces above it.
+type Seen = HashMap<(usize, Vec<usize>), Arc<Drawn>>;
+
+/// The faces, and what each came to under the covers it was looked at with.
+pub(crate) struct Stage<'a> {
+    inp: &'a Input<'a>,
+    /// Per painted face.
+    faces: Vec<Option<Face>>,
+    /// What the strokes paint, and what their faces hold in the map: over everything.
+    strokes: (Region, Region),
+    /// Every painted face's region in the map, to tell a seam only one face borders from one
+    /// at a junction.
+    all: Region,
+    /// What a completion of each face can go under.
+    pub(crate) around: Around,
+    /// [`Stage::drawn`] by the face and what of its cover it can go under.
+    seen: Mutex<Seen>,
+}
+
+impl<'a> Stage<'a> {
+    /// Reads the faces.
+    pub(crate) fn new(inp: &'a Input<'a>) -> Self {
+        let n = inp.order.len();
+        let faces: Vec<Option<Face>> = (0..n)
+            .into_par_iter()
+            .map(|f| {
+                inp.painted[f].then(|| {
+                    let region = face_region(inp, f);
+                    let step = |k| region.dilate(UNDER * f64::from(k) / f64::from(RAMP));
+                    Face {
+                        round: region.dilate(MEETS),
+                        steps: (1..=RAMP).map(step).collect(),
+                        region,
+                        map: map_region(inp, f),
+                        turning: face_rings(inp, f).iter().map(|r| turning(r)).sum(),
                     }
-                }
-            }
+                })
+            })
+            .collect();
+        let stroked = |all: Region, &s: &usize| all.union(&map_region(inp, s));
+        let strokes = (
+            stroke_cover(inp.strokes),
+            inp.stroke_faces.iter().fold(Region::empty(), stroked),
+        );
+        let maps = faces.iter().flatten();
+        let all = maps.fold(Region::empty(), |all, f| all.union(&f.map));
+        let boxes: Vec<_> = faces
+            .iter()
+            .map(|f| f.as_ref().and_then(|f| f.region.bbox()))
+            .collect();
+        let within = PAD + TAPER;
+        let near: Vec<Vec<usize>> = (0..n)
+            .map(|f| {
+                let Some(a) = boxes[f] else {
+                    return Vec::new();
+                };
+                let close = |g: &usize| {
+                    boxes[*g].is_some_and(|b| {
+                        a.0 - within < b.2
+                            && b.0 < a.2 + within
+                            && a.1 - within < b.3
+                            && b.1 < a.3 + within
+                    })
+                };
+                let others = (0..n).filter(|&g| g != f && inp.covers[g]);
+                others.filter(close).collect()
+            })
+            .collect();
+        let meets = (0..n)
+            .map(|f| {
+                let Some(face) = &faces[f] else {
+                    return Vec::new();
+                };
+                let on = |r: &Region| !face.round.intersect(r).is_empty();
+                let meets = |&&g: &&usize| faces[g].as_ref().is_some_and(|g| on(&g.region));
+                let faces = near[f].iter().filter(meets).copied();
+                faces.chain(on(&strokes.0).then_some(n)).collect()
+            })
+            .collect();
+        Self {
+            inp,
+            faces,
+            strokes,
+            all,
+            around: Around { near, meets },
+            seen: Mutex::default(),
         }
-        for &f in &painted[i..j] {
-            if inp.covers.get(f).copied().unwrap_or(false) {
-                above = above.union(&regions[&f]);
-                map_above = map_above.union(&maps[&f]);
-            }
-        }
-        i = j;
     }
-    (out, tried)
+
+    /// Whether a corner of the picture is in face `f`: then it is ground, and not a shape on
+    /// it.
+    pub(crate) fn holds_a_corner(&self, f: usize) -> bool {
+        let (Some(face), Some((x0, y0, x1, y1))) = (&self.faces[f], self.inp.canvas) else {
+            return false;
+        };
+        let (l, t, r, b) = (x0 + 0.5, y0 + 0.5, x1 - 0.5, y1 - 0.5);
+        let corners = [(l, t), (r, t), (r, b), (l, b)];
+        corners
+            .iter()
+            .any(|&(x, y)| face.region.contains(Point::new(x, y)))
+    }
+
+    /// What face `f` is drawn as under `above`, as [`Around::above`] gives it.
+    pub(crate) fn drawn(&self, f: usize, above: &[usize]) -> Arc<Drawn> {
+        let key = (f, above.to_vec());
+        let seen = || self.seen.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(known) = seen().get(&key) {
+            return known.clone();
+        }
+        let new = Arc::new(self.draw(f, &key.1));
+        seen().insert(key, new.clone());
+        new
+    }
+
+    fn draw(&self, f: usize, above: &[usize]) -> Drawn {
+        let lap = (self.inp.lap)(f, above);
+        let Some(face) = &self.faces[f] else {
+            return Drawn {
+                cost: 0.0,
+                tried: false,
+                completion: None,
+            };
+        };
+        let now = (self.inp.written)(f, &lap);
+        let tried = self.inp.candidate[f].then(|| self.complete(f, face, above, &lap, now));
+        let completion = tried.flatten();
+        Drawn {
+            cost: match completion.as_ref().and_then(Option::as_ref) {
+                Some(c) => c.cost,
+                None => score(now, face.turning),
+            },
+            tried: completion.is_some(),
+            completion: completion.flatten(),
+        }
+    }
+
+    /// The cheapest certified completion of face `f`, which costs `now` numbers with the edges
+    /// `lap` moves, under `above` and the strokes. `None` when nothing painted over it lies
+    /// on what it draws.
+    fn complete(
+        &self,
+        f: usize,
+        face: &Face,
+        above: &[usize],
+        lap: &Overrides,
+        now: f64,
+    ) -> Option<Option<Completion>> {
+        let e_now = &face.region;
+        let (x0, y0, x1, y1) = e_now.bbox()?;
+        let over = |strokes: &Region, of: fn(&Face) -> &Region, pad: f64| {
+            let crop = |r: &Region| r.crop(x0 - pad, y0 - pad, x1 + pad, y1 + pad);
+            let faces = above.iter().filter_map(|&g| self.faces[g].as_ref());
+            faces.fold(crop(strokes), |all, g| all.union(&crop(of(g))))
+        };
+        let u = over(&self.strokes.0, |g| &g.region, PAD);
+        if u.is_empty() || face.round.intersect(&u).area() < 0.5 {
+            return None;
+        }
+        // What the faces above cover in the map, as against what they paint: where the two
+        // differ next to a face, its underlap painted the gap, and so must its completion.
+        let map_above = over(&self.strokes.1, |g| &g.map, PAD + TAPER);
+        let crop = (x0 - PAD, y0 - PAD, x1 + PAD, y1 + PAD);
+        let v = shown(f, face, &u, &map_above, &self.all, crop);
+        if v.area() < 1.0 {
+            return None;
+        }
+        let edges = kept::edges(self.inp, f, lap);
+        Some(complete_face(self.inp, f, face, (&u, &v), &edges, now))
+    }
 }
 
-/// The cheapest certified completion of face `f`, written now as `e_now`, under `above`.
+/// The completions under the paint ranks given, and the faces that were tried: those with
+/// something painted over them that were candidates. A tried face missing from the
+/// completions was refused (no candidate was cheaper and certified).
+pub(crate) fn complete_report(
+    stage: &Stage,
+    ranks: &[Option<usize>],
+) -> (HashMap<usize, Completion>, Vec<usize>) {
+    let mut done = HashMap::new();
+    let mut tried = Vec::new();
+    let faces: Vec<usize> = (0..ranks.len())
+        .filter(|&f| stage.inp.candidate[f] && stage.inp.painted[f])
+        .collect();
+    let of = |&f: &usize| (f, stage.drawn(f, &stage.around.above(f, ranks)));
+    let drawn: Vec<_> = faces.par_iter().map(of).collect();
+    for (f, drawn) in drawn {
+        if drawn.tried {
+            tried.push(f);
+        }
+        if let Some(c) = &drawn.completion {
+            done.insert(f, c.clone());
+        }
+    }
+    (done, tried)
+}
+
+/// How far a closed polygon turns, radians. For a flattened outline that is how far the
+/// outline does, its corners included.
+fn turning(polygon: &[Point]) -> f64 {
+    let mut q: Vec<Point> = Vec::with_capacity(polygon.len());
+    for &p in polygon {
+        if q.last().is_none_or(|l| l.dist(p) > SAME_POINT) {
+            q.push(p);
+        }
+    }
+    while q.len() > 1 && q[0].dist(q[q.len() - 1]) <= SAME_POINT {
+        q.pop();
+    }
+    let n = q.len();
+    let turn = |i: usize| {
+        let (u, v) = (q[(i + 1) % n] - q[i], q[(i + 2) % n] - q[(i + 1) % n]);
+        u.cross(v).det_atan2(u.dot(v)).abs()
+    };
+    (0..n).filter(|_| n > 2).map(turn).sum()
+}
+
+/// Points of a polygon closer than this are one, px: a step that short has no direction.
+const SAME_POINT: f64 = 1e-3;
+
+/// The cheapest certified completion of face `f`, written now as `face` with `edges`, under
+/// its cover `u`, where it shows `v`; `before` is what it costs now, in numbers.
 fn complete_face(
     inp: &Input,
     f: usize,
-    e_now: &Region,
-    above: &Region,
-    map_above: &Region,
-    all_faces: &Region,
-) -> Option<Option<Completion>> {
-    let (x0, y0, x1, y1) = e_now.bbox()?;
-    let u = above.crop(x0 - PAD, y0 - PAD, x1 + PAD, y1 + PAD);
-    if u.is_empty() || e_now.dilate(0.75).intersect(&u).area() < 0.5 {
-        return None;
-    }
-    let crop = (x0 - PAD, y0 - PAD, x1 + PAD, y1 + PAD);
-    let v = shown(f, e_now, &u, map_above, all_faces, crop);
-    if v.area() < 1.0 {
-        return None;
-    }
-    let h = allowed_region(e_now, &v, &u, MARGIN);
-    let l = required_region(&v, &u);
+    face: &Face,
+    (u, v): (&Region, &Region),
+    edges: &[kept::Edge],
+    before: f64,
+) -> Option<Completion> {
+    let e_now = &face.region;
+    let h = allowed_region(e_now, v, u, MARGIN);
+    let l = required_region(v, u);
     let hb = h.bbox()?;
-    let before = (inp.cost_now)(f);
     let mut best: Option<Completion> = None;
     // A face written as a primitive gets no underlap, so a tie buys it nothing.
     let prim_now = is_primitive_face(inp, f);
@@ -404,21 +608,24 @@ fn complete_face(
             _ => false,
         }
     };
-    let mut consider = |shape: Shape, kind: &str, after: f64, allow: f64, region: &Region| {
-        // Never more than the face writes now. A tie is kept: the completed face reaches under
-        // its cover and is spared the underlap, which only adds numbers.
-        if after > before + allow
-            || (prim_now && after >= before)
-            || best.as_ref().is_some_and(|b| b.after <= after)
-            || fills_canvas(region)
-        {
-            return;
-        }
-        // The solver proposes only what its own measure passes; the checker decides.
-        let m = check::measure(&l, region, &h);
-        let certified = m.holds() && check::certify_completion(&l, region, &h);
-        if trace() {
-            eprintln!(
+    let mut consider =
+        |shape: Shape, kind: &str, (after, turn): (f64, f64), of: (&Region, &Region)| {
+            let (region, need) = of;
+            let cost = score(after, turn);
+            // Never more than the face costs now. A tie is kept: the completed face reaches under
+            // its cover all along.
+            if cost > score(before, face.turning) + ROUNDING
+                || (prim_now && after >= before)
+                || best.as_ref().is_some_and(|b| b.cost <= cost)
+                || fills_canvas(region)
+            {
+                return;
+            }
+            // The solver proposes only what its own measure passes; the checker decides.
+            let m = check::measure(need, region, &h);
+            let certified = m.holds() && check::certify_completion(need, region, &h);
+            if trace() {
+                eprintln!(
                 "layers face {f}: {} -> {after}: lost {:.3} spilled {:.3} certified {certified}",
                 match &shape {
                     Shape::Prim(k) => format!("{k:?}").chars().take(140).collect::<String>(),
@@ -427,57 +634,69 @@ fn complete_face(
                 m.lost,
                 m.spilled
             );
-        }
-        if certified {
-            best = Some(Completion {
-                shape,
-                before,
-                after,
-                kind: kind.to_string(),
-            });
-        }
-    };
+            }
+            if certified {
+                best = Some(Completion {
+                    shape,
+                    before,
+                    after,
+                    cost,
+                    kind: kind.to_string(),
+                });
+            }
+        };
 
-    // Primitives through the boundary the face owns.
-    for (kind, name, cost, reg) in round_shapes(&owned_points(inp, f, &u), hb) {
-        consider(Shape::Prim(kind), name, cost, 0.0, &reg);
+    // Primitives through the boundary the face owns; none has a corner a circle has not.
+    let round = std::f64::consts::TAU;
+    for (kind, name, numbers, reg) in round_shapes(&owned_points(inp, f, u), hb) {
+        consider(Shape::Prim(kind), name, (numbers, round), (&reg, &l));
     }
-    for (kind, reg) in rects(&face_rings(inp, f), &l, &v, hb) {
-        consider(Shape::Prim(kind), "rect", 6.0, 0.0, &reg);
+    for (kind, reg) in rects(&face_rings(inp, f), &l, v, hb) {
+        consider(Shape::Prim(kind), "rect", (6.0, round), (&reg, &l));
     }
     // The face's own rings with the covered runs replaced.
-    let simplified = simplified_rings(inp, f, e_now, &u, &l, &h, hb);
-    if let Some((d, reg, allow, kinds)) = &simplified {
-        consider(Shape::Path(d.clone()), kinds, gate_count(d), *allow, reg);
+    let redrawn = simplified_rings(inp, f, e_now, u, &l, &h, hb, edges);
+    if let Some(r) = &redrawn {
+        let costs = (gate_count(&r.d), r.turning);
+        consider(
+            Shape::Path(r.d.clone()),
+            &r.kinds,
+            costs,
+            (&r.region, &r.need.union(v)),
+        );
     }
     if inkvec_core::env::number("INKVEC_COMPLETION_DUMP").is_some_and(|x| x as usize == f) {
         dump(
             f,
             &[
-                (&u, [90, 90, 200]),
-                (&v, [200, 200, 90]),
-                (&l.minus(&v), [90, 200, 90]),
+                (u, [90, 90, 200]),
+                (v, [200, 200, 90]),
+                (&l.minus(v), [90, 200, 90]),
             ],
-            simplified.as_ref().map(|s| &s.1),
-            (x0 - PAD, y0 - PAD, x1 + PAD, y1 + PAD),
+            redrawn.as_ref().map(|r| &r.region),
+            (hb.0 - 1.0, hb.1 - 1.0, hb.2 + 1.0, hb.3 + 1.0),
         );
     }
-    Some(best)
+    best
 }
 
-/// What face `f` shows, written now as `e_now` under its cover `u`: its own region outside
+/// What two sums of the same costs can differ by.
+const ROUNDING: f64 = 1e-9;
+
+/// What face `f` shows, written now as `face` under its cover `u`: its own region outside
 /// the cover, and the seam between its region and a cover drawn narrower than the face
 /// above's region in the map, where the face's underlap paints it today. As the underlap
 /// does, the reach into the seam tapers off towards any other face over [`TAPER`]: at a
 /// junction of three paints, nothing.
 fn shown(
     f: usize,
-    e_now: &Region,
+    face: &Face,
     u: &Region,
     map_above: &Region,
     all_faces: &Region,
     crop: (f64, f64, f64, f64),
 ) -> Region {
+    let e_now = &face.region;
     let seam = map_above
         .crop(crop.0, crop.1, crop.2, crop.3)
         .minus(u)
@@ -494,10 +713,12 @@ fn shown(
     let v0 = e_now.minus(u);
     let mut gap = Region::empty();
     if !seam.is_empty() {
-        for k in 1..=RAMP {
-            let s = k as f64 / RAMP as f64;
-            let reach = e_now.dilate(UNDER * s).intersect(&seam);
-            gap = gap.union(&reach.minus(&others.dilate(TAPER * s)));
+        for (k, step) in (1..=RAMP).zip(&face.steps) {
+            let reach = step.intersect(&seam);
+            if !reach.is_empty() {
+                let taper = TAPER * f64::from(k) / f64::from(RAMP);
+                gap = gap.union(&reach.minus(&others.dilate(taper)));
+            }
         }
     }
     if trace() && !gap.is_empty() {
@@ -511,6 +732,10 @@ fn shown(
     v0.union(&gap)
 }
 
+/// An ellipse further than this from the boundary a face owns, px root mean square, is not
+/// fitted: it would leave the face's interval all along it.
+const ELLIPSE_OFF: f64 = 1.0;
+
 /// The circles, then the ellipses, through the boundary a face owns, each at its fit and
 /// grown by [`REACH`] and half a pixel, with the numbers each writes: (shape, kind, cost,
 /// its region within `hb`).
@@ -522,18 +747,22 @@ fn round_shapes(
     if owned.len() < 8 {
         return out;
     }
-    let sigma = vec![0.05; owned.len()];
+    let sigma = vec![1.0; owned.len()];
     let mut add = |kind: PrimitiveKind, name: &'static str, cost: f64| {
         if let Some(reg) = bounded_region(&[shape::flatten_primitive(&kind)], hb) {
             out.push((kind, name, cost, reg));
         }
     };
-    if let Some(c) = inkvec_fit::primitives::fit_circle(owned, &sigma) {
+    let circle = inkvec_fit::primitives::fit_circle(owned, &sigma);
+    if let Some(c) = &circle {
         for e in [REACH, 0.5, 0.0] {
             add(PrimitiveKind::Circle { c: c.c, r: c.r + e }, "circle", 3.0);
         }
     }
-    if let Some(el) = inkvec_fit::primitives::fit_ellipse(owned, &sigma) {
+    let most = owned.len() as f64 * ELLIPSE_OFF * ELLIPSE_OFF;
+    // Where the conic through the points is no ellipse, neither is the outline.
+    let oval = taubin_ellipse(owned, &sigma);
+    if let Some(el) = oval.and_then(|_| fit_ellipse_screened(owned, &sigma, circle, most)) {
         for e in [REACH, 0.5, 0.0] {
             let kind = PrimitiveKind::Ellipse {
                 c: el.c,
@@ -665,77 +894,12 @@ fn owned_points(inp: &Input, f: usize, u: &Region) -> Vec<Point> {
     pts
 }
 
-/// One replacement of a run: the ring with it, the allowance it spends (numbers the
-/// underlap would have added), and what kind of replacement it is.
-type Option3 = (CycRing, f64, &'static str);
-
-/// A ring as cyclic vertices and the segment leaving each one.
-#[derive(Clone)]
-struct CycRing {
-    verts: Vec<Point>,
-    segs: Vec<Segment>,
-    /// Covered by something painted over the face, and not yet tried.
-    covered: Vec<bool>,
-}
-
-impl CycRing {
-    fn len(&self) -> usize {
-        self.verts.len()
-    }
-
-    /// The segment leaving vertex `i`, re-targeted to end at vertex `i + 1`.
-    fn seg(&self, i: usize) -> Segment {
-        let to = self.verts[(i + 1) % self.len()];
-        match self.segs[i] {
-            Segment::Line(_) => Segment::Line(to),
-            Segment::Cubic(a, b, _) => Segment::Cubic(a, b, to),
-            Segment::Arc {
-                rx,
-                ry,
-                phi,
-                large_arc,
-                sweep,
-                ..
-            } => Segment::Arc {
-                rx,
-                ry,
-                phi,
-                large_arc,
-                sweep,
-                end: to,
-            },
-        }
-    }
-
-    fn polygon(&self) -> Vec<Point> {
-        let mut pts = Vec::new();
-        for i in 0..self.len() {
-            if i == 0 {
-                pts.push(self.verts[0]);
-            }
-            shape::flatten_segment(self.verts[i], &self.seg(i), &mut pts);
-        }
-        if pts.len() > 1 && pts.first() == pts.last() {
-            pts.pop();
-        }
-        pts
-    }
-
-    /// Path data, closed by `Z`: a final line back to the start is left to the `Z`.
-    fn d(&self, decimals: usize, out: &mut String) {
-        let mut segs: Vec<Segment> = (0..self.len()).map(|i| self.seg(i)).collect();
-        if matches!(segs.last(), Some(Segment::Line(_))) {
-            segs.pop();
-        }
-        fmt_segments(self.verts[0], &segs, decimals, out);
-    }
-}
-
 /// The face's outline rings with each run of covered segments replaced by a cheaper piece
 /// that keeps the face within its interval: the corner its owned neighbours meet at, else a
-/// chord a margin under the cover, else a chord at the run's ends. Each replacement is kept
-/// only when the whole face still passes the check. `None` when no ring changed, or when a
-/// ring is a primitive.
+/// chord a margin under the cover, else a chord at the run's ends, whichever is cheapest and
+/// keeps the face in its interval there. A run that has none is left as `edges` has it
+/// ([`kept`]). `None` when no ring changed, or when a ring is a primitive.
+#[allow(clippy::too_many_arguments)]
 fn simplified_rings(
     inp: &Input,
     f: usize,
@@ -744,7 +908,8 @@ fn simplified_rings(
     v: &Region,
     h: &Region,
     hb: (f64, f64, f64, f64),
-) -> Option<(String, Region, f64, String)> {
+    edges: &[kept::Edge],
+) -> Option<Redrawn> {
     let rings = inp.order.get(f)?;
     let mut cyc: Vec<CycRing> = Vec::new();
     for &k in &inp.outer[f] {
@@ -780,7 +945,6 @@ fn simplified_rings(
     // on their cover's edge until their own turn, and would fail the reach of the lower
     // bound anywhere. The whole face is certified once at the end, by the caller.
     let mut changed = false;
-    let mut allowance = 0.0;
     let mut kinds: Vec<&'static str> = Vec::new();
     let mut current = region_of(&cyc)?;
     for r in 0..cyc.len() {
@@ -791,12 +955,13 @@ fn simplified_rings(
             let mut options = corner_cuts(&cyc[r], a, b);
             options.extend(replacements(&cyc[r], a, b, e_now));
             options.extend(bridges(&cyc[r], a, b));
-            options.extend(offset_run(&cyc[r], a, b, e_now).map(|o| (o, 0.0, "offset")));
+            options.extend(offset_run(&cyc[r], a, b, e_now).map(|o| (o, "offset")));
+            let options = cheapest_first(options, &cyc[r], underlapped(&cyc[r], r, a, b, edges));
             // The lower bound along this run: the band round its own geometry. The face's
             // other runs keep their own reach to meet, in their own turn.
             let band = run_band(&cyc[r], a, b);
             let need = v.intersect(&band);
-            for (opt, extra, what) in options {
+            for (opt, what) in options {
                 let mut trial = cyc.clone();
                 trial[r] = opt;
                 let Some(reg) = region_of(&trial) else {
@@ -822,7 +987,6 @@ fn simplified_rings(
                 if verdict.holds() {
                     cyc = trial;
                     current = reg;
-                    allowance += extra;
                     changed = true;
                     if !kinds.contains(&what) {
                         kinds.push(what);
@@ -835,539 +999,32 @@ fn simplified_rings(
     if !changed {
         return None;
     }
+    let turning = cyc.iter().map(|c| turning(&c.polygon())).sum();
+    let need = kept::keep(edges, &mut cyc, v);
     let mut d = String::new();
     for c in &cyc {
         c.d(inp.decimals, &mut d);
     }
-    Some((d, region_of(&cyc)?, allowance, kinds.join("+")))
-}
-
-/// The band round run `a ..= b` of a ring: its own geometry widened by the reach and a scan
-/// line, square at its ends.
-fn run_band(c: &CycRing, a: usize, b: usize) -> Region {
-    let n = c.len();
-    let mut pts = vec![c.verts[a]];
-    let mut i = a;
-    loop {
-        shape::flatten_segment(c.verts[i], &c.seg(i), &mut pts);
-        if i == b {
-            break;
-        }
-        i = (i + 1) % n;
-    }
-    let path = FittedPath {
-        start: pts[0],
-        segments: pts[1..].iter().map(|&p| Segment::Line(p)).collect(),
-        closed: false,
-    };
-    shape::stroke_band(
-        &[path],
-        2.0 * (UNDER + region::DY),
-        EndCap::Butt,
-        JoinKind::Round,
-    )
-}
-
-/// Run `a ..= b` moved [`UNDER`] under its cover, its ends kept: every interior vertex along
-/// its outward normal, every cubic control point along its segment's. The underlap of
-/// [`crate::seams`], done inside the completion, for a run nothing cheaper can replace. The
-/// same segments, so the same numbers. `None` when the run holds an arc or nothing moves.
-fn offset_run(c: &CycRing, a: usize, b: usize, e_now: &Region) -> Option<CycRing> {
-    let n = c.len();
-    let outward = |p: Point, q: Point| -> Option<Point> {
-        let d = unit(Point::new(q.x - p.x, q.y - p.y))?;
-        let nrm = Point::new(-d.y, d.x);
-        let mid = Point::new(0.5 * (p.x + q.x), 0.5 * (p.y + q.y));
-        let probe = Point::new(mid.x + 0.35 * nrm.x, mid.y + 0.35 * nrm.y);
-        Some(if e_now.contains(probe) {
-            Point::new(-nrm.x, -nrm.y)
-        } else {
-            nrm
-        })
-    };
-    let mut out = c.clone();
-    let mut moved = false;
-    let mut i = a;
-    loop {
-        let (p, q) = (c.verts[i], c.verts[(i + 1) % n]);
-        match c.segs[i] {
-            Segment::Arc { .. } => return None,
-            Segment::Cubic(c1, c2, e) => {
-                let nrm = outward(p, q)?;
-                let mv = |x: Point| Point::new(x.x + UNDER * nrm.x, x.y + UNDER * nrm.y);
-                out.segs[i] = Segment::Cubic(mv(c1), mv(c2), e);
-                moved = true;
-            }
-            Segment::Line(_) => {}
-        }
-        if i == b {
-            break;
-        }
-        // The vertex between segment i and segment i + 1 is interior to the run.
-        let j = (i + 1) % n;
-        let (n0, n1) = (outward(p, q), outward(q, c.verts[(j + 1) % n]));
-        if let (Some(n0), Some(n1)) = (n0, n1) {
-            if let Some(m) = unit(Point::new(n0.x + n1.x, n0.y + n1.y)) {
-                out.verts[j] = Point::new(q.x + UNDER * m.x, q.y + UNDER * m.y);
-                moved = true;
-            }
-        }
-        i = j;
-    }
-    moved.then_some(out)
-}
-
-/// Whether segment `seg` from `a` lies along a cover: at its quarter points, the point a
-/// third of a pixel off it on the side away from the face is under the cover.
-fn segment_covered(a: Point, seg: &Segment, e_now: &Region, u: &Region) -> bool {
-    let at = |t: f64| -> (Point, Point) {
-        let p = point_on(a, seg, t);
-        let q = point_on(a, seg, (t + 0.01).min(1.0));
-        let o = point_on(a, seg, (t - 0.01).max(0.0));
-        (p, Point::new(q.x - o.x, q.y - o.y))
-    };
-    [0.25, 0.5, 0.75].iter().all(|&t| {
-        let (p, d) = at(t);
-        let l = d.x.det_hypot(d.y);
-        if l < 1e-12 {
-            return false;
-        }
-        let n = Point::new(-d.y / l * 0.35, d.x / l * 0.35);
-        let (p1, p2) = (
-            Point::new(p.x + n.x, p.y + n.y),
-            Point::new(p.x - n.x, p.y - n.y),
-        );
-        let (in1, in2) = (e_now.contains(p1), e_now.contains(p2));
-        match (in1, in2) {
-            (true, false) => u.contains(p2),
-            (false, true) => u.contains(p1),
-            _ => false,
-        }
+    Some(Redrawn {
+        d,
+        region: region_of(&cyc)?,
+        need,
+        turning,
+        kinds: kinds.join("+"),
     })
 }
 
-/// The point at parameter `t` of segment `seg` starting at `a`.
-fn point_on(a: Point, seg: &Segment, t: f64) -> Point {
-    match *seg {
-        Segment::Line(p) => Point::new(a.x + t * (p.x - a.x), a.y + t * (p.y - a.y)),
-        Segment::Cubic(c1, c2, p) => inkvec_fit::curves::eval_cubic([a, c1, c2, p], t),
-        Segment::Arc {
-            rx,
-            ry,
-            phi,
-            large_arc,
-            sweep,
-            end,
-        } => {
-            let f = inkvec_fit::curves::arc_ellipse_center(a, rx, ry, phi, large_arc, sweep, end);
-            f.at(f.theta1 + f.delta * t)
-        }
-    }
-}
-
-/// The first run of covered, untried segments `a ..= b` (cyclic indices), with an
-/// uncovered segment before it. `None` when there is none, or when every segment is
-/// covered (a primitive completion's case).
-fn next_run(c: &CycRing) -> Option<(usize, usize)> {
-    let n = c.len();
-    if c.covered.iter().all(|&x| x) {
-        return None;
-    }
-    // Start the scan just after an uncovered segment, so no run wraps unseen.
-    let s0 = c.covered.iter().position(|&x| !x)?;
-    for o in 1..=n {
-        let i = (s0 + o) % n;
-        if c.covered[i] {
-            let mut b = i;
-            while c.covered[(b + 1) % n] && (b + 1) % n != i {
-                b = (b + 1) % n;
-            }
-            return Some((i, b));
-        }
-    }
-    None
-}
-
-/// Marks segments `a ..= b` tried.
-fn mark_tried(c: &mut CycRing, a: usize, b: usize) {
-    let n = c.len();
-    let mut i = a;
-    loop {
-        c.covered[i] = false;
-        if i == b {
-            break;
-        }
-        i = (i + 1) % n;
-    }
-}
-
-/// `c` without the run between segment `prev` and segment `next` (its interior vertices and
-/// segments), with `mid` (vertices, each followed by a line) spliced in after the run's
-/// first vertex, which becomes `new_a`; `new_b` takes the place of the vertex after it.
-fn splice_run(
-    c: &CycRing,
-    prev: usize,
-    next: usize,
-    new_a: Point,
-    mid: &[Point],
-    new_b: Point,
-) -> CycRing {
-    let n = c.len();
-    let mut verts = Vec::new();
-    let mut segs = Vec::new();
-    let mut covered = Vec::new();
-    // Walk from `next` round to `prev`, then the replacement.
-    let mut i = next;
-    loop {
-        verts.push(if i == next { new_b } else { c.verts[i] });
-        segs.push(c.segs[i].clone());
-        covered.push(c.covered[i]);
-        if i == prev {
-            break;
-        }
-        i = (i + 1) % n;
-    }
-    // Vertex a (moved) and the replacement's own vertices, joined by lines.
-    verts.push(new_a);
-    segs.push(Segment::Line(Point::new(0.0, 0.0)));
-    covered.push(false);
-    for &m in mid {
-        verts.push(m);
-        segs.push(Segment::Line(Point::new(0.0, 0.0)));
-        covered.push(false);
-    }
-    // The last pushed line runs to `new_b`, the first vertex.
-    CycRing {
-        verts,
-        segs,
-        covered,
-    }
-}
-
-/// The rings with run `a ..= b` replaced, best first: the corner of the owned lines on
-/// either side, then a chord reaching [`REACH`] and half that under the cover, then a
-/// plain chord. Only replacements that write fewer numbers than the run.
-fn replacements(c: &CycRing, a: usize, b: usize, e_now: &Region) -> Vec<Option3> {
-    let n = c.len();
-    let run_len = if b >= a { b - a + 1 } else { b + n - a + 1 };
-    if run_len >= n {
-        return Vec::new();
-    }
-    let run_cost: f64 = (0..run_len).map(|o| c.seg((a + o) % n).params()).sum();
-    let prev = (a + n - 1) % n; // owned segment ending at vertex a
-    let next = (b + 1) % n; // owned segment starting at vertex b + 1
-    let va = c.verts[a];
-    let vb = c.verts[next];
-    let mut out = Vec::new();
-
-    let splice =
-        |new_a: Point, mid: &[Point], new_b: Point| splice_run(c, prev, next, new_a, mid, new_b);
-
-    let is_line = |i: usize| matches!(c.segs[i], Segment::Line(_));
-    // 1. The corner where the owned lines on either side meet.
-    if is_line(prev) && is_line(next) && prev != next {
-        let p0 = c.verts[prev];
-        let q1 = c.verts[(next + 1) % n];
-        if let Some((x, s, t)) = intersect(p0, va, vb, q1) {
-            // Beyond `va` along the incoming line and before `vb` along the outgoing one.
-            if s > 1.0 && t < 0.0 {
-                // The corner replaces both va and vb: the incoming line now ends at x and
-                // the outgoing one starts there. Encoded as a zero-length line from x to x,
-                // dropped below.
-                let mut r = splice(x, &[], x);
-                // `splice` put x first (as new_b) and last (as new_a), joined by a line of
-                // zero length: drop that last vertex.
-                r.verts.pop();
-                r.segs.pop();
-                r.covered.pop();
-                if run_cost > 0.0 {
-                    out.push((r, 0.0, "corner"));
-                }
-            }
-        }
-    }
-    // 2. A chord a margin under the cover, the owned lines extended to reach it; 3. a plain
-    //    chord between the run's ends.
-    for d in [REACH, 0.5 * REACH, 0.0] {
-        // A plain chord over one line is that line.
-        if d == 0.0 && run_len == 1 && matches!(c.segs[a], Segment::Line(_)) {
-            continue;
-        }
-        let ta = tangent_at_end(c, prev);
-        let tb = tangent_at_start(c, next);
-        let (Some(ta), Some(tb)) = (ta, tb) else {
-            continue;
-        };
-        let new_a = Point::new(va.x + d * ta.x, va.y + d * ta.y);
-        let new_b = Point::new(vb.x - d * tb.x, vb.y - d * tb.y);
-        // A line's end moves with its vertex; a curve keeps its end and gains a line.
-        let mut mid = Vec::new();
-        let a_vertex = if d > 0.0 && !is_line(prev) {
-            mid.push(new_a);
-            va
-        } else {
-            new_a
-        };
-        let b_vertex = if d > 0.0 && !is_line(next) {
-            mid.push(new_b);
-            vb
-        } else {
-            new_b
-        };
-        let r = splice(a_vertex, &mid, b_vertex);
-        let new_cost: f64 = 2.0 * (mid.len() + 1) as f64;
-        // No more than the run: a chord that costs what the run did still pays, because the
-        // face then reaches under its cover and needs no underlap ([`crate::seams`]), which
-        // adds vertices.
-        if new_cost <= run_cost {
-            out.push((r, 0.0, "chord"));
-        }
-    }
-    // 4. A straight run that continues its owned neighbours cannot be reached under by a
-    //    chord: bulge it under the cover by [`UNDER`], with one vertex at its middle or two
-    //    a taper in from its ends -- what the underlap would add, and charged as such (the
-    //    second number is the allowance it spends).
-    if run_len == 1 && is_line(a) {
-        let len = va.dist(vb);
-        if let (Some(dir), Some(nrm)) = (
-            unit(Point::new(vb.x - va.x, vb.y - va.y)),
-            outward_normal(va, vb, e_now),
-        ) {
-            let at = |t: f64| {
-                Point::new(
-                    va.x + t * dir.x + UNDER * nrm.x,
-                    va.y + t * dir.y + UNDER * nrm.y,
-                )
-            };
-            out.push((splice(va, &[at(0.5 * len)], vb), 2.0, "bulge"));
-            let t = TAPER.min(len / 3.0);
-            if len > 2.0 * t {
-                out.push((splice(va, &[at(t), at(len - t)], vb), 4.0, "bulge"));
-            }
-        }
-    }
-    out
-}
-
-/// Corners a blur cut off, restored under the cover: each segment `k` of run `a ..= b`
-/// between two lines is dropped, and the lines extended to meet, when they meet beyond the
-/// end of the incoming one and before the start of the outgoing one. At an acute corner a
-/// blur (anti-aliasing, a resampling filter, a lossy codec's) removes the tip, and the fit
-/// writes the chamfer it leaves as one more segment; under a cover nobody can see the tip,
-/// so the face takes the artist's corner back for free. First every such cut at once, then
-/// each alone; each writes the numbers of the segments it drops fewer.
-fn corner_cuts(c: &CycRing, a: usize, b: usize) -> Vec<Option3> {
-    let n = c.len();
-    let run_len = if b >= a { b - a + 1 } else { b + n - a + 1 };
-    // The run's segments, by the vertex each starts at (indices shift as cuts are made).
-    let starts: Vec<Point> = (0..run_len).map(|o| c.verts[(a + o) % n]).collect();
-    let mut out = Vec::new();
-    let mut all = c.clone();
-    let mut cuts = 0;
-    for &p in &starts {
-        let Some(k) = all.verts.iter().position(|&q| q == p) else {
-            continue;
-        };
-        if let Some(cut) = cut_corner(&all, k) {
-            all = cut;
-            cuts += 1;
-        }
-    }
-    if cuts > 1 {
-        out.push((all, 0.0, "corner-cut"));
-    }
-    for o in 0..run_len {
-        if let Some(cut) = cut_corner(c, (a + o) % n) {
-            out.push((cut, 0.0, "corner-cut"));
-        }
-    }
-    out
-}
-
-/// One G1 cubic across run `a ..= b`, leaving its start along the incoming segment and
-/// arriving at its end along the outgoing one: the boundary continued smoothly under the
-/// cover between the two points where it goes under. The arms are tried as the circular
-/// arc between the two tangents would set them, longer and shorter, and as the cubics whose
-/// area and first moment match the run as it is now (`fit_cubic_moments`, the cubic that
-/// hugs the cover's edge). Only when it writes no more numbers than the run.
-fn bridges(c: &CycRing, a: usize, b: usize) -> Vec<Option3> {
-    let n = c.len();
-    let run_len = if b >= a { b - a + 1 } else { b + n - a + 1 };
-    if run_len >= n {
-        return Vec::new();
-    }
-    let run_cost: f64 = (0..run_len).map(|o| c.seg((a + o) % n).params()).sum();
-    if run_cost < 6.0 {
-        return Vec::new();
-    }
-    let prev = (a + n - 1) % n;
-    let next = (b + 1) % n;
-    let (Some(ta), Some(tb)) = (tangent_at_end(c, prev), tangent_at_start(c, next)) else {
-        return Vec::new();
-    };
-    let va = c.verts[a];
-    let vb = c.verts[next];
-    let chord = va.dist(vb);
-    if chord < 1e-6 {
-        return Vec::new();
-    }
-    // The turn between the two tangents, and the circular arc's arm for it.
-    let turn = (ta.x * tb.y - ta.y * tb.x)
-        .det_atan2(ta.x * tb.x + ta.y * tb.y)
-        .abs();
-    let arm = if turn < 1e-6 {
-        chord / 3.0
-    } else {
-        chord * (2.0 / 3.0) * (turn / 4.0).det_tan() / (turn / 2.0).det_sin()
-    };
-    let mut arms: Vec<(f64, f64)> = [1.0, 1.25, 0.8, 1.5]
-        .iter()
-        .map(|k| (k * arm, k * arm))
-        .collect();
-    // The cubics with the run's own area and first moment.
-    let mut pts = vec![va];
-    let mut i = a;
-    loop {
-        shape::flatten_segment(c.verts[i], &c.seg(i), &mut pts);
-        if i == b {
-            break;
-        }
-        i = (i + 1) % n;
-    }
-    let to_vec = |p: Point| inkvec_core::Vec2 { x: p.x, y: p.y };
-    for (c1, c2) in inkvec_fit::multimodel::fit_cubic_moments(&pts, to_vec(ta), to_vec(tb)) {
-        arms.push((c1.dist(va), c2.dist(vb)));
-    }
-    let mut out = Vec::new();
-    for (d0, d1) in arms {
-        if !(d0.is_finite() && d1.is_finite())
-            || d0 <= 0.0
-            || d1 <= 0.0
-            || d0 > 2.0 * chord
-            || d1 > 2.0 * chord
-        {
-            continue;
-        }
-        let c1 = Point::new(va.x + d0 * ta.x, va.y + d0 * ta.y);
-        let c2 = Point::new(vb.x - d1 * tb.x, vb.y - d1 * tb.y);
-        // The run's segments go; vertex a is joined to vertex b + 1 by the cubic.
-        let mut verts = Vec::new();
-        let mut segs = Vec::new();
-        let mut covered = Vec::new();
-        let mut j = next;
-        loop {
-            verts.push(c.verts[j]);
-            segs.push(c.segs[j].clone());
-            covered.push(c.covered[j]);
-            if j == prev {
-                break;
-            }
-            j = (j + 1) % n;
-        }
-        verts.push(va);
-        segs.push(Segment::Cubic(c1, c2, vb));
-        covered.push(false);
-        out.push((
-            CycRing {
-                verts,
-                segs,
-                covered,
-            },
-            0.0,
-            "bridge",
-        ));
-    }
-    out
-}
-
-/// Ring `c` with segment `k` dropped and the lines either side extended to their meeting
-/// point, or `None` when either neighbour is not a line, the ring would fall below three
-/// segments, or the lines do not meet ahead of the incoming one and behind the outgoing one.
-fn cut_corner(c: &CycRing, k: usize) -> Option<CycRing> {
-    let n = c.len();
-    if n < 4 {
-        return None;
-    }
-    let prev = (k + n - 1) % n;
-    let next = (k + 1) % n;
-    if !matches!(c.segs[prev], Segment::Line(_)) || !matches!(c.segs[next], Segment::Line(_)) {
-        return None;
-    }
-    let (p0, p1) = (c.verts[prev], c.verts[k]);
-    let (q0, q1) = (c.verts[next], c.verts[(next + 1) % n]);
-    let (x, s, t) = intersect(p0, p1, q0, q1)?;
-    if !(s > 1.0 && t < 0.0) {
-        return None;
-    }
-    let mut out = c.clone();
-    // Vertex k becomes the corner; vertex k + 1 and segment k go. The segment now leaving
-    // vertex k is the old segment k + 1, a line re-targeted to its own end by `seg`.
-    out.verts[k] = x;
-    out.segs[k] = c.segs[next].clone();
-    out.covered[k] = c.covered[next];
-    out.verts.remove(next);
-    out.segs.remove(next);
-    out.covered.remove(next);
-    Some(out)
-}
-
-/// The unit normal of the chord `p → q` pointing away from the face (`e_now`).
-fn outward_normal(p: Point, q: Point, e_now: &Region) -> Option<Point> {
-    let d = unit(Point::new(q.x - p.x, q.y - p.y))?;
-    let nrm = Point::new(-d.y, d.x);
-    let mid = Point::new(0.5 * (p.x + q.x), 0.5 * (p.y + q.y));
-    let probe = Point::new(mid.x + 0.35 * nrm.x, mid.y + 0.35 * nrm.y);
-    Some(if e_now.contains(probe) {
-        Point::new(-nrm.x, -nrm.y)
-    } else {
-        nrm
-    })
-}
-
-/// The unit direction a segment leaves vertex `i` in.
-fn tangent_at_start(c: &CycRing, i: usize) -> Option<Point> {
-    let a = c.verts[i];
-    let s = c.seg(i);
-    let q = match s {
-        Segment::Line(p) => p,
-        Segment::Cubic(c1, c2, p) => [c1, c2, p].into_iter().find(|q| q.dist(a) > 1e-9)?,
-        Segment::Arc { .. } => point_on(a, &s, 0.01),
-    };
-    unit(Point::new(q.x - a.x, q.y - a.y))
-}
-
-/// The unit direction a segment arrives at its end in.
-fn tangent_at_end(c: &CycRing, i: usize) -> Option<Point> {
-    let a = c.verts[i];
-    let s = c.seg(i);
-    let e = s.end();
-    let q = match s {
-        Segment::Line(_) => a,
-        Segment::Cubic(c1, c2, _) => [c2, c1, a].into_iter().find(|q| q.dist(e) > 1e-9)?,
-        Segment::Arc { .. } => point_on(a, &s, 0.99),
-    };
-    unit(Point::new(e.x - q.x, e.y - q.y))
-}
-
-fn unit(v: Point) -> Option<Point> {
-    let l = v.x.det_hypot(v.y);
-    (l > 1e-12).then(|| Point::new(v.x / l, v.y / l))
-}
-
-/// The intersection of line `p0 → p1` with line `q0 → q1`: the point, and its parameters
-/// `s` on the first (0 at `p0`, 1 at `p1`) and `t` on the second (0 at `q0`, 1 at `q1`).
-fn intersect(p0: Point, p1: Point, q0: Point, q1: Point) -> Option<(Point, f64, f64)> {
-    let (dx, dy) = (p1.x - p0.x, p1.y - p0.y);
-    let (ex, ey) = (q1.x - q0.x, q1.y - q0.y);
-    let den = dx * ey - dy * ex;
-    let scale = (dx.det_hypot(dy) * ex.det_hypot(ey)).max(1e-12);
-    if den.abs() < 1e-6 * scale {
-        return None;
-    }
-    let (fx, fy) = (q0.x - p0.x, q0.y - p0.y);
-    let s = (fx * ey - fy * ex) / den;
-    let t = (fx * dy - fy * dx) / den;
-    Some((Point::new(p0.x + s * dx, p0.y + s * dy), s, t))
+/// A face's own rings, redrawn.
+struct Redrawn {
+    /// Its path data.
+    d: String,
+    region: Region,
+    /// What it has to cover, beside what the face shows.
+    need: Region,
+    /// How far its outline turns, radians.
+    turning: f64,
+    /// The replacements its runs took.
+    kinds: String,
 }
 
 #[cfg(test)]

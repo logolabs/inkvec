@@ -49,6 +49,7 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "bench"))
 
+import gate_axes
 import gate_stats
 import svgeval
 from inkvec_bench import design
@@ -207,7 +208,7 @@ def one(job: tuple) -> tuple[str, dict]:
     out = trace_dir(exe, args, tier) / f"{it['corpus']}__{it['stem']}.svg"
     if fresh or not out.exists():
         out.parent.mkdir(parents=True, exist_ok=True)
-        fail, _, _, _ = svgeval._trace(svgeval.Job(exe, it, out.parent, args))
+        fail, _, _ = svgeval._trace(svgeval.Job(exe, it, out.parent, args))
         if fail:
             return key, {"fail": fail["fail"]}
     svg = out.read_text(encoding="utf-8")
@@ -219,7 +220,7 @@ def one(job: tuple) -> tuple[str, dict]:
         sig = svgeval.score_svg(svg, it, png, gt)
         if "fail" not in sig:
             row.update(sig)
-            ci_gate.with_gaps({key: row}, cond)
+            gate_axes.with_gaps({key: row}, tier)
     return key, row
 
 

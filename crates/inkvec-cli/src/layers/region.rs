@@ -28,12 +28,34 @@ fn first_line_at_or_after(y: f64) -> i32 {
     ((y + 0.5) / DY - 0.5).ceil() as i32
 }
 
-/// A region: per scan line `k0 + i`, its spans `[x0, x1)`, sorted and disjoint (touching
-/// spans are merged). Lines outside `k0 .. k0 + rows.len()` are empty.
+/// A span `[x0, x1)` of a scan line.
+type Span = (f64, f64);
+
+/// A region: per scan line `k0 + i`, its spans, sorted and disjoint (touching spans are
+/// merged). Lines outside `k0 .. k0 + n` are empty.
+///
+/// All spans lie in one list, line after line: these operations run thousands of times a
+/// trace on lines that hold one or two spans, and a list per line spent most of the stage's
+/// time allocating.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Region {
     k0: i32,
-    rows: Vec<Vec<(f64, f64)>>,
+    spans: Vec<Span>,
+    /// Where each line's spans end in `spans`; they start where the previous line's end.
+    ends: Vec<usize>,
+}
+
+/// The spans of line `i` of a region's lists; none outside them.
+#[inline]
+fn row<'a>(spans: &'a [Span], ends: &[usize], i: isize) -> &'a [Span] {
+    let Ok(i) = usize::try_from(i) else {
+        return &[];
+    };
+    match (ends.get(i), i.checked_sub(1)) {
+        (Some(&end), Some(before)) => &spans[ends[before]..end],
+        (Some(&end), None) => &spans[..end],
+        (None, _) => &[],
+    }
 }
 
 /// How crossings become spans: even-odd parity, or a non-zero winding number.
@@ -50,23 +72,32 @@ impl Region {
         Self::default()
     }
 
+    /// The region of `n` lines from `k0` on, `line` adding each one's spans, sorted and
+    /// merged, through [`push_span`] with the list's length before the line.
+    fn build(k0: i32, n: usize, room: usize, mut line: impl FnMut(usize, &mut Vec<Span>)) -> Self {
+        let mut spans = Vec::with_capacity(room);
+        let mut ends = Vec::with_capacity(n);
+        for i in 0..n {
+            line(i, &mut spans);
+            ends.push(spans.len());
+        }
+        Self { k0, spans, ends }.trimmed()
+    }
+
     /// True when no line has a span.
     pub(crate) fn is_empty(&self) -> bool {
-        self.rows.iter().all(Vec::is_empty)
+        self.spans.is_empty()
     }
 
     /// The spans of line `k`.
-    pub(crate) fn line(&self, k: i32) -> &[(f64, f64)] {
-        let i = k - self.k0;
-        if i < 0 || i as usize >= self.rows.len() {
-            return &[];
-        }
-        &self.rows[i as usize]
+    #[inline]
+    pub(crate) fn line(&self, k: i32) -> &[Span] {
+        row(&self.spans, &self.ends, k as isize - self.k0 as isize)
     }
 
     /// The range of lines that may hold spans.
     pub(crate) fn lines(&self) -> std::ops::Range<i32> {
-        self.k0..self.k0 + self.rows.len() as i32
+        self.k0..self.k0 + self.ends.len() as i32
     }
 
     /// The region bounded by closed polygons (each a list of vertices, implicitly closed),
@@ -116,35 +147,32 @@ impl Region {
                 }
             }
         }
-        let rows = crossings
-            .into_iter()
-            .map(|mut c| {
-                c.sort_by(|a, b| a.0.total_cmp(&b.0));
-                let mut spans = Vec::new();
-                match rule {
-                    Rule::EvenOdd => {
-                        for pair in c.as_chunks::<2>().0 {
-                            push_span(&mut spans, pair[0].0, pair[1].0);
-                        }
+        for c in &mut crossings {
+            c.sort_by(|a, b| a.0.total_cmp(&b.0));
+        }
+        Self::build(k0, n, 2 * n, |i, out| {
+            let (c, from) = (&crossings[i], out.len());
+            match rule {
+                Rule::EvenOdd => {
+                    for pair in c.as_chunks::<2>().0 {
+                        push_span(out, from, pair[0].0, pair[1].0);
                     }
-                    Rule::NonZero => {
-                        let mut w = 0;
-                        let mut start = 0.0;
-                        for &(x, d) in &c {
-                            let was = w != 0;
-                            w += d;
-                            if !was && w != 0 {
-                                start = x;
-                            } else if was && w == 0 {
-                                push_span(&mut spans, start, x);
-                            }
+                }
+                Rule::NonZero => {
+                    let mut w = 0;
+                    let mut start = 0.0;
+                    for &(x, d) in c {
+                        let was = w != 0;
+                        w += d;
+                        if !was && w != 0 {
+                            start = x;
+                        } else if was && w == 0 {
+                            push_span(out, from, start, x);
                         }
                     }
                 }
-                spans
-            })
-            .collect();
-        Self { k0, rows }.trimmed()
+            }
+        })
     }
 
     /// Builds a region from spans added line by line in any order.
@@ -153,48 +181,46 @@ impl Region {
         if items.is_empty() {
             return Self::empty();
         }
-        let k0 = items.iter().map(|t| t.0).min().unwrap_or(0);
-        let k1 = items.iter().map(|t| t.0).max().unwrap_or(0) + 1;
-        let mut rows: Vec<Vec<(f64, f64)>> = vec![Vec::new(); (k1 - k0) as usize];
-        for (k, a, b) in items {
-            rows[(k - k0) as usize].push((a, b));
-        }
-        for r in &mut rows {
-            *r = normalized(std::mem::take(r));
-        }
-        Self { k0, rows }.trimmed()
+        items.sort_by(|p, q| {
+            (p.0, p.1)
+                .partial_cmp(&(q.0, q.1))
+                .unwrap_or(Ordering::Equal)
+        });
+        let (k0, k1) = (items[0].0, items[items.len() - 1].0 + 1);
+        let mut rest = items.iter().peekable();
+        Self::build(k0, (k1 - k0) as usize, items.len(), |i, out| {
+            let from = out.len();
+            while let Some(&(_, a, b)) = rest.next_if(|t| t.0 == k0 + i as i32) {
+                push_span(out, from, a, b);
+            }
+        })
     }
 
     /// Drops empty lines at either end.
     fn trimmed(mut self) -> Self {
-        let first = self.rows.iter().position(|r| !r.is_empty());
-        let Some(first) = first else {
+        let all = self.spans.len();
+        let first = self.ends.partition_point(|&e| e == 0);
+        if first == self.ends.len() {
             return Self::empty();
-        };
-        let last = self
-            .rows
-            .iter()
-            .rposition(|r| !r.is_empty())
-            .unwrap_or(first);
-        self.rows.truncate(last + 1);
-        self.rows.drain(..first);
+        }
+        // The last line with a span is the first one to end where the list does.
+        let last = self.ends.partition_point(|&e| e < all);
+        self.ends.truncate(last + 1);
+        self.ends.drain(..first);
         self.k0 += first as i32;
         self
     }
 
     /// Applies `f` line by line over the union of both regions' line ranges.
-    fn combine(
-        &self,
-        other: &Self,
-        f: impl Fn(&[(f64, f64)], &[(f64, f64)]) -> Vec<(f64, f64)>,
-    ) -> Self {
+    fn combine(&self, other: &Self, f: impl Fn(&[Span], &[Span], &mut Vec<Span>)) -> Self {
         let lo = self.lines().start.min(other.lines().start);
         let hi = self.lines().end.max(other.lines().end);
-        if hi <= lo {
-            return Self::empty();
-        }
-        let rows = (lo..hi).map(|k| f(self.line(k), other.line(k))).collect();
-        Self { k0: lo, rows }.trimmed()
+        let n = usize::try_from(hi - lo).unwrap_or(0);
+        let room = self.spans.len() + other.spans.len();
+        Self::build(lo, n, room, |i, out| {
+            let k = lo + i as i32;
+            f(self.line(k), other.line(k), out);
+        })
     }
 
     /// `self ∪ other`.
@@ -205,11 +231,7 @@ impl Region {
         if self.is_empty() {
             return other.clone();
         }
-        self.combine(other, |a, b| {
-            let mut v: Vec<(f64, f64)> = a.iter().chain(b.iter()).copied().collect();
-            v.sort_by(|p, q| p.0.total_cmp(&q.0));
-            normalized_sorted(v)
-        })
+        self.combine(other, union_spans)
     }
 
     /// `self ∩ other`.
@@ -232,10 +254,9 @@ impl Region {
         if kb <= ka {
             return Self::empty();
         }
-        let rows = (ka..kb)
-            .map(|k| intersect_spans(self.line(k), &[(x0, x1)]))
-            .collect();
-        Self { k0: ka, rows }.trimmed()
+        Self::build(ka, (kb - ka) as usize, self.spans.len(), |i, out| {
+            intersect_spans(self.line(ka + i as i32), &[(x0, x1)], out);
+        })
     }
 
     /// The region grown by `m` px: every span widened by `m` on each side, and every line
@@ -266,51 +287,46 @@ impl Region {
         let r = (m / DY).round() as i32;
         let lo = self.lines().start - r;
         let width = 2 * r as usize + 1;
-        let n = self.rows.len();
-        // `runs[i]` unites the widened lines `i ..= i + p − 1` of the input (indices outside
-        // it are empty), for `i` from `−(p − 1)`, stored at `i + p − 1`.
-        let mut p = 1usize;
-        let widened = |i: isize| -> Vec<(f64, f64)> {
-            if i < 0 || i as usize >= n {
-                return Vec::new();
-            }
-            normalized_sorted(
-                self.rows[i as usize]
-                    .iter()
-                    .map(|&(a, b)| (a - m, b + m))
-                    .collect(),
-            )
-        };
+        let n = self.ends.len();
         let top = 1usize << (usize::BITS - 1 - width.leading_zeros());
-        // Starts `−(top − 1) ..= n − 1` cover every window; fewer at the lower levels would
-        // do, but one index range for all keeps the arithmetic plain.
+        // `runs`' line `i + top − 1` unites the widened lines `i ..= i + p − 1` of the input
+        // (indices outside it are empty). Starts `−(top − 1) ..= n − 1` cover every window;
+        // fewer at the lower levels would do, but one index range for all keeps the
+        // arithmetic plain.
+        let mut p = 1usize;
         let span = n + top - 1;
-        let mut runs: Vec<Vec<(f64, f64)>> = (0..span)
-            .map(|s| widened(s as isize - (top as isize - 1)))
-            .collect();
+        let shift = top as isize - 1;
+        let (mut runs, mut ends) = (
+            Vec::with_capacity(self.spans.len()),
+            Vec::with_capacity(span),
+        );
+        for s in 0..span as isize {
+            let from = runs.len();
+            for &(a, b) in row(&self.spans, &self.ends, s - shift) {
+                push_span(&mut runs, from, a - m, b + m);
+            }
+            ends.push(runs.len());
+        }
+        let (mut next, mut next_ends) = (Vec::new(), Vec::with_capacity(span));
         while p < top {
-            let next: Vec<Vec<(f64, f64)>> = (0..span)
-                .map(|s| match runs.get(s + p) {
-                    Some(later) => union_sorted(&runs[s], later),
-                    None => runs[s].clone(),
-                })
-                .collect();
-            runs = next;
+            next.clear();
+            next_ends.clear();
+            for s in 0..span {
+                let of = |s: usize| row(&runs, &ends, s as isize);
+                union_spans(of(s), of(s + p), &mut next);
+                next_ends.push(next.len());
+            }
+            std::mem::swap(&mut runs, &mut next);
+            std::mem::swap(&mut ends, &mut next_ends);
             p *= 2;
         }
         // Output line `o` (line `lo + o`) unites input lines `o − 2r ..= o`: the runs of
         // `top` lines starting at `o − 2r` and at `o + 1 − top`, which overlap.
-        let at = |i: isize| -> &[(f64, f64)] {
-            runs.get((i + top as isize - 1) as usize)
-                .map_or(&[][..], Vec::as_slice)
-        };
-        let rows = (0..n + 2 * r as usize)
-            .map(|o| {
-                let o = o as isize;
-                union_sorted(at(o - 2 * r as isize), at(o + 1 - top as isize))
-            })
-            .collect();
-        Self { k0: lo, rows }.trimmed()
+        Self::build(lo, n + 2 * r as usize, runs.len(), |o, out| {
+            let at = |i: isize| row(&runs, &ends, i + shift);
+            let o = o as isize;
+            union_spans(at(o - 2 * r as isize), at(o - shift), out);
+        })
     }
 
     /// [`Self::dilate`] as it was: every line's window of spans collected and sorted.
@@ -321,16 +337,15 @@ impl Region {
         }
         let r = (m / DY).round() as i32;
         let (lo, hi) = (self.lines().start - r, self.lines().end + r);
-        let rows = (lo..hi)
-            .map(|k| {
-                let mut v: Vec<(f64, f64)> = ((k - r)..=(k + r))
-                    .flat_map(|j| self.line(j).iter().map(|&(a, b)| (a - m, b + m)))
-                    .collect();
-                v.sort_by(|p, q| p.0.total_cmp(&q.0));
-                normalized_sorted(v)
-            })
-            .collect();
-        Self { k0: lo, rows }.trimmed()
+        Self::build(lo, (hi - lo) as usize, self.spans.len(), |i, out| {
+            let k = lo + i as i32;
+            let mut v: Vec<Span> = ((k - r)..=(k + r))
+                .flat_map(|j| self.line(j).iter().map(|&(a, b)| (a - m, b + m)))
+                .collect();
+            v.sort_by(|p, q| p.0.total_cmp(&q.0));
+            let from = out.len();
+            v.iter().for_each(|&(a, b)| push_span(out, from, a, b));
+        })
     }
 
     /// The region shrunk by `m` px: a point stays when the square of half-side `m` about it
@@ -341,38 +356,38 @@ impl Region {
         }
         let r = (m / DY).round() as i32;
         let (lo, hi) = (self.lines().start, self.lines().end);
-        let shrunk = |k: i32| -> Vec<(f64, f64)> {
-            self.line(k)
-                .iter()
-                .filter_map(|&(a, b)| (b - a > 2.0 * m).then_some((a + m, b - m)))
-                .collect()
+        let shrunk = |k: i32, out: &mut Vec<Span>| {
+            out.clear();
+            let kept = self.line(k).iter().filter(|&&(a, b)| b - a > 2.0 * m);
+            out.extend(kept.map(|&(a, b)| (a + m, b - m)));
         };
-        let rows = (lo..hi)
-            .map(|k| {
-                let mut acc = shrunk(k);
-                for j in (k - r)..=(k + r) {
-                    if j == k || acc.is_empty() {
-                        continue;
-                    }
-                    acc = intersect_spans(&acc, &shrunk(j));
+        let (mut acc, mut one, mut both) = (Vec::new(), Vec::new(), Vec::new());
+        Self::build(lo, (hi - lo) as usize, self.spans.len(), |i, out| {
+            let k = lo + i as i32;
+            shrunk(k, &mut acc);
+            for j in (k - r)..=(k + r) {
+                if j == k || acc.is_empty() {
+                    continue;
                 }
-                acc
-            })
-            .collect();
-        Self { k0: lo, rows }.trimmed()
+                shrunk(j, &mut one);
+                both.clear();
+                intersect_spans(&acc, &one, &mut both);
+                std::mem::swap(&mut acc, &mut both);
+            }
+            out.extend_from_slice(&acc);
+        })
     }
 
     /// Area, px²: each line's span length times the line spacing.
     pub(crate) fn area(&self) -> f64 {
-        self.rows.iter().flatten().map(|&(a, b)| b - a).sum::<f64>() * DY
+        self.spans.iter().map(|&(a, b)| b - a).sum::<f64>() * DY
     }
 
     /// The longest total span length on any one line, px: how far a boundary is out at
     /// worst, summed over its crossings of that line.
     pub(crate) fn widest_line(&self) -> f64 {
-        self.rows
-            .iter()
-            .map(|r| r.iter().map(|&(a, b)| b - a).sum::<f64>())
+        self.lines()
+            .map(|k| self.line(k).iter().map(|&(a, b)| b - a).sum::<f64>())
             .fold(0.0, f64::max)
     }
 
@@ -387,11 +402,12 @@ impl Region {
     pub(crate) fn bbox(&self) -> Option<(f64, f64, f64, f64)> {
         let (mut x0, mut x1) = (f64::INFINITY, f64::NEG_INFINITY);
         let (mut y0, mut y1) = (f64::INFINITY, f64::NEG_INFINITY);
-        for (i, r) in self.rows.iter().enumerate() {
+        for k in self.lines() {
+            let r = self.line(k);
             if let (Some(f), Some(l)) = (r.first(), r.last()) {
                 x0 = x0.min(f.0);
                 x1 = x1.max(l.1);
-                let y = line_y(self.k0 + i as i32);
+                let y = line_y(k);
                 y0 = y0.min(y - 0.5 * DY);
                 y1 = y1.max(y + 0.5 * DY);
             }
@@ -400,33 +416,28 @@ impl Region {
     }
 }
 
-/// Appends `[a, b)` to sorted, disjoint spans, merging with the last when they touch.
-fn push_span(v: &mut Vec<(f64, f64)>, a: f64, b: f64) {
+/// Appends `[a, b)` to the line of sorted, disjoint spans that starts at `from`, merging it
+/// with the line's last when they touch.
+#[inline]
+fn push_span(v: &mut Vec<Span>, from: usize, a: f64, b: f64) {
     if b <= a {
         return;
     }
-    if let Some(last) = v.last_mut() {
-        if a <= last.1 {
-            last.1 = last.1.max(b);
-            return;
+    if v.len() > from {
+        if let Some(last) = v.last_mut() {
+            if a <= last.1 {
+                last.1 = last.1.max(b);
+                return;
+            }
         }
     }
     v.push((a, b));
 }
 
-/// Spans sorted by start, merged where they overlap or touch.
-fn normalized_sorted(v: Vec<(f64, f64)>) -> Vec<(f64, f64)> {
-    let mut out = Vec::with_capacity(v.len());
-    for (a, b) in v {
-        push_span(&mut out, a, b);
-    }
-    out
-}
-
-/// The union of two lists of spans each sorted by start and merged
-/// ([`normalized_sorted`]): merged by start into one sorted list, then merged.
-fn union_sorted(a: &[(f64, f64)], b: &[(f64, f64)]) -> Vec<(f64, f64)> {
-    let mut out = Vec::with_capacity(a.len() + b.len());
+/// The union of two lists of spans, each sorted by start and disjoint: merged by start into
+/// one sorted list, then merged where they overlap or touch.
+fn union_spans(a: &[Span], b: &[Span], out: &mut Vec<Span>) {
+    let from = out.len();
     let (mut i, mut j) = (0, 0);
     while i < a.len() || j < b.len() {
         let take_a = j == b.len() || (i < a.len() && a[i].0.total_cmp(&b[j].0).is_le());
@@ -437,21 +448,13 @@ fn union_sorted(a: &[(f64, f64)], b: &[(f64, f64)]) -> Vec<(f64, f64)> {
             j += 1;
             b[j - 1]
         };
-        push_span(&mut out, x, y);
+        push_span(out, from, x, y);
     }
-    out
-}
-
-/// Spans in any order, sorted and merged.
-fn normalized(mut v: Vec<(f64, f64)>) -> Vec<(f64, f64)> {
-    v.sort_by(|p, q| p.0.total_cmp(&q.0));
-    normalized_sorted(v)
 }
 
 /// The intersection of two sorted, disjoint span lists.
-fn intersect_spans(a: &[(f64, f64)], b: &[(f64, f64)]) -> Vec<(f64, f64)> {
+fn intersect_spans(a: &[Span], b: &[Span], out: &mut Vec<Span>) {
     let (mut i, mut j) = (0, 0);
-    let mut out = Vec::new();
     while i < a.len() && j < b.len() {
         let lo = a[i].0.max(b[j].0);
         let hi = a[i].1.min(b[j].1);
@@ -464,12 +467,10 @@ fn intersect_spans(a: &[(f64, f64)], b: &[(f64, f64)]) -> Vec<(f64, f64)> {
             j += 1;
         }
     }
-    out
 }
 
 /// `a \ b` for two sorted, disjoint span lists.
-fn subtract_spans(a: &[(f64, f64)], b: &[(f64, f64)]) -> Vec<(f64, f64)> {
-    let mut out = Vec::new();
+fn subtract_spans(a: &[Span], b: &[Span], out: &mut Vec<Span>) {
     let mut j = 0;
     for &(mut lo, hi) in a {
         while j < b.len() && b[j].1 <= lo {
@@ -490,7 +491,6 @@ fn subtract_spans(a: &[(f64, f64)], b: &[(f64, f64)]) -> Vec<(f64, f64)> {
             out.push((lo, hi));
         }
     }
-    out
 }
 
 #[cfg(test)]
@@ -554,9 +554,8 @@ mod tests {
             (st >> 11) as f64 / (1u64 << 53) as f64
         };
         let bits = |r: &Region| -> (i32, Vec<Vec<(u64, u64)>>) {
-            let rows = r.rows.iter();
-            let rows = rows.map(|v| v.iter().map(|&(a, b)| (a.to_bits(), b.to_bits())).collect());
-            (r.k0, rows.collect())
+            let line = |k| r.line(k).iter().map(|&(a, b)| (a.to_bits(), b.to_bits()));
+            (r.k0, r.lines().map(|k| line(k).collect()).collect())
         };
         for case in 0..60 {
             let polys: Vec<Vec<Point>> = (0..1 + case % 5)

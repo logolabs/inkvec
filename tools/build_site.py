@@ -79,6 +79,7 @@ STAGES = [
     ("13-emit", "Emit"),
     ("14-fast-mode", "Fast mode"),
     ("15-strokes", "Stroke detection"),
+    ("16-refit", "Refit to the pixels"),
 ]
 
 # Site slug -> (markdown source, sidebar label). "" is the home page. The stage pages
@@ -152,7 +153,8 @@ NAV = [
     ("Reference", [("design.html", "Design"), ("bindings.html", "Bindings"),
                    ("limitations.html", "Limitations"), ("ai-usage.html", "AI usage"),
                    ("licences.html", "Licences")]),
-    ("Project", [("results.html", "Results"), ("changelog.html", "Changelog"),
+    ("Project", [("results.html", "Results"), ("history/index.html", "Quality over time"),
+                 ("changelog.html", "Changelog"),
                  ("contributing.html", "Contributing"), ("security.html", "Security policy"),
                  ("code-of-conduct.html", "Code of conduct")]),
 ]
@@ -338,6 +340,8 @@ SOURCE_TO_SITE.update({
     **{f"docs/algorithm/{s}.html": f"algorithm/plain/{s}.html" for s, _ in STAGES},
     "docs/algorithm/index.html": "algorithm/plain/index.html",
     "docs/studio": "studio/index.html",
+    "docs/history": "history/index.html",
+    "docs/history/index.html": "history/index.html",
 })
 
 
@@ -884,6 +888,15 @@ def build(base: str) -> int:
         text = re.sub(r"(<body[^>]*>)", lambda m: m.group(1) + banner, text, count=1)
         (plain_out / name).write_text(text, encoding="utf-8")
     print(f"  algorithm/plain/: {len(STAGES) + 1} pages + doc.css (diagram edition)")
+
+    # The gate's history draws itself from its data file and from the one CI keeps
+    # (bench/history.py), so the page is served as it is, with a way back.
+    shutil.copytree(ROOT / "docs/history", OUT / "history")
+    text = (OUT / "history/index.html").read_text(encoding="utf-8")
+    (OUT / "history/index.html").write_text(
+        text.replace("<header>", '<header>\n  <nav><a href="../index.html">Inkvec documentation</a></nav>', 1),
+        encoding="utf-8")
+    print("  history/index.html (the gate's results, commit by commit)")
 
     (OUT / "404.html").write_text(
         PAGE_SHELL

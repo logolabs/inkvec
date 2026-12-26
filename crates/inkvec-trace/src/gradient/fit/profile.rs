@@ -5,8 +5,8 @@
 //!
 //! A radial or elliptical gradient is `colour = s(t(x; θ))`: a geometry `θ` (centre
 //! `(cx, cy)`, and for an ellipse its angle `φ` and `ln` aspect `a`) maps each sample to a
-//! coordinate `t`, and a profile `s` maps `t` to colour. The line-scored fitters
-//! ([`super::fit_radial`], [`super::fit_radial_elliptic`]) choose `θ` by the residual of a
+//! coordinate `t`, and a profile `s` maps `t` to colour. The line-scored fitter
+//! ([`super::fit_radial`]) chooses `θ` by the residual of a
 //! *straight* profile `s(t) = a + g·t`, but on the 168 corpus icons whose artist SVG has
 //! gradients, 73 % of the artist's visible gradients are clamped -- their stops do not span
 //! 0..1, so the profile is a flat core and a ramp at the rim, or a bump on a pad -- and they
@@ -27,12 +27,10 @@
 //! `X(θ) = A⁺C`, and leaves the functional `F(θ) = ‖P⊥(θ)·C‖²`, `P⊥ = I − A·A⁺`, of the
 //! geometry alone: exactly the residual [`Resid1d::finish_spline`] returns.
 //!
-//! The geometries found are offered as *extra* candidates, re-stopped in each fitting space
-//! ([`super::restop_radial`]) and appended after the line-scored ones by `fit_samples`:
-//! nothing is replaced, so a region whose profile is straight keeps the fit it had (the
-//! line-scored candidate comes first and wins ties), and model selection prices the
-//! newcomers like any other. Replacing the line search instead was measured worse in an
-//! earlier attempt (4304ba3).
+//! The geometries found are re-stopped in each fitting space ([`super::restop_radial`]) and
+//! offered beside the line-scored circle, which comes first and wins ties. Without that
+//! circle a trace is faster still, but the outlines of 29 icons with gradients came out 2 to
+//! 6 % further off. The ellipse is searched here only.
 //!
 //! # The search ([`profile_geometries`])
 //!
@@ -40,9 +38,11 @@
 //!    principal colour axis, the seed of [`super::fit_radial`], clamped to within one
 //!    bounding-box size of the region; the centroid when the lines are parallel.
 //! 2. **Circle**: Levenberg–Marquardt over the centre ([`Resid1d::refine_spline`], `p = 2`).
-//! 3. **Ellipse**, from the circle: the orientation sweep of [`super::fit_radial_elliptic`]
-//!    (every 15° at aspects 2 and 3, kept when it lowers the score), then
-//!    Levenberg–Marquardt over all four coordinates (`p = 4`); kept from an aspect of 1.02.
+//! 3. **Ellipse**, from the circle: Levenberg–Marquardt over all four coordinates (`p = 4`);
+//!    kept from an aspect of 1.02. It used to start from the best of 24 orientations about the
+//!    circle's centre. From the circle alone a trace takes 10 % less time at 128 px, and
+//!    the colour error is the same: 0.99, 1.00 and 1.02 of it on 29 icons at 512 px, 34 others
+//!    at 128 px and the 29 at 128 px.
 //!
 //! The search runs once, on the sRGB colours, and serves both interpolation spaces: a free
 //! piecewise-linear profile absorbs the per-channel transfer curve between the spaces, so
@@ -77,6 +77,14 @@
 //!   U_i·(∂t_hi − ∂t_lo)/(K − 1)) / h` -- the profile stretches with its range.
 //! * `P⊥·D` is never formed: `Dᵀ·P⊥·D = DᵀD − (AᵀD)ᵀ(AᵀA)⁻¹(AᵀD)`, and `AᵀA` is the same
 //!   tridiagonal matrix the score solves, so each column costs one Thomas sweep of `K`.
+//! * The search does not move in `(φ, a)`. There the circle is a trap: at `a = 0` the angle
+//!   does nothing and `a` cannot go below 0, so a circle whose level sets should be
+//!   stretched along its first axis had no downhill step (`noto-emoji/emoji_u1f64b…`: the
+//!   raised arm's hair, one ellipse to the artist, came back in four bands). It moves in
+//!   `(p, q) = a·(cos 2φ, sin 2φ)`, the traceless part of the metric's logarithm, which is
+//!   smooth there and in which every direction is an ellipse. See also: V. Arsigny et al.
+//!   (2006), Log-Euclidean metrics for fast and simple calculus on diffusion tensors, Magn.
+//!   Reson. Med. 56(2):411–421, doi:10.1002/mrm.20965, for working in that logarithm.
 //! * The geometry is clamped after each step to the box the compass searches keep (the
 //!   centre within one bounding-box size of the region, `ln` aspect in `[0, ln 8]`); a
 //!   clamped step is judged like any other, on the true `F`.
@@ -94,7 +102,7 @@
 //!
 //! # Cost, measured
 //!
-//! The research prototype minimised `F` by the compass search the line-scored fitters use
+//! The research prototype minimised `F` by the compass search the line-scored fitter uses
 //! (steps of 4 px halved down to 0.03 px, up to 600 evaluations for a circle and 800 after
 //! a 24-point sweep for an ellipse). On `noto-emoji/emoji_u1f36a` at 128 px (single thread,
 //! `INKVEC_TIMING`, 2026-10-03) its 1,328 searches made 14.5 evaluations each with
@@ -122,8 +130,8 @@ pub(super) const LM_REL_TOL: f64 = 1e-9;
 /// The damping at which the refinement gives up looking for a lower score.
 pub(super) const LM_MU_MAX: f64 = 1e10;
 
-/// An accepted step smaller than this in every coordinate (centre px, angle rad,
-/// `ln` aspect) ends the refinement: the compass search it replaced stopped at 0.03 px.
+/// An accepted step smaller than this in every coordinate (centre px, then the two of the
+/// aspect; see [`Shape`]) ends the refinement: the compass search it replaced stopped at 0.03 px.
 pub(super) const LM_STEP_TOL: [f64; 4] = [0.01, 0.01, 1e-3, 1e-3];
 
 /// A radial geometry: centre `x`, centre `y` (px), angle (rad), `ln` aspect.
@@ -208,21 +216,8 @@ pub(crate) fn profile_geometries(s: &Samples, cols: &[[f64; 3]], w: usize) -> Ve
     if n < 2 * MIN_GRADIENT_PIXELS {
         return out;
     }
-    // Step 3: the orientation sweep about the circle's centre, then the four coordinates.
-    let mut st = clamp(circle);
-    let mut best = rz.score_at(&st);
-    for deg in (0..180).step_by(15) {
-        // Aspects 2 and 3; the sweep reaches a 1:2 ellipse as a 2:1 one turned 90°.
-        for &la in &[2.0f64.det_ln(), 3.0f64.det_ln()] {
-            let cand = clamp([st[0], st[1], (deg as f64).to_radians(), la]);
-            let r = rz.score_at(&cand);
-            if r < best - 1e-12 {
-                best = r;
-                st = cand;
-            }
-        }
-    }
-    let (ellipse, _) = rz.refine_spline(st, 4, clamp);
+    // Step 3: all four coordinates.
+    let (ellipse, _) = rz.refine_spline(clamp(circle), 4, clamp);
     if ellipse[3].det_exp() >= 1.02 && radius(&ellipse) >= 0.5 {
         out.push(as_model(ellipse));
     }
@@ -380,14 +375,17 @@ impl Resid1d<'_> {
         Some(fit)
     }
 
-    /// `∂t_i/∂θ` of sample `i` at geometry `g` (whose `sin φ`, `cos φ` and `k = e^a` are
-    /// `trig`), for the first `p` coordinates of [`Geom`]. With `(dx, dy) = P_i − c`,
-    /// `u = dx·cos φ + dy·sin φ`,
-    /// `v = (−dx·sin φ + dy·cos φ)·k`, `k = e^a`, `t = √(u² + v²)`:
-    /// `∂t/∂cx = (−u·cos φ + v·k·sin φ)/t`, `∂t/∂cy = (−u·sin φ − v·k·cos φ)/t`,
-    /// `∂t/∂φ = u·v·(1/k − k)/t`, `∂t/∂a = v²/t`. Zero at `t = 0`, where `t` is not
-    /// differentiable (the centre on a sample).
-    fn dt(&self, i: usize, g: &Geom, trig: (f64, f64, f64), p: usize) -> [f64; 4] {
+    /// The derivatives of sample `i`'s `t` in the search's four coordinates ([`Shape`]) at
+    /// geometry `g`, `trig` its `(sin φ, cos φ, exp a)`.
+    ///
+    /// With `u`, `v` the sample's offset along and across the axis (`v` scaled by
+    /// `k = exp a`) and `t = √(u² + v²)`: `∂t/∂cx = (−u·cos φ + v·k·sin φ)/t`,
+    /// `∂t/∂cy = (−u·sin φ − v·k·cos φ)/t`, `∂t/∂a = v²/t` and
+    /// `∂t/∂φ = u·v·(1/k − k)/t`. A step `(δp, δq)` moves `a` by its part along
+    /// `(cos 2φ, sin 2φ)` and `φ` by `1/2a` of its part across; `(1/k − k)/2a` tends to −1
+    /// at the circle. Zero at `t = 0`, where `t` is not differentiable (the centre on a
+    /// sample).
+    fn dt(&self, i: usize, g: &Geom, trig: (f64, f64, f64)) -> [f64; 4] {
         let (sn, cs, k) = trig;
         let (dx, dy) = (self.xs[i] - g[0], self.ys[i] - g[1]);
         let u = dx * cs + dy * sn;
@@ -396,13 +394,19 @@ impl Resid1d<'_> {
         if t <= 1e-12 {
             return [0.0; 4];
         }
-        let all = [
+        let turn = if g[3] > 1e-6 {
+            (1.0 / k - k) / (2.0 * g[3])
+        } else {
+            -1.0
+        };
+        let (along, across) = (v * v / t, u * v * turn / t);
+        let (c2, s2) = (cs * cs - sn * sn, 2.0 * sn * cs);
+        [
             (-u * cs + v * k * sn) / t,
             (-u * sn - v * k * cs) / t,
-            u * v * (1.0 / k - k) / t,
-            v * v / t,
-        ];
-        std::array::from_fn(|q| if q < p { all[q] } else { 0.0 })
+            along * c2 - across * s2,
+            along * s2 + across * c2,
+        ]
     }
 
     /// Kaufman's undamped system at geometry `g`, whose `t` must be in `self.t`: the
@@ -413,15 +417,15 @@ impl Resid1d<'_> {
         let fit = self.spline_fit()?;
         let (sn, cs) = g[2].det_sin_cos();
         let trig = (sn, cs, g[3].det_exp());
-        let dt_lo = self.dt(fit.lo.1, g, trig, p);
-        let dt_hi = self.dt(fit.hi.1, g, trig, p);
+        let dt_lo = self.dt(fit.lo.1, g, trig);
+        let dt_hi = self.dt(fit.hi.1, g, trig);
         let mut dd = [[0.0f64; 4]; 4];
         let mut dr = [0.0f64; 4];
         // AᵀD per channel and coordinate: atd[ch][q][j].
         let mut atd = [[[0.0f64; K]; 4]; 3];
         for (i, (c, &t)) in self.cols.iter().zip(&self.t).enumerate() {
             let (j, f, u) = piece(t, fit.lo.0, fit.h);
-            let dti = self.dt(i, g, trig, p);
+            let dti = self.dt(i, g, trig);
             let du: [f64; 4] = std::array::from_fn(|q| {
                 ((dti[q] - dt_lo[q]) - u * (dt_hi[q] - dt_lo[q]) / (K - 1) as f64) / fit.h
             });
@@ -504,18 +508,20 @@ impl Resid1d<'_> {
                     mu *= 4.0;
                     continue;
                 };
-                let mut trial = g;
+                let from = shape_of(&g);
+                let mut to = from;
                 for q in 0..p {
-                    trial[q] += step[q];
+                    to[q] += step[q];
                 }
-                let trial = clamp(trial);
+                let trial = clamp(geom_of(&to));
                 let score = self.score_at(&trial);
                 evals += 1;
                 if score < best {
                     let gained = best - score;
                     // The largest step, in units of each coordinate's tolerance.
+                    let now = shape_of(&trial);
                     let moved = (0..p)
-                        .map(|q| (trial[q] - g[q]).abs() / LM_STEP_TOL[q])
+                        .map(|q| (now[q] - from[q]).abs() / LM_STEP_TOL[q])
                         .fold(0.0, f64::max);
                     g = trial;
                     best = score;
@@ -534,6 +540,28 @@ impl Resid1d<'_> {
         }
         (g, best)
     }
+}
+
+/// A geometry in the coordinates the search moves in: the centre (px) and
+/// `(p, q) = a·(cos 2φ, sin 2φ)`. Unlike the angle and `ln` aspect they come from, these
+/// have no special point at the circle.
+type Shape = [f64; 4];
+
+/// `g` in the search's coordinates.
+fn shape_of(g: &Geom) -> Shape {
+    let (s, c) = (2.0 * g[2]).det_sin_cos();
+    [g[0], g[1], g[3] * c, g[3] * s]
+}
+
+/// The geometry at `s`; a circle's angle is 0.
+fn geom_of(s: &Shape) -> Geom {
+    let a = s[2].det_hypot(s[3]);
+    let angle = if a > 0.0 {
+        0.5 * s[3].det_atan2(s[2])
+    } else {
+        0.0
+    };
+    [s[0], s[1], angle, a]
 }
 
 #[cfg(test)]
@@ -589,10 +617,10 @@ mod tests {
         let (_, dr) = rz.kaufman_system(&g, 4).expect("spread");
         for q in 0..4 {
             let h = 1e-5;
-            let (mut a, mut b) = (g, g);
+            let (mut a, mut b) = (shape_of(&g), shape_of(&g));
             a[q] += h;
             b[q] -= h;
-            let fd = (rz.score_at(&a) - rz.score_at(&b)) / (2.0 * h);
+            let fd = (rz.score_at(&geom_of(&a)) - rz.score_at(&geom_of(&b))) / (2.0 * h);
             let an = -2.0 * dr[q];
             assert!(
                 (fd - an).abs() <= 1e-3 * fd.abs().max(an.abs()) + 1e-9,
@@ -640,6 +668,23 @@ mod tests {
             "aspect {}",
             g[3].exp()
         );
+    }
+
+    /// The circle used to hold the search: with the angle and `ln` aspect as coordinates
+    /// nothing downhill was reachable from it for an ellipse taller than wide.
+    #[test]
+    fn an_ellipse_is_reached_from_a_circle_whichever_way_it_lies() {
+        for angle in [0.0f64, 30.0, 60.0, 90.0, 120.0, 150.0] {
+            let (centre, aspect) = ((24.4, 22.1), 1.6);
+            let s = clamped(48, centre, 18.0, angle.to_radians(), aspect);
+            let idx: Vec<usize> = (0..s.px.len()).collect();
+            let cols = s.colors(Interp::Srgb);
+            let mut rz = Resid1d::new(&s, &idx, &cols);
+            let (g, _) = rz.refine_spline([23.5, 23.0, 0.0, 0.0], 4, free);
+            let off = (g[2].to_degrees() - angle).rem_euclid(180.0);
+            assert!(off.min(180.0 - off) < 2.0, "{angle}: {g:?}");
+            assert!((g[3].exp() / aspect - 1.0).abs() < 0.03, "{angle}: {g:?}");
+        }
     }
 
     #[test]

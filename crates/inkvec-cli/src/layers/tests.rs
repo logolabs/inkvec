@@ -27,14 +27,42 @@ fn run(
     candidate: &[bool],
     strokes: &[StrokeShape],
 ) -> HashMap<usize, Completion> {
-    let fitted: Vec<FittedPath> = faces.iter().map(|f| polygon(f)).collect();
-    let order: Vec<FaceRings> = (0..faces.len()).map(|k| vec![vec![(k, false)]]).collect();
-    let prims = vec![None; faces.len()];
+    let faces: Vec<Vec<FittedPath>> = faces.iter().map(|f| vec![polygon(f)]).collect();
+    run_edges(&faces, rank, candidate, strokes)
+}
+
+/// [`run`] on faces given as the edges of one ring each.
+fn run_edges(
+    faces: &[Vec<FittedPath>],
+    rank: &[Option<usize>],
+    candidate: &[bool],
+    strokes: &[StrokeShape],
+) -> HashMap<usize, Completion> {
+    let painted: Vec<bool> = rank.iter().map(Option::is_some).collect();
+    on_stage(faces, &painted, candidate, strokes, |stage| {
+        complete_report(stage, rank).0
+    })
+}
+
+/// The stage of such faces, handed to `ask`.
+fn on_stage<R>(
+    faces: &[Vec<FittedPath>],
+    painted: &[bool],
+    candidate: &[bool],
+    strokes: &[StrokeShape],
+    ask: impl FnOnce(&Stage) -> R,
+) -> R {
+    let fitted: Vec<FittedPath> = faces.concat();
+    let mut edges = 0..fitted.len();
+    let order: Vec<FaceRings> = (faces.iter())
+        .map(|f| vec![edges.by_ref().take(f.len()).map(|e| (e, false)).collect()])
+        .collect();
+    let prims = vec![None; fitted.len()];
     let outer = vec![vec![0usize]; faces.len()];
     let holes = vec![Vec::new(); faces.len()];
     let covers = vec![true; faces.len()];
     let decimals = 2;
-    let cost = |f: usize| -> f64 {
+    let written = |f: usize, _: &Overrides| -> f64 {
         let mut d = String::new();
         crate::pathdata::fmt_ring(&order[f][0], &fitted, decimals, &mut d);
         gate_count(&d)
@@ -45,20 +73,24 @@ fn run(
         prims: &prims,
         outer: &outer,
         holes: &holes,
-        rank,
+        painted,
         covers: &covers,
         candidate,
-        cost_now: &cost,
+        written: &written,
+        lap: &|_, _| Overrides::new(),
         strokes,
         stroke_faces: &[],
         // The faces' own box stands for the image's frame.
-        canvas: faces.iter().flatten().fold(None, |b, &(x, y)| {
-            let (x0, y0, x1, y1) = b.unwrap_or((x, y, x, y));
-            Some((x0.min(x), y0.min(y), x1.max(x), y1.max(y)))
+        canvas: fitted.iter().fold(None, |b, e| {
+            let shape = shape::flatten_path(e);
+            shape.iter().fold(b, |b, &Point { x, y }| {
+                let (x0, y0, x1, y1) = b.unwrap_or((x, y, x, y));
+                Some((x0.min(x), y0.min(y), x1.max(x), y1.max(y)))
+            })
         }),
         decimals,
     };
-    complete(&inp)
+    ask(&Stage::new(&inp))
 }
 
 #[test]
@@ -195,4 +227,88 @@ fn a_corner_a_blur_cut_off_under_the_cover_is_restored() {
     let got = run(&[tri, frame], &[Some(0), Some(1)], &[true, false], &[]);
     let c = got.get(&0).expect("the triangle is completed");
     assert!(c.after <= 4.0, "a triangle writes four numbers: {c:?}");
+}
+
+#[test]
+fn a_run_nothing_can_replace_does_not_cost_the_face_the_others() {
+    // A square with a notch in its right side, under one shape, and a bottom that bulges
+    // under a thin crescent: a line leaves the bulge or the crescent, and an arc is not moved.
+    let line = |x: f64, y: f64| Segment::Line(p(x, y));
+    let arc = |r: f64, sweep: bool, x: f64, y: f64| Segment::Arc {
+        rx: r,
+        ry: r,
+        phi: 0.0,
+        large_arc: false,
+        sweep,
+        end: p(x, y),
+    };
+    let edge = |x: f64, y: f64, segments: Vec<Segment>| FittedPath {
+        start: p(x, y),
+        segments,
+        closed: false,
+    };
+    let dent = [(30.0, 14.0), (31.0, 20.0), (29.0, 25.0), (40.0, 30.0)];
+    let square = vec![
+        edge(
+            0.0,
+            40.0,
+            vec![line(0.0, 0.0), line(40.0, 0.0), line(40.0, 10.0)],
+        ),
+        edge(40.0, 10.0, dent.iter().map(|&(x, y)| line(x, y)).collect()),
+        edge(40.0, 30.0, vec![line(40.0, 40.0)]),
+        edge(40.0, 40.0, vec![arc(25.0, true, 0.0, 40.0)]),
+    ];
+    let notch = [&[(40.0, 10.0)], &dent[..]].concat();
+    let below = vec![
+        edge(0.0, 40.0, vec![arc(25.0, false, 40.0, 40.0)]),
+        edge(40.0, 40.0, vec![arc(23.0, true, 0.0, 40.0)]),
+    ];
+    let page = polygon(&[(-20.0, -20.0), (80.0, -20.0), (80.0, 80.0), (-20.0, 80.0)]);
+    let got = run_edges(
+        &[square, vec![polygon(&notch)], below, vec![page]],
+        &[Some(1), Some(2), Some(3), Some(0)],
+        &[true, false, false, false],
+        &[],
+    );
+    let c = got.get(&0).expect("the notch is filled");
+    assert!(c.after <= c.before - 6.0, "three corners fewer: {c:?}");
+}
+
+#[test]
+fn a_smaller_shape_goes_under_a_larger_one_when_it_is_whole_there() {
+    // A square, and a strip along two of its sides: larger first, the strip is an L on the
+    // square. Behind it, the strip is a larger square, in two corners fewer.
+    let square = [(0.0, 0.0), (40.0, 0.0), (40.0, 40.0), (0.0, 40.0)];
+    let strip = [
+        (40.0, 0.0),
+        (48.0, 0.0),
+        (48.0, 48.0),
+        (0.0, 48.0),
+        (0.0, 40.0),
+        (40.0, 40.0),
+    ];
+    let page = [(-20.0, -20.0), (80.0, -20.0), (80.0, 80.0), (-20.0, 80.0)];
+    let faces = [&square[..], &strip, &page].map(|f| vec![polygon(f)]);
+    let candidate = [true, true, false];
+    let lists = vec![vec![], vec![], vec![vec![0], vec![1]], vec![vec![2]]];
+    let settled = |ground: usize| {
+        on_stage(&faces, &[true; 3], &candidate, &[], |stage| {
+            assert!(stage.holds_a_corner(2) && !stage.holds_a_corner(0));
+            let mut tree = order::Tree {
+                lists: lists.clone(),
+                ground: (0..3).map(|f| f == ground).collect(),
+            };
+            let cost = |f: usize, above: &[usize]| stage.drawn(f, above).cost;
+            order::settle(&mut tree, &stage.around, &cost);
+            (
+                tree.lists[2].concat(),
+                complete_report(stage, &tree.ranks()).0,
+            )
+        })
+    };
+    let (order, done) = settled(2);
+    assert_eq!(order, [1, 0]);
+    assert!(done[&1].after <= done[&1].before - 4.0, "{:?}", done[&1]);
+    // Were the square ground, nothing would go under it.
+    assert_eq!(settled(0).0, [0, 1]);
 }

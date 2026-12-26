@@ -76,14 +76,14 @@ mod grid;
 mod join;
 mod refine;
 mod score;
-mod skyline;
+pub(crate) mod skyline;
 
 pub use join::{Cap, Join, Style};
 pub use score::Score;
 
 use std::collections::HashMap;
 
-use inkvec_core::{Point, Polyline};
+use inkvec_core::{Point, Polyline, Vec2};
 use inkvec_fit::curves::Segment;
 use inkvec_fit::primitives::{fit_primitive_or_arcs, PrimitiveFit};
 use inkvec_fit::{multimodel, FitConfig, FittedPath};
@@ -427,6 +427,50 @@ const MITER_TRIGGER: f64 = 0.25;
 /// draws either way) must lie within the half-width plus half a pixel of a centreline.
 const MAX_UNCOVERED: f64 = 0.002;
 
+/// Farthest a miter tip may stick out of the face's measured boundary, in px. The score
+/// cannot see one: it measures from the boundary to the painted outline, and a spike past the
+/// boundary is on no boundary point's way. Of the 561 tips outside their face on 300 corpus
+/// images, 416 were within half a pixel and 497 within 1.5; the 49 beyond 2 px were shapes
+/// that are not strokes (`noto-emoji/emoji_u1f469_1f3fe_200d_1f9af_200d_27a1`: a shoe).
+const MAX_STRAY_TIP: f64 = 1.5;
+
+/// Whether some miter tip of `lines`, painted `h` to either side, lies more than
+/// [`MAX_STRAY_TIP`] outside the face.
+fn has_stray_tip(b: &boundary::Boundary, mask: &FaceMask, lines: &[Centreline], h: f64) -> bool {
+    let strays = |v: Point, t_in: Vec2, t_out: Vec2| {
+        // A miter reaches h/cos(turn/2) from the vertex, away from the turn.
+        let cos_half = (0.5 * (1.0 + t_in.dot(t_out).clamp(-1.0, 1.0))).sqrt();
+        if cos_half * join::MITER_LIMIT < 1.0 {
+            return false;
+        }
+        let away = Vec2 {
+            x: t_in.x - t_out.x,
+            y: t_in.y - t_out.y,
+        };
+        boundary::unit(away).is_some_and(|u| {
+            let tip = boundary::along(v, u, h / cos_half);
+            let near = b.grid.nearest(tip, MAX_STRAY_TIP);
+            !mask.contains(tip) && near.is_none_or(|q| q.d > MAX_STRAY_TIP)
+        })
+    };
+    lines.iter().any(|l| {
+        let mut at = l.path.start;
+        let mut ends = Vec::with_capacity(l.path.segments.len());
+        for s in &l.path.segments {
+            ends.push((at, join::tangents(at, s)));
+            at = s.end();
+        }
+        let next = ends
+            .iter()
+            .skip(1)
+            .chain(ends.first().filter(|_| l.path.closed));
+        ends.iter().zip(next).any(|(a, b)| match (a.1, b.1) {
+            (Some((_, t_in)), Some((t_out, _))) => strays(b.0, t_in, t_out),
+            _ => false,
+        })
+    })
+}
+
 /// Interior pixels of the face (centres at least 1 px inside its measured boundary) that
 /// the strokes leave unpainted: farther than `h + 0.5` px from every centreline under
 /// `join`. At most every second pixel in each direction is tested on faces of over 20000
@@ -587,6 +631,9 @@ fn reading(
         return Err(Decline::Undrawable);
     }
     let score = score::score(b, &lines, w0, half, style);
+    if style.join == Join::Miter && has_stray_tip(b, mask, &lines, score.half) {
+        return Err(Decline::Undrawable);
+    }
     let uncovered = uncovered(b, mask, &lines, score.half, style);
     if uncovered > MAX_UNCOVERED * mask.area() as f64 + 2.0 {
         return Err(Decline::Uncovered {
@@ -901,6 +948,70 @@ mod tests {
             "{s:?} {e:?}"
         );
         assert!(r.score.worst < 0.2, "{:?}", r.score);
+    }
+
+    /// A V of half-width 4, as its dense outline: with its point, and with the point cut off.
+    /// Mitred, the stroke paints the point either way, and only the first is the face.
+    #[test]
+    fn a_miter_tip_the_face_does_not_have_is_seen() {
+        let (n, h) = (72usize, 4.0);
+        let v = [(14.0, 14.0), (32.0, 50.0), (50.0, 14.0)].map(|(x, y)| Point::new(x, y));
+        // Along each arm (18, ±36) / 40.25; the point is h / cos(turn / 2) below the corner.
+        let (ux, uy) = (18.0 / 1620f64.sqrt(), 36.0 / 1620f64.sqrt());
+        let point = h / ux;
+        let face = |cut: f64| {
+            let low = v[1].y + point - cut;
+            // Where the outer sides reach that height.
+            let half = cut * ux / uy;
+            let mut c = vec![
+                Point::new(v[0].x + h * uy, v[0].y - h * ux),
+                Point::new(v[1].x, v[1].y - point),
+                Point::new(v[2].x - h * uy, v[2].y - h * ux),
+                Point::new(v[2].x + h * uy, v[2].y + h * ux),
+                Point::new(v[1].x + half, low),
+            ];
+            if cut > 0.0 {
+                c.push(Point::new(v[1].x - half, low));
+            }
+            c.push(Point::new(v[0].x - h * uy, v[0].y + h * ux));
+            c
+        };
+        let lines = [Centreline {
+            path: FittedPath {
+                start: v[0],
+                segments: vec![Segment::Line(v[1]), Segment::Line(v[2])],
+                closed: false,
+            },
+            prim: None,
+        }];
+        for (cut, stray) in [(0.0, false), (1.0, false), (4.0, true)] {
+            let c = face(cut);
+            let inside = |p: Point| {
+                let mut odd = false;
+                for (a, b) in c.iter().zip(c.iter().cycle().skip(1)) {
+                    if (a.y > p.y) != (b.y > p.y) {
+                        odd ^= p.x < a.x + (p.y - a.y) / (b.y - a.y) * (b.x - a.x);
+                    }
+                }
+                odd
+            };
+            let labels: Vec<u16> = (0..n * n)
+                .map(|i| u16::from(inside(Point::new((i % n) as f64, (i / n) as f64))))
+                .collect();
+            let mut pts = Vec::new();
+            for (a, b) in c.iter().zip(c.iter().cycle().skip(1)) {
+                let k = (a.dist(*b) / 0.25).ceil() as usize;
+                pts.extend((0..k).map(|i| {
+                    let t = i as f64 / k as f64;
+                    Point::new(a.x + t * (b.x - a.x), a.y + t * (b.y - a.y))
+                }));
+            }
+            let ring = Polyline::with_uniform_sigma(pts, 0.05, true);
+            let bb = FaceMask::bounding_boxes(&labels, n, n, 2);
+            let mask = FaceMask::from_labels(&labels, n, 1, bb[1].expect("ink"));
+            let b = boundary::Boundary::new(&[ring], &|p| mask.contains(p), 2.0).expect("a ring");
+            assert_eq!(has_stray_tip(&b, &mask, &lines, h), stray, "cut by {cut}");
+        }
     }
 
     #[test]

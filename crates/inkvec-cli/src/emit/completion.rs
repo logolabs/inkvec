@@ -3,35 +3,52 @@
 //! face is written as now. Split from `emit.rs`, whose private types it reads.
 
 use super::*;
+use crate::layers::order::{settle, Tree};
 
-/// Stage 7b: each face completed behind what is painted over it, in the paint ranks the
-/// first writing pass recorded in `painted` ([`crate::layers`]).
+/// The top-level faces, and per face those nested directly in it, each back to front.
+pub(super) type PaintOrder = (Vec<usize>, Vec<Vec<usize>>);
+
+/// What the stage did.
+#[derive(Default)]
+pub(super) struct Layered {
+    /// The faces it completed.
+    pub(super) completed: HashMap<usize, crate::layers::Completion>,
+    /// The order to paint in, where it is not the one given.
+    pub(super) order: Option<PaintOrder>,
+}
+
+/// Stage 7b: each face completed behind what is painted over it ([`crate::layers`]), and the
+/// faces side by side in the order that makes the whole cheapest ([`crate::layers::order`]),
+/// from the one the first writing pass recorded in `painted`.
 ///
 /// What covers: every painted face that paints opaque everywhere (no opacity attribute, no
 /// fade, no alpha ramp), and the strokes of [`crate::ribbons`], which go on top of
 /// everything; a face written as strokes is not a face here. What may be completed: such a
 /// face written from its own rings (not a harmonized consensus, a symbol or an annulus
-/// stroke) with nothing punched out of it. Its cost now is the gate's count of the element
-/// it is written as.
+/// stroke) with nothing punched out of it. What a face costs without a completion is the
+/// gate's count of the element it is written as, its underlap included.
 pub(super) fn complete_layers(
     doc: &ColorDoc,
     nest: &Nesting,
     stack: &Stacking,
     paint: &Paint,
     writer: &Writer,
+    roots: &[usize],
     painted: &[(usize, usize)],
-    decimals: usize,
-) -> HashMap<usize, crate::layers::Completion> {
+) -> Layered {
     let n = doc.order.len();
-    let mut rank = vec![None; n];
-    for &(f, r) in painted {
-        if f < n && !doc.ribbons.elements.contains_key(&f) {
-            rank[f] = Some(r);
+    let filled: Vec<bool> = {
+        let mut out = vec![false; n];
+        for &(f, _) in painted {
+            if f < n && !doc.ribbons.elements.contains_key(&f) {
+                out[f] = true;
+            }
         }
-    }
+        out
+    };
     let covers: Vec<bool> = (0..n)
         .map(|i| {
-            rank[i].is_some()
+            filled[i]
                 && paint.opac[i].is_empty()
                 && doc.fades.get(i).is_none_or(|f| f.is_none())
                 && doc.alpha_ramps.get(i).is_none_or(|r| r.is_none())
@@ -46,9 +63,8 @@ pub(super) fn complete_layers(
                 && !writer.strokes.contains_key(&i)
         })
         .collect();
-    let empty = seams::Overrides::new();
-    let cost_now = |i: usize| -> f64 {
-        match writer.face_element(i, &empty) {
+    let written = |i: usize, lap: &seams::Overrides| -> f64 {
+        match writer.face_element(i, lap) {
             Some((Element::Path(d), _)) => crate::layers::gate_count(&d),
             Some((Element::Ready(el), _)) => element_count(&el),
             None => 0.0,
@@ -56,21 +72,58 @@ pub(super) fn complete_layers(
     };
     let strokes: Vec<crate::layers::StrokeShape> = doc.ribbons.shapes.values().cloned().collect();
     let stroke_faces: Vec<usize> = doc.ribbons.shapes.keys().copied().collect();
-    let (done, tried) = crate::layers::complete_report(&crate::layers::Input {
-        order: doc.order,
-        fitted: doc.fitted,
-        prims: doc.prims,
-        outer: &nest.outer,
-        holes: &stack.holes,
-        rank: &rank,
-        covers: &covers,
-        candidate: &candidate,
-        cost_now: &cost_now,
-        strokes: &strokes,
-        stroke_faces: &stroke_faces,
-        canvas: Some((-0.5, -0.5, doc.w as f64 - 0.5, doc.h as f64 - 0.5)),
-        decimals,
-    });
+    let reach = seams::underlap_width();
+    seam_faces(doc, nest, stack, paint, writer, painted, |faces| {
+        let underlap = (reach > 0.0).then(|| seams::Underlap::new(faces, reach));
+        let lap = |f: usize, above: &[usize]| -> seams::Overrides {
+            let over = |u: usize| above.contains(&u) || doc.ribbons.elements.contains_key(&u);
+            underlap
+                .as_ref()
+                .map_or_else(Default::default, |l| l.face(f, &over))
+        };
+        let inp = crate::layers::Input {
+            order: doc.order,
+            fitted: doc.fitted,
+            prims: doc.prims,
+            outer: &nest.outer,
+            holes: &stack.holes,
+            painted: &filled,
+            covers: &covers,
+            candidate: &candidate,
+            written: &written,
+            lap: &lap,
+            strokes: &strokes,
+            stroke_faces: &stroke_faces,
+            canvas: Some((-0.5, -0.5, doc.w as f64 - 0.5, doc.h as f64 - 0.5)),
+            decimals: writer.decimals,
+        };
+        let stage = crate::layers::Stage::new(&inp);
+        let mut tree = Tree {
+            lists: (writer.children.iter().map(Vec::as_slice))
+                .chain([roots])
+                .map(|list| writer.elements(list, &seams::Overrides::new()))
+                .collect(),
+            ground: (0..n).map(|f| stage.holds_a_corner(f)).collect(),
+        };
+        let cost = |f: usize, above: &[usize]| stage.drawn(f, above).cost;
+        let moved = order_on() && settle(&mut tree, &stage.around, &cost);
+        let (completed, tried) = crate::layers::complete_report(&stage, &tree.ranks());
+        report(writer, &completed, &tried);
+        let order = moved.then(|| {
+            let mut lists: Vec<Vec<usize>> = tree.lists.iter().map(|l| l.concat()).collect();
+            (lists.pop().unwrap_or_default(), lists)
+        });
+        Layered { completed, order }
+    })
+}
+
+/// Whether the paint order is searched: on, unless `INKVEC_PAINT_ORDER=0` (the A/B switch).
+fn order_on() -> bool {
+    inkvec_core::env::switch("INKVEC_PAINT_ORDER", true)
+}
+
+/// What the stage did, on standard error (`INKVEC_COMPLETION_DEBUG`).
+fn report(writer: &Writer, done: &HashMap<usize, crate::layers::Completion>, tried: &[usize]) {
     let debug = inkvec_core::env::number("INKVEC_COMPLETION_DEBUG").unwrap_or(0.0);
     if debug != 0.0 {
         let (b, a): (f64, f64) = done
@@ -93,13 +146,13 @@ pub(super) fn complete_layers(
                 None => String::new(),
             }
         };
-        for &f in &tried {
-            let before = element(writer.face_element(f, &empty));
+        for &f in tried {
+            let before = element(writer.face_element(f, &seams::Overrides::new()));
             let (status, kind, after) = match done.get(&f) {
                 Some(c) => {
                     let after = match &c.shape {
                         crate::layers::Shape::Prim(k) => {
-                            primitive_element(k, "#000000", "", decimals).unwrap_or_default()
+                            primitive_element(k, "#000000", "", writer.decimals).unwrap_or_default()
                         }
                         crate::layers::Shape::Path(d) => format!("<path d=\"{d}\"/>"),
                     };
@@ -113,7 +166,6 @@ pub(super) fn complete_layers(
             );
         }
     }
-    done
 }
 
 /// The gate's count of one finished element: a primitive's own (circle 3, ellipse 4,

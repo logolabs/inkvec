@@ -164,3 +164,21 @@ fn comments_metadata_and_text_between_tags_pass_through() {
     assert!(out.contains("<path d=\"M1,1Z\"/>"));
     assert!(out.ends_with("\n</svg>"));
 }
+
+/// The outline of a layered fill is in a clip, and moves with the sheets it cuts.
+#[test]
+fn a_clip_moves_with_what_it_cuts() {
+    let svg = format!(
+        "{}<clipPath id=\"a-clip\"><path d=\"M3,3L9,3L9,9Z\"/></clipPath>\
+         <g id=\"a\" clip-path=\"url(#a-clip)\"><rect x=\"-1.5\" y=\"-1.5\" width=\"18\" \
+         height=\"18\" fill=\"#f00\"/></g></svg>",
+        head(12, 12)
+    );
+    let out = crop(&svg, 12, 12).expect("a clip is a known form");
+    for want in [
+        "<clipPath id=\"a-clip\"><path d=\"M1,1L7,1L7,7Z\"/>",
+        "clip-path=\"url(#a-clip)\"><rect x=\"-3.5\" y=\"-3.5\"",
+    ] {
+        assert!(out.contains(want), "missing {want}\nin {out}");
+    }
+}

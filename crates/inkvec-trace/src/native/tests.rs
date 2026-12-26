@@ -498,12 +498,9 @@ fn linear_model(c0: [f32; 3], mids: Vec<(f64, [f32; 3])>, c1: [f32; 3], len: f64
 #[test]
 fn model_stops_and_alpha_params_read_a_profile() {
     let c = [0.2f32, 0.3, 0.4];
-    assert_eq!(model_stops(&FillModel::Flat(c)), vec![(0.0, c)]);
+    assert_eq!(FillModel::Flat(c).stops(), vec![(0.0, c)]);
     let m = linear_model([0.1; 3], vec![(0.3, c)], [0.9; 3], 10.0);
-    assert_eq!(
-        model_stops(&m),
-        vec![(0.0, [0.1; 3]), (0.3, c), (1.0, [0.9; 3])]
-    );
+    assert_eq!(m.stops(), vec![(0.0, [0.1; 3]), (0.3, c), (1.0, [0.9; 3])]);
     assert_eq!(alpha_params(&FillModel::Flat(c)), 1.0);
     assert_eq!(alpha_params(&linear_model(c, vec![], c, 1.0)), 6.0);
     assert_eq!(alpha_params(&m), 8.0);
@@ -539,7 +536,7 @@ fn a_fade_over_white_composites_each_stop_at_its_own_opacity() {
         [0.64, 0.64, 0.64],
         [0.19, 0.37, 0.91],
     ];
-    let got = model_stops(&fade.over_white());
+    let got = fade.over_white().stops();
     assert_eq!(got.len(), 3);
     for ((o, g), (wo, w)) in got.iter().zip([0.0, 0.5, 1.0].iter().zip(want)) {
         assert_eq!(o, wo);
@@ -552,10 +549,7 @@ fn a_fade_over_white_composites_each_stop_at_its_own_opacity() {
         color: FillModel::Flat([0.0; 3]),
         alpha,
     };
-    let got: Vec<f32> = model_stops(&black.over_white())
-        .iter()
-        .map(|s| s.1[0])
-        .collect();
+    let got: Vec<f32> = black.over_white().stops().iter().map(|s| s.1[0]).collect();
     assert!(
         close([got[0], got[1], got[2]], [0.8, 0.4, 0.1], 1e-6),
         "{got:?}"
@@ -614,7 +608,7 @@ fn fit_colour_stops_recovers_the_colours_a_fade_was_painted_with() {
     let (rgb, alpha) = fade_fixture();
     let model = linear_model([0.0; 3], vec![(0.5, [0.5; 3])], [1.0; 3], 10.0);
     let px: Vec<usize> = (0..33).collect();
-    let got = model_stops(&fit_colour_stops(&model, &px, &rgb, &alpha, 11));
+    let got = fit_colour_stops(&model, &px, &rgb, &alpha, 11).stops();
     for (g, want) in got.iter().zip(STOPS) {
         assert!(close(g.1, want, 2e-3), "{:?} vs {want:?}", g.1);
     }
@@ -639,7 +633,7 @@ fn a_stop_no_pixel_testifies_about_is_the_fades_mean_colour() {
     alpha.push(0.0009);
     px.push(33);
     let model = linear_model([0.0; 3], vec![(0.5, [0.5; 3])], [1.0; 3], 10.0);
-    let got = model_stops(&fit_colour_stops(&model, &px, &rgb, &alpha, 11));
+    let got = fit_colour_stops(&model, &px, &rgb, &alpha, 11).stops();
     let mean = num.map(|v| (v / den) as f32);
     assert!(close(got[2].1, mean, 1e-5), "{:?} vs {mean:?}", got[2].1);
     assert!(close(got[0].1, STOPS[0], 2e-3), "{:?}", got[0].1);
@@ -762,7 +756,7 @@ fn bands_of_one_glow_become_one_fade() {
         let a = fade.alpha.color_at(x as f64, 1.5)[0];
         assert!((a - alpha[x]).abs() < 0.01, "x={x}: {a} vs {}", alpha[x]);
     }
-    for (_, c) in model_stops(&fade.color) {
+    for (_, c) in fade.color.stops() {
         assert!(close(c, s, 0.01), "{c:?}");
     }
     assert_eq!(fills[4].model, fade.over_white());
@@ -1307,5 +1301,112 @@ fn a_thin_face_of_coverage_is_painted_its_ink_and_a_tint_or_a_solid_face_is_not(
         fills[3].model,
         FillModel::Flat(tint),
         "a face with an interior keeps its fill"
+    );
+}
+
+/// A gap the carve cut out of a paint is the clear ground, though its half-covered rim makes
+/// its median colour nearer that paint; a light detail of the same colour is not a gap.
+#[test]
+fn a_carved_gap_is_not_painted_over() {
+    let hair = [0.75f32, 0.62, 0.33];
+    let pal = Palette {
+        rgb: vec![[1.0; 3], hair],
+        colors: vec![rgb_to_oklab([1.0; 3]), rgb_to_oklab(hair)],
+        weight: vec![0.5, 0.5],
+        alpha: vec![0.0, 1.0],
+    };
+    // Four clear pixels and nine of the rim, over white.
+    let gap = [
+        0.0, 0.0, 0.0, 0.0, 0.1, 0.2, 0.3, 0.6, 0.65, 0.65, 0.7, 0.7, 0.7,
+    ];
+    let over_white = |a: &f32| hair.map(|v| 1.0 - a * (1.0 - v));
+    let mut rgb: Vec<[f32; 3]> = gap.iter().map(over_white).collect();
+    rgb.extend([[0.85, 0.77, 0.6]; 13]);
+    let alpha: Vec<f32> = gap.into_iter().chain([1.0; 13]).collect();
+    let labels: Vec<u16> = [2; 13].into_iter().chain([3; 13]).collect();
+    let mut ink = vec![0, 1, 1, 1];
+    let mixed = name_carved_paint(&labels, &rgb, &alpha, &pal, &mut ink, 2);
+    assert_eq!(ink, [0, 1, 0, 1]);
+    assert!(mixed.is_empty());
+
+    // With as many solid pixels beside it as make the whole more paint than not, the gap is
+    // cut out and the rest is painted its own colour.
+    let mut rgb = [rgb, vec![hair; 10]].concat();
+    rgb.drain(13..26);
+    let alpha: Vec<f32> = gap.into_iter().chain([1.0; 10]).collect();
+    let mut labels = vec![2u16; 23];
+    let mut ink = vec![0, 1, 1];
+    let mixed = name_carved_paint(&labels, &rgb, &alpha, &pal, &mut ink, 2);
+    assert_eq!(ink, [0, 1, 1]);
+    // Seven of its pixels are the gap's.
+    assert_eq!(mixed, [(2, 7.0 / 23.0)]);
+    let mixed: Vec<usize> = mixed.iter().map(|m| m.0).collect();
+    let mut fills = vec![gradient::flat_only([0.9; 3], 1.0); 3];
+    cut_carved_gaps(&mut labels, &rgb, &alpha, &pal, &ink, &mut fills, &mixed);
+    assert!(labels[..13].iter().all(|&l| l == 0) && labels[13..].iter().all(|&l| l == 2));
+    assert!(matches!(fills[2].model, FillModel::Flat(c) if c == hair));
+}
+
+/// A white sheet with black bars, and on it a pencil of orange and grey in a black outline that
+/// runs over the sheet's edge, as in `openmoji/1F4DD`. The rims of the bars are as grey as the
+/// grey part, so the palette takes its colour for a blend, and one half-clear pixel where the
+/// outline crosses the edge of the sheet used to become the ink of the whole part.
+#[test]
+fn a_solid_part_is_not_painted_with_the_half_clear_ink_beside_it() {
+    const GREY: [f32; 3] = [208.0 / 255.0, 207.0 / 255.0, 206.0 / 255.0];
+    const ORANGE: [f32; 3] = [244.0 / 255.0, 170.0 / 255.0, 65.0 / 255.0];
+    let (black, white) = ([0.0; 3], [1.0; 3]);
+    let paint = |x: f32, y: f32| -> Option<[f32; 3]> {
+        let bars = [(0.0, 1.13, 34.5), (11.7, 15.4, 32.0), (26.0, 28.0, 17.0)];
+        let (along, across) = (x + y - 53.0, y - x + 22.3);
+        if along.abs() < 2.4 || (along > 0.0 && across.abs() < 2.4) {
+            Some(black)
+        } else if along > 0.0 {
+            Some(if across > 0.0 { ORANGE } else { GREY })
+        } else if bars.iter().any(|b| y >= b.0 && y < b.1 && x < b.2) {
+            Some(black)
+        } else {
+            (x < 45.4).then_some(white)
+        }
+    };
+    // Each pixel is the mean of 8 by 8 points, in 8 bits, as a renderer writes it, with two
+    // clear pixels all round, as the program adds them.
+    let (width, height) = (51, 32);
+    let mut data = Vec::new();
+    for p in 0..width * height {
+        let (mut sum, mut cover) = ([0.0f32; 3], 0.0f32);
+        for q in 0..64 {
+            let at = |v: usize, sub: usize| v as f32 + (sub as f32 + 0.5) / 8.0;
+            let (x, y) = (at(p % width, q % 8) - 2.0, at(p / width, q / 8) - 2.0);
+            let inside = (0.0..47.0).contains(&x) && (0.0..28.0).contains(&y);
+            if let Some(c) = paint(x, y).filter(|_| inside) {
+                cover += 1.0;
+                (0..3).for_each(|k| sum[k] += c[k]);
+            }
+        }
+        let byte = |v: f32| (v * 255.0).round() / 255.0;
+        data.extend(sum.map(|v| byte(v / cover.max(1.0))));
+        data.push(byte(cover / 64.0));
+    }
+    let img = Rgba {
+        width,
+        height,
+        data,
+    };
+    let alpha: Vec<f32> = img.data.iter().skip(3).step_by(4).copied().collect();
+    // The program's own smallest region.
+    let opts = ColorOptions {
+        min_region: 2,
+        ..ColorOptions::default()
+    };
+    let tr = trace_color(&img, &opts, &alpha);
+    // Well inside the grey part.
+    let f = tr.labels[20 * width + 47] as usize;
+    let opacity = tr.palette.alpha[tr.face_color[f]];
+    assert!(opacity >= OPAQUE, "painted at {opacity}");
+    assert!(
+        matches!(tr.face_fill[f].model, FillModel::Flat(c) if close(c, GREY, 0.5 / 255.0)),
+        "{:?}",
+        tr.face_fill[f].model
     );
 }

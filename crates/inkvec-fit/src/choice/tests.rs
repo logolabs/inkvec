@@ -237,3 +237,65 @@ fn frame_points_are_recognised() {
         3
     ));
 }
+
+/// A disc of radius `r` px whose right side is cut flat `cut` px in, one point per px.
+fn disc_with_a_flat(r: f64, cut: f64, sigma: f64) -> Polyline {
+    let n = (std::f64::consts::TAU * r).round() as usize;
+    let pts = (0..n)
+        .map(|k| {
+            let t = std::f64::consts::TAU * k as f64 / n as f64;
+            Point::new(30.0 + (r * t.cos()).min(r - cut), 30.0 + r * t.sin())
+        })
+        .collect();
+    Polyline::new(pts, vec![sigma; n], true)
+}
+
+/// A ring has no first point: the score of its path is the same wherever its measurement
+/// begins, and not only when it happens to begin where the path does.
+#[test]
+fn a_rings_score_does_not_depend_on_where_it_begins() {
+    let cfg = FitConfig::default();
+    let mut ring = disc_with_a_flat(8.0, 0.4, 0.05);
+    let curve = crate::multimodel::optimal_multimodel(&ring, &cfg);
+    let cost = boundary_cost(&ring, &curve, &cfg);
+    for k in 1..=ring.points.len() {
+        ring.points.rotate_left(1);
+        ring.sigma.rotate_left(1);
+        assert_eq!(boundary_cost(&ring, &curve, &cfg), cost, "begun at {k}");
+    }
+}
+
+/// A flat 0.6 px deep and 10 px long is worth its numbers, more than a whole shape without
+/// it. A rounded square used to win: the path does not begin where the measurement does, and
+/// each point was held against the wrong stretch of it.
+#[test]
+fn a_disc_keeps_its_flat() {
+    let cfg = FitConfig::default();
+    let ring = disc_with_a_flat(20.0, 0.6, 0.05);
+    let fit = || crate::multimodel::optimal_multimodel(&ring, &cfg);
+    let (path, prim) = describe(&ring, &cfg, false, fit);
+    assert!(prim.is_none(), "{prim:?}");
+    assert_eq!(path.segments.len(), fit().segments.len());
+}
+
+/// A boundary along the frame is lines through the corners it passes, also when rounding has
+/// left the junction at its end beside the frame.
+#[test]
+fn a_boundary_along_the_frame_takes_its_corners() {
+    let (corner, end) = (Point::new(-0.5, 9.5), Point::new(2.25, 9.500000000000002));
+    let mut points: Vec<Point> = (6..9).map(|y| Point::new(-0.5, y as f64 + 0.5)).collect();
+    points.extend([corner, Point::new(0.5, 9.5), Point::new(1.5, 9.5), end]);
+    let run =
+        |points: Vec<Point>, closed| Polyline::new(points.clone(), vec![0.5; points.len()], closed);
+    let path = frame_lines(&run(points.clone(), false), 12, 10).expect("an open boundary");
+    assert_eq!(
+        (path.start.x, path.start.y, path.closed),
+        (-0.5, 6.5, false)
+    );
+    let lines = [Segment::Line(corner), Segment::Line(end)];
+    assert_eq!(format!("{:?}", path.segments), format!("{lines:?}"));
+    // Along one side it is one line, and a ring is the picture's rectangle: not this one's.
+    let side = frame_lines(&run(points[..3].to_vec(), false), 12, 10).expect("one side");
+    assert_eq!(side.segments.len(), 1);
+    assert!(frame_lines(&run(points, true), 12, 10).is_none());
+}

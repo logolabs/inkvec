@@ -13,11 +13,12 @@ env:
 permissions:
   contents: read
 
-# Cancel a superseded run on the same branch/PR so pushes in quick succession don't
-# queue redundant work.
+# Cancel a superseded run of a pull request, so pushes in quick succession don't queue
+# redundant work. Every commit on main runs to its end: its gate results are a point of the
+# history (.github/workflows/gate-history.yml).
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   test:
@@ -35,14 +36,14 @@ jobs:
       - run: cargo test --release --workspace
 
   gate:
-    # The 246-icon screen set under Quality and Fast at 128 px, 512 px and 512 px flattened
-    # onto white, each condition's dE00, turning and parameter ratio judged against the
-    # per-icon baseline for this platform (bench/gate/baselines/linux-x86_64.json) by a
-    # paired bootstrap non-inferiority rule; see bench/ci_gate.py. On a pull request the
-    # tracer's wall time is gated too, by timing the base commit's build and this one
-    # alternately on the same icons (`--time-ref`). Until that file is
-    # committed the gate runs the 09-19 rule against bench/gate/baseline.json. Either way
-    # the run is uploaded as `gate-baseline`, ready to commit as the Linux baseline.
+    # The 246-icon screen set in Quality and Fast at 128 px, 512 px, 512 px flattened onto white
+    # and as a small JPEG, compared icon by icon with the recorded baseline for this platform
+    # (bench/gate/baselines/linux-x86_64.json): colour, edges, smoothness, false steps, holes,
+    # and how many numbers, gradients and colours the file takes next to the artist's; see
+    # bench/ci_gate.py. Trace time is measured against another build, on the same icons at the
+    # same time: a pull request's against the commit it starts from, which can block it, and
+    # main's against the last release, for the history. The run is uploaded as `gate-baseline`,
+    # ready to commit as the Linux baseline.
     #
     # Before it, the hard-case suite (bench/cases.py) holds the set of passing cases in
     # Quality and in Fast to the sets recorded in bench/quality_budget.json (`cases:*`).
@@ -51,32 +52,78 @@ jobs:
     timeout-minutes: 75
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2        # a pull request's checkout is a merge; its first parent is main
       - uses: dtolnay/rust-toolchain@1.98.0
       - uses: Swatinem/rust-cache@v2
-      # The time reference: the pull request's base commit, built into the same target
-      # directory (dependencies are shared) before the candidate, so target/release/inkvec
-      # stays the candidate. If it cannot be built, the gate reports time without gating it.
-      - name: build the base commit (time reference)
-        if: github.event_name == 'pull_request'
+        with:
+          workspaces: |
+            .
+            bench/raster
+      - run: cargo build --release -p inkvec-cli
+      - run: cargo build --release --manifest-path bench/raster/Cargo.toml  # the gate's renderer
+      - name: which build to time against
+        id: ref
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            sha=$(git rev-parse HEAD^1)
+          else
+            git fetch --quiet --depth=1 origin "+refs/tags/v*:refs/tags/v*"
+            tag=$(git tag --list 'v*' --no-contains HEAD --sort=-version:refname | head -n 1)
+            sha=$(git rev-list -n 1 "$tag")
+          fi
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+      # Every commit of main keeps its build for the runs that are timed against it.
+      - name: keep this build
+        if: github.event_name == 'push'
+        run: mkdir -p kept && cp target/release/inkvec "kept/$GITHUB_SHA"
+      - uses: actions/cache/save@v5
+        if: github.event_name == 'push'
+        with:
+          path: kept/${{ github.sha }}
+          key: build-${{ github.sha }}
+      - uses: actions/cache/restore@v5
+        with:
+          path: kept/${{ steps.ref.outputs.sha }}
+          key: build-${{ steps.ref.outputs.sha }}
+      # If it was not kept, it is built here, into a folder of its own: cargo names what it
+      # builds by the package's place in its workspace, so in a shared folder it would take this
+      # commit's program for the other's and leave the wrong one to be judged. If it cannot be
+      # built either, time is reported and not judged.
+      - name: build the commit to time against
         continue-on-error: true
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          SHA: ${{ steps.ref.outputs.sha }}
         run: |
-          git fetch --no-tags --depth=1 origin "$BASE_SHA"
-          git worktree add --detach "$RUNNER_TEMP/base" "$BASE_SHA"
-          cargo build --release -p inkvec-cli --manifest-path "$RUNNER_TEMP/base/Cargo.toml" --target-dir target
-          cp target/release/inkvec "$RUNNER_TEMP/inkvec-base"
-          git worktree remove --force "$RUNNER_TEMP/base"
-      - run: cargo build --release -p inkvec-cli
+          if [ -x "kept/$SHA" ]; then exit 0; fi
+          git fetch --quiet --no-tags --depth=1 origin "$SHA"
+          git worktree add --quiet --detach "$RUNNER_TEMP/ref" "$SHA"
+          cargo build --release -p inkvec-cli --manifest-path "$RUNNER_TEMP/ref/Cargo.toml" \
+            --target-dir "$RUNNER_TEMP/ref-target"
+          mkdir -p kept && cp "$RUNNER_TEMP/ref-target/release/inkvec" "kept/$SHA"
       - uses: actions/setup-python@v7
         with:
           python-version: "3.11"
-      - run: pip install numpy scipy pillow scikit-image resvg_py svgelements
+      # `resvg_py` in the version whose pixels the baselines were read from. 0.6.0 draws gradients
+      # that are mixed in linear light differently.
+      - run: |
+          pip install numpy scipy pillow scikit-image resvg_py==0.5.0 svgelements
+          pip freeze > python-packages.txt
+      # What the scorer has worked out before: the artist's side of every measure, and the scores
+      # of every SVG that an earlier run scored.
+      - uses: actions/cache/restore@v5
+        id: scorer
+        with:
+          path: bench/data/_cache
+          key: scorer-${{ hashFiles('python-packages.txt', 'bench/svgeval.py', 'bench/inkvec_bench/**/*.py', 'bench/raster/Cargo.lock', 'bench/raster/src/*') }}-${{ github.sha }}
+          restore-keys: scorer-${{ hashFiles('python-packages.txt', 'bench/svgeval.py', 'bench/inkvec_bench/**/*.py', 'bench/raster/Cargo.lock', 'bench/raster/src/*') }}-
       - name: gate's own tests
         run: >-
           python -m unittest bench/tests/test_gate_stats.py bench/tests/test_ci_gate.py
           bench/tests/test_gate_scoring.py bench/tests/test_gt_diff.py bench/tests/test_design.py
-          bench/tests/test_cases_ratchet.py
+          bench/tests/test_cases_ratchet.py bench/tests/test_steps.py bench/tests/test_holes.py
+          bench/tests/test_turning.py bench/tests/test_runner.py bench/tests/test_raster.py
+          bench/tests/test_history.py
       - name: hard cases, Quality
         run: python bench/cases.py --exe target/release/inkvec --ratchet quality
       - name: hard cases, Fast
@@ -84,18 +131,23 @@ jobs:
         run: python bench/cases.py --exe target/release/inkvec --ratchet fast -- --mode fast
       - name: regression gate
         if: ${{ !cancelled() }}
-        # With a base build, trace time is gated by paired timing against it (see
-        # bench/ci_gate.py, "Trace time"); without one (pushes to main) it is reported only.
-        # Timed in CI: the opaque 512 px conditions (the input users send), 24 icons, best
-        # of 2, about 3-4 min; all eight at the defaults would take ~27 min.
+        env:
+          SHA: ${{ steps.ref.outputs.sha }}
+        # Timed on the opaque 512 px conditions, the input users send.
         run: |
-          ref=()
-          if [ -x "$RUNNER_TEMP/inkvec-base" ]; then
-            ref=(--time-ref "$RUNNER_TEMP/inkvec-base" --time-conditions quality-512ssop,fast-512ssop
-                 --time-sample 24 --time-reps 2)
+          time=()
+          if [ -x "kept/$SHA" ]; then
+            time=(--time-ref "kept/$SHA" --time-conditions quality-512ssop,fast-512ssop)
+            if [ "$GITHUB_EVENT_NAME" != pull_request ]; then time+=(--margin time=inf); fi
           fi
           python bench/ci_gate.py --exe target/release/inkvec --workers 4 \
-            --report-json gate/report.json --artifact-dir gate "${ref[@]}"
+            --report-json gate/report.json --artifact-dir gate "${time[@]}"
+      # Kept by main for everyone, and by a pull request only where main has none that fits.
+      - uses: actions/cache/save@v5
+        if: ${{ !cancelled() && (github.event_name == 'push' || !steps.scorer.outputs.cache-matched-key) }}
+        with:
+          path: bench/data/_cache
+          key: ${{ steps.scorer.outputs.cache-primary-key }}
       - uses: actions/upload-artifact@v7
         if: ${{ !cancelled() }}
         with:
@@ -116,7 +168,7 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.11"
-      - run: pip install numpy pillow scikit-image resvg_py svgelements
+      - run: pip install numpy pillow scikit-image resvg_py==0.5.0 svgelements
       - run: python bench/svgmin_gate.py --exe target/release/inkvec-svgmin
 
   quality:

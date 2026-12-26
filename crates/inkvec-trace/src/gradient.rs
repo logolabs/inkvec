@@ -107,6 +107,25 @@ const MIN_VISIBLE_CONTRAST: f64 = 1.5 / 255.0;
 /// radials on solid black). A real gradient shades most of what it covers.
 const MIN_RAMP_SUPPORT: f64 = 0.10;
 
+/// The least width of a ramp from one level colour to another, px, and that of a see-through
+/// layer's. What changes faster is an edge between two shapes, drawn over two pixels; a codec
+/// that stores chroma at half the resolution draws it over a few more. Of the 117 opaque
+/// gradients in the gate's artwork 8 are narrower than the first at 128 px and none at 512 px;
+/// 8 are narrower than the second at 400 px, and 9 of the 124 see-through ones.
+const LEAST_RAMP: (f64, f64) = (3.0, 3.0);
+const LEAST_RAMP_LOSSY: (f64, f64) = (9.0, 4.0);
+/// Least colour change of such a ramp, in one channel: below it, there is no edge to see.
+const EDGE_STEP: f32 = 8.0 / 255.0;
+
+/// [`LEAST_RAMP`] in an image with this much noise.
+fn least_ramp(sigma: f64) -> (f64, f64) {
+    if sigma > crate::coverage::NOISE_FLOOR {
+        LEAST_RAMP_LOSSY
+    } else {
+        LEAST_RAMP
+    }
+}
+
 /// Half an 8-bit quantisation step: the residual dead zone (see the module docs).
 const QUANT_HALF_STEP: f64 = 0.5 / 255.0;
 
@@ -123,7 +142,11 @@ pub enum Interp {
     Srgb,
 }
 
-const INTERPS: [Interp; 2] = [Interp::LinearRgb, Interp::Srgb];
+/// Both spaces.
+pub(crate) const INTERPS: [Interp; 2] = [Interp::LinearRgb, Interp::Srgb];
+/// SVG's own space alone, for the thousands of unions that the band merger only compares: the
+/// 9,047 gradients in the corpus's artwork are all blended in it.
+pub(crate) const PLAIN: [Interp; 1] = [Interp::Srgb];
 
 /// The fill model chosen for one region.
 #[derive(Debug, Clone, PartialEq)]
@@ -176,6 +199,13 @@ pub enum FillModel {
         /// Interior stops, as for [`FillModel::Linear`].
         mids: Vec<(f64, [f32; 3])>,
     },
+    /// See-through layers over another fill, the first lowest ([`glaze`]).
+    Glazed {
+        /// What the glazes lie over; never itself glazed.
+        base: Box<FillModel>,
+        /// At least one.
+        glazes: Vec<Glaze>,
+    },
 }
 
 /// Normalised axial coordinate of `(x, y)`: 0 at `p0`, 1 at `p1`, padded beyond.
@@ -208,6 +238,17 @@ fn radial_t(x: f64, y: f64, c: (f64, f64), r: f64, aspect: f64, angle: f64) -> f
 }
 
 impl FillModel {
+    /// Whether the fill's own ramp is blended in linear light rather than in SVG's sRGB.
+    fn in_linear_light(&self) -> bool {
+        match self {
+            FillModel::Flat(_) => false,
+            FillModel::Linear { interp, .. } | FillModel::Radial { interp, .. } => {
+                *interp == Interp::LinearRgb
+            }
+            FillModel::Glazed { base, .. } => base.in_linear_light(),
+        }
+    }
+
     /// Description length in editable numbers: the base count of the model family
     /// ([`PARAMS_FLAT`], [`PARAMS_LINEAR`], [`PARAMS_RADIAL`] or
     /// [`PARAMS_RADIAL_ELLIPTIC`]) plus [`PARAMS_STOP`] per interior stop. This is the
@@ -224,6 +265,59 @@ impl FillModel {
                 };
                 base + PARAMS_STOP * mids.len() as f64
             }
+            FillModel::Glazed { base, glazes } => {
+                base.params() + glazes.iter().map(Glaze::params).sum::<f64>()
+            }
+        }
+    }
+
+    /// The fill under any glazes: this one where it has none.
+    pub fn base(&self) -> &FillModel {
+        match self {
+            FillModel::Glazed { base, .. } => base,
+            _ => self,
+        }
+    }
+
+    /// The base's stops in order, `(offset, colour)`: one stop for a flat fill.
+    pub(crate) fn stops(&self) -> Vec<(f64, [f32; 3])> {
+        match self {
+            FillModel::Glazed { base, .. } => base.stops(),
+            FillModel::Flat(c) => vec![(0.0, *c)],
+            FillModel::Linear { c0, c1, mids, .. } | FillModel::Radial { c0, c1, mids, .. } => {
+                let mut v = vec![(0.0, *c0)];
+                v.extend(mids.iter().copied());
+                v.push((1.0, *c1));
+                v
+            }
+        }
+    }
+
+    /// Whether its colour visibly changes within less than `least` px, and is level to either
+    /// side of that: two colours with an edge between them, and no shading ([`LEAST_RAMP`]).
+    /// The second limit is for the see-through layers.
+    fn has_edge(&self, least: (f64, f64)) -> bool {
+        let across = match self.base() {
+            FillModel::Linear { p0, p1, .. } => (p1.0 - p0.0).det_hypot(p1.1 - p0.1),
+            FillModel::Radial { r, aspect, .. } => r / aspect,
+            _ => f64::INFINITY,
+        };
+        let narrow = |glaze: &Glaze| (1.0 - glaze.from) * glaze.r / glaze.aspect < least.1;
+        let seen = |a: [f32; 3], b: [f32; 3]| (0..3).any(|k| (a[k] - b[k]).abs() >= EDGE_STEP);
+        let stops = self.stops();
+        // Every ramp from where the colour starts to change to where it stops.
+        let mut ramps = stops
+            .chunk_by(|a, b| seen(a.1, b.1))
+            .filter(|r| r.len() > 1);
+        self.glazes().iter().any(narrow)
+            || ramps.any(|r| (r[r.len() - 1].0 - r[0].0) * across < least.0)
+    }
+
+    /// The see-through layers over the base, lowest first.
+    pub fn glazes(&self) -> &[Glaze] {
+        match self {
+            FillModel::Glazed { glazes, .. } => glazes,
+            _ => &[],
         }
     }
 
@@ -247,6 +341,7 @@ impl FillModel {
             } => "ellipse/srgb",
             FillModel::Radial { aspect, .. } if *aspect == 1.0 => "radial/lin",
             FillModel::Radial { .. } => "ellipse/lin",
+            FillModel::Glazed { .. } => "glazed",
         }
     }
 
@@ -282,6 +377,10 @@ impl FillModel {
                 angle,
                 ref mids,
             } => eval_stops(c0, mids, c1, radial_t(x, y, c, r, aspect, angle), interp),
+            FillModel::Glazed {
+                ref base,
+                ref glazes,
+            } => (glazes.iter()).fold(base.color_at(x, y), |c, g| g.over(c, x, y, g.sin_cos())),
         }
     }
 
@@ -300,6 +399,7 @@ impl FillModel {
             FillModel::Flat(c) => c,
             FillModel::Linear { c0, c1, .. } => mid(c0, c1),
             FillModel::Radial { c0, c1, .. } => mid(c0, c1),
+            FillModel::Glazed { ref base, .. } => base.representative(),
         }
     }
 }
@@ -603,6 +703,11 @@ fn collect_samples(
     }
 }
 
+/// Two fills this far apart at a point meet there in an edge, and not in a seam between two
+/// bands of one ramp, whose fits differ by noise (sRGB, Euclidean). 8, 16 and 30 levels gave
+/// 0.994, 0.999 and 1.004 of the colour error without the rule (29 icons, 128 px).
+const SEAM_STEP: f64 = 8.0 / 255.0;
+
 /// The pair of colours to unmix a boundary pixel at `(x, y)` between fills `a` and `b`
 /// against, and their separation (sRGB, Euclidean).
 ///
@@ -614,7 +719,12 @@ fn collect_samples(
 /// seam to within noise, so the local projection divides by nothing and the vertex
 /// jumps a pixel either way, while the band representatives straddle the seam and put
 /// it where the ramp crosses their midpoint — the quantisation threshold itself.
-/// Whichever pair separates the faces more is the better-conditioned estimator.
+///
+/// So the point's own colours are used wherever they are [`SEAM_STEP`] apart, and below that
+/// whichever pair is further apart. They used to have to be the further pair everywhere, but
+/// a long ramp's representative may be found nowhere near the point: along the ear of
+/// `noto-emoji/emoji_u1f9cf_1f3fc`, dark hair on one side and skin on the other, no pixel lay
+/// between the two representatives, and a crisp edge was fitted as if it were 2 px uncertain.
 pub fn unmix_pair(a: &FillModel, b: &FillModel, x: f64, y: f64) -> ([f32; 3], [f32; 3], f64) {
     fn sep(p: [f32; 3], q: [f32; 3]) -> f64 {
         let d = [
@@ -626,7 +736,7 @@ pub fn unmix_pair(a: &FillModel, b: &FillModel, x: f64, y: f64) -> ([f32; 3], [f
     }
     let (la, lb) = (a.color_at(x, y), b.color_at(x, y));
     let local = sep(la, lb);
-    if !a.is_gradient() && !b.is_gradient() {
+    if (!a.is_gradient() && !b.is_gradient()) || local >= SEAM_STEP {
         return (la, lb, local);
     }
     let (ra, rb) = (a.representative(), b.representative());
@@ -777,22 +887,16 @@ fn chi2_two_flats(s: &Samples, sigma: f64) -> f64 {
     acc / (sigma * sigma) * (n as f64 / m as f64)
 }
 
-/// The linear, radial and elliptic ramps for the samples in one interpolation space, in
-/// that order, with the samples' colours in that space. The radial fit (and the elliptic
-/// one it seeds) runs beside the linear one.
+/// The linear and radial ramps for the samples in one interpolation space, in that order,
+/// with the samples' colours in that space.
 fn ramp_models(s: &Samples, w: usize, space: Interp) -> (Interp, Vec<[f64; 3]>, Vec<FillModel>) {
     let cols = s.colors(space);
-    let ((radial, elliptic), linear) = rayon::join(
+    let (radial, linear) = rayon::join(
         || {
             let t_r = inkvec_core::clock::Instant::now();
             let radial = fit_radial(s, &cols, space, w);
             tick(&FIT_NS_RADIAL, t_r);
-            let t_e = inkvec_core::clock::Instant::now();
-            let elliptic = radial
-                .as_ref()
-                .and_then(|r| fit_radial_elliptic(s, &cols, space, r));
-            tick(&FIT_NS_ELLIPTIC, t_e);
-            (radial, elliptic)
+            radial
         },
         || {
             let t_l = inkvec_core::clock::Instant::now();
@@ -801,18 +905,22 @@ fn ramp_models(s: &Samples, w: usize, space: Interp) -> (Interp, Vec<[f64; 3]>, 
             linear
         },
     );
-    let cands = [linear, radial, elliptic].into_iter().flatten().collect();
+    let cands = [linear, radial].into_iter().flatten().collect();
     (space, cols, cands)
 }
 
-/// The ramp candidates of every interpolation space ([`ramp_models`], one space per entry,
-/// in [`INTERPS`] order), each space's list followed by the profile-aware radial
-/// geometries: found once for both spaces by [`profile_geometries`] on the sRGB colours,
-/// run beside the line-scored fits, and appended to each space's list with the stops
-/// refitted there ([`restop_radial`]). The line-scored candidates come first, so they win
-/// ties in `select`; the extra ones only change a region's fill where they describe it
-/// more cheaply.
-fn ramp_candidates(s: &Samples, w: usize) -> Vec<(Interp, Vec<[f64; 3]>, Vec<FillModel>)> {
+/// The ramp candidates in each of `spaces` ([`ramp_models`], one space per entry, in the
+/// order given), each space's list followed by the profile-aware circle and ellipse: found
+/// once for all spaces by [`profile_geometries`] on the sRGB colours, run beside the
+/// line-scored fits, and appended to each space's list with the stops refitted there
+/// ([`restop_radial`]). The line-scored candidates come first, so they win ties in
+/// `select`; the others only change a region's fill where they describe it more cheaply.
+/// A radial that is a linear gradient in disguise is left out ([`is_straight`]).
+fn ramp_candidates(
+    s: &Samples,
+    w: usize,
+    spaces: &[Interp],
+) -> Vec<(Interp, Vec<[f64; 3]>, Vec<FillModel>)> {
     use rayon::prelude::*;
     let (geometry, mut per_space): (Vec<FillModel>, Vec<_>) = rayon::join(
         || {
@@ -822,7 +930,7 @@ fn ramp_candidates(s: &Samples, w: usize) -> Vec<(Interp, Vec<[f64; 3]>, Vec<Fil
             found
         },
         || {
-            INTERPS
+            spaces
                 .par_iter()
                 .map(|&space| ramp_models(s, w, space))
                 .collect()
@@ -834,6 +942,7 @@ fn ramp_candidates(s: &Samples, w: usize) -> Vec<(Interp, Vec<[f64; 3]>, Vec<Fil
                 .iter()
                 .filter_map(|g| restop_radial(s, cols, *space, g)),
         );
+        cands.retain(|c| !is_straight(s, c));
     }
     per_space
 }
@@ -846,18 +955,29 @@ fn ramp_candidates(s: &Samples, w: usize) -> Vec<(Interp, Vec<[f64; 3]>, Vec<Fil
 /// steps, in order:
 ///
 /// 1. the flat fit ([`fit_flat`]), always first, so [`select`]'s tie rule prefers it;
-/// 2. an early exit when `strict` is off, the region is below [`MIN_GRADIENT_PIXELS`],
-///    or flat already costs no more than the cheapest possible gradient;
-/// 3. linear, radial and elliptical ramps in both interpolation spaces, each gated on a
+/// 2. an early exit when `strict` is off, `spaces` is empty, the region is below
+///    [`MIN_GRADIENT_PIXELS`], or flat already costs no more than the cheapest possible
+///    gradient;
+/// 3. linear, radial and elliptical ramps blended in each of `spaces`, each gated on a
 ///    visible contrast of `max(3σ, 1.5/255)` and a [`MIN_RAMP_SUPPORT`], plus their
 ///    multi-stop variants ([`fit_mid_stops`]) under the same gates;
 /// 4. the ramp-or-step test: when two flat colours ([`chi2_two_flats`]) fit better than
-///    [`BIMODAL_MARGIN`] times the best gradient's chi², every gradient is dropped.
+///    [`BIMODAL_MARGIN`] times the best gradient's chi², every gradient is dropped. Not
+///    when the caller has seen that the colour never jumps (`smooth`): there is no step
+///    then, and a ramp that is flat at both ends would be taken for one.
 ///
 /// `w` is the image width, needed to find a sample's 4-neighbours by pixel index. The
 /// work is parallel (rayon) but the output order is the serial one, so ties are broken
 /// the same way on any number of threads.
-fn fit_samples(s: &Samples, w: usize, strict: bool, sigma: f64, lambda: f64) -> Vec<FillFit> {
+fn fit_samples(
+    s: &Samples,
+    w: usize,
+    strict: bool,
+    spaces: &[Interp],
+    smooth: bool,
+    sigma: f64,
+    lambda: f64,
+) -> Vec<FillFit> {
     let sigma = if sigma > 0.0 { sigma } else { 0.5 / 255.0 };
     // A candidate and its predictions at the scored samples, scored.
     let scored = |model: FillModel, preds: &Predictions| {
@@ -882,7 +1002,7 @@ fn fit_samples(s: &Samples, w: usize, strict: bool, sigma: f64, lambda: f64) -> 
         _ => [0.0; 3],
     };
     let mut out = vec![score(flat)];
-    if !strict || s.len() < MIN_GRADIENT_PIXELS {
+    if !strict || spaces.is_empty() || s.len() < MIN_GRADIENT_PIXELS {
         return out;
     }
 
@@ -907,12 +1027,13 @@ fn fit_samples(s: &Samples, w: usize, strict: bool, sigma: f64, lambda: f64) -> 
     // the MDL below would accept them by a wide margin. (`INKVEC_MIN_CONTRAST` scaled the
     // floor so the full set could price it; the default never moved.)
     let min_contrast = (3.0 * sigma).max(MIN_VISIBLE_CONTRAST);
+    let narrowest = least_ramp(sigma);
     // Every candidate and its multi-stop variants, per interpolation space and per model, are
     // independent of one another, and the stop search is serial within one candidate: fit
     // them side by side, then take them in the order the one-at-a-time loop did, which is
     // the order `select` breaks ties in.
     use rayon::prelude::*;
-    let per_space = ramp_candidates(s, w);
+    let per_space = ramp_candidates(s, w, spaces);
     let jobs: Vec<(Interp, &[[f64; 3]], &FillModel)> = per_space
         .iter()
         .flat_map(|(space, cols, cands)| cands.iter().map(move |c| (*space, &cols[..], c)))
@@ -932,7 +1053,11 @@ fn fit_samples(s: &Samples, w: usize, strict: bool, sigma: f64, lambda: f64) -> 
             // Like a parent below the floor, it is refused before its interior stops are
             // fitted (measured that way on the gate; it also saves their fit), so a
             // light-dark-light profile whose two-stop line is flat is not tried here.
-            if contrast < min_contrast || support < MIN_RAMP_SUPPORT || imperceptible(&cand) {
+            if contrast < min_contrast
+                || support < MIN_RAMP_SUPPORT
+                || imperceptible(&cand)
+                || cand.has_edge(narrowest)
+            {
                 // Which gate refused a candidate is otherwise invisible: a region that
                 // ends up "cands 1" looks identical whether no ramp was ever tried or
                 // every ramp was thrown away here. `INKVEC_EVDBG=1`.
@@ -962,6 +1087,7 @@ fn fit_samples(s: &Samples, w: usize, strict: bool, sigma: f64, lambda: f64) -> 
                 if c >= min_contrast
                     && pm.support(flat_c, c) >= MIN_RAMP_SUPPORT
                     && !imperceptible(&m)
+                    && !m.has_edge(narrowest)
                 {
                     out.push(scored(m, &pm));
                 }
@@ -989,7 +1115,7 @@ fn fit_samples(s: &Samples, w: usize, strict: bool, sigma: f64, lambda: f64) -> 
     //
     // Where the variation genuinely is a ramp, the gradient wins this comparison and
     // nothing changes.
-    if out.len() > n_flat_only {
+    if out.len() > n_flat_only && !smooth {
         let best_grad = out[n_flat_only..]
             .iter()
             .map(|f| f.chi2)
@@ -1056,11 +1182,15 @@ pub(crate) fn fit_pixels(
     sigma: f64,
     lambda: f64,
 ) -> Vec<FillFit> {
-    fit_pixels_with_lin(rgb, None, w, h, pixels, member, evidence, sigma, lambda)
+    fit_pixels_with_lin(
+        rgb, None, w, h, pixels, member, evidence, &INTERPS, false, sigma, lambda,
+    )
 }
 
 /// [`fit_pixels`] with the image's linear decode already made ([`linear_image`] of `rgb`),
-/// for a caller fitting many regions of one image. The same fits, bit for bit.
+/// for a caller fitting many regions of one image, and with ramps blended in `spaces` only:
+/// [`INTERPS`], [`PLAIN`], or none for the flat fill alone. With `INTERPS` the same fits, bit
+/// for bit, unless the caller knows the region to be `smooth` ([`fit_samples`], step 4).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn fit_pixels_with_lin(
     rgb: &[[f32; 3]],
@@ -1070,6 +1200,8 @@ pub(crate) fn fit_pixels_with_lin(
     pixels: &[usize],
     member: impl Fn(usize) -> bool + Sync,
     evidence: impl Fn(usize) -> bool + Sync,
+    spaces: &[Interp],
+    smooth: bool,
     sigma: f64,
     lambda: f64,
 ) -> Vec<FillFit> {
@@ -1085,7 +1217,7 @@ pub(crate) fn fit_pixels_with_lin(
     if inkvec_core::env::flag("INKVEC_EVDBG") {
         let all = collect_samples(rgb, lin_image, w, h, pixels, &member, |_| true, true);
         let fits = if s.len() > 0 {
-            fit_samples(&s, w, true, sigma, lambda)
+            fit_samples(&s, w, true, spaces, smooth, sigma, lambda)
         } else {
             Vec::new()
         };
@@ -1129,14 +1261,14 @@ pub(crate) fn fit_pixels_with_lin(
         );
     }
     if s.len() > 0 {
-        return fit_samples(&s, w, true, sigma, lambda);
+        return fit_samples(&s, w, true, spaces, smooth, sigma, lambda);
     }
     let s = collect_samples(rgb, lin_image, w, h, pixels, &member, &evidence, false);
     if s.len() > 0 {
-        return fit_samples(&s, w, false, sigma, lambda);
+        return fit_samples(&s, w, false, spaces, smooth, sigma, lambda);
     }
     let s = collect_samples(rgb, lin_image, w, h, pixels, &member, |_| true, false);
-    fit_samples(&s, w, false, sigma, lambda)
+    fit_samples(&s, w, false, spaces, smooth, sigma, lambda)
 }
 
 /// Every admissible fill model for region `label`, scored; the flat model comes first.
@@ -1205,6 +1337,7 @@ mod debug;
 pub(crate) mod eval;
 mod evidence;
 mod fit;
+mod glaze;
 pub(crate) mod regions;
 mod score;
 pub use score::{imperceptible, IMPERCEPTIBLE_STOP_OKLAB};
@@ -1216,6 +1349,7 @@ pub(crate) use budget::*;
 pub use carve::{carve_residual_features, carve_residual_features_with_detail_noise};
 pub(crate) use evidence::*;
 use fit::*;
+pub use glaze::Glaze;
 use score::{ramp_support, visible_contrast, Predictions};
 pub(crate) use stops::fit_mid_stops;
 pub use svg::{fade_to_svg, fill_to_svg};

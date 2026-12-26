@@ -70,20 +70,26 @@ pub(crate) fn on(args: &crate::args::Args) -> bool {
     inkvec_core::env::switch("INKVEC_RIBBONS", args.detect_strokes)
 }
 
-/// The stage as the colour pipeline calls it, on the colour document `doc` before its
-/// strokes are added (its rings, fits, primitives, fills and transparency), the planar map
-/// and the label map. Nothing (an empty map) unless the switch is on, the trace is Quality
-/// and the output is in colour (fast mode and `--monochrome` never run it). `cfg`'s lambda
-/// is scaled by `--lambda-scale` here, as the pipeline scales it for the repair. The report
-/// line goes to stderr (unless `--quiet`).
-pub(crate) fn stage(
-    args: &crate::args::Args,
-    cfg: &FitConfig,
-    fast: bool,
-    doc: &crate::emit::ColorDoc,
-    map: &planar::PlanarMap,
-    labels: &[u16],
-) -> Ribbons {
+/// What the colour pipeline hands the stage: the map, the drawing on it before any strokes,
+/// and the label map. The fields are [`Inputs`]'s of the same names.
+#[derive(Clone, Copy)]
+pub(crate) struct Drawn<'a> {
+    pub(crate) map: &'a planar::PlanarMap,
+    pub(crate) order: &'a [FaceRings],
+    pub(crate) fitted: &'a [FittedPath],
+    pub(crate) prims: &'a [Option<PrimitiveFit>],
+    pub(crate) fills: &'a [gradient::FillFit],
+    pub(crate) clear: &'a [bool],
+    pub(crate) opacity: &'a [f32],
+    pub(crate) labels: &'a [u16],
+}
+
+/// The stage as the colour pipeline calls it. Nothing (an empty map) unless the switch is on,
+/// the trace is Quality and the output is in colour (fast mode and `--monochrome` never run
+/// it). `cfg`'s lambda is scaled by `--lambda-scale` here, as the pipeline scales it for the
+/// repair. It prints nothing: it may run beside another stage, so its report line is the
+/// caller's to write ([`Ribbons::line`]).
+pub(crate) fn stage(args: &crate::args::Args, cfg: &FitConfig, fast: bool, doc: Drawn) -> Ribbons {
     if !on(args) || fast || args.monochrome {
         return Ribbons::default();
     }
@@ -91,25 +97,21 @@ pub(crate) fn stage(
         lambda: cfg.lambda * args.lambda_scale,
         ..*cfg
     };
-    let out = choose(&Inputs {
-        map,
+    choose(&Inputs {
+        map: doc.map,
         order: doc.order,
         fitted: doc.fitted,
         prims: doc.prims,
-        fills: doc.fill_fits,
+        fills: doc.fills,
         clear: doc.clear,
         opacity: doc.opacity,
-        labels,
-        w: map.width,
-        h: map.height,
+        labels: doc.labels,
+        w: doc.map.width,
+        h: doc.map.height,
         cfg: &cfg_r,
         decimals: crate::pathdata::emit_decimals(args.precision),
         editable: args.editability,
-    });
-    if let Some(line) = &out.line {
-        crate::diag::stage(args.quiet, || line.clone());
-    }
-    out
+    })
 }
 
 /// Whether to print one line per candidate face to stderr (`INKVEC_RIBBONS_DEBUG=1`).
@@ -162,6 +164,15 @@ pub(crate) struct Ribbons {
     /// Face -> the geometry its strokes paint, for the faces beneath them to be completed
     /// under ([`crate::layers`]).
     pub(crate) shapes: BTreeMap<usize, crate::layers::StrokeShape>,
+}
+
+impl Ribbons {
+    /// The report line, on stderr unless `quiet`.
+    pub(crate) fn report(&self, quiet: bool) {
+        if let Some(line) = &self.line {
+            crate::diag::stage(quiet, || line.clone());
+        }
+    }
 }
 
 /// The geometry a ribbon's strokes paint: centrelines (a primitive centreline as its

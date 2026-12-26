@@ -6,7 +6,8 @@
 **Source:** `crates/inkvec-trace/src/color.rs` (the decisions and their constants), with the walk
 in `color/mdl.rs`, the per-colour index in `color/distinct.rs` and the representation test for rare
 candidates in `color/represent.rs`; the transparent-image mirror is `native.rs` and
-`native/palette.rs`. The fill snap that runs after the fill fit is `color/snap.rs`
+`native/palette.rs`. What a JPEG's flat patches say about its colours is `color/plateaus.rs`, and
+the fill snap that runs after the fill fit is `color/snap.rs`
 **Entry point:** `extract_palette_mdl()` (`color.rs:847-918`), which runs `mdl::extract`
 (`color/mdl.rs:117-173`)
 **Pipeline position:** first stage of the Quality colour front end. Called from
@@ -480,6 +481,34 @@ the most opaque level keeps the ink's original entry; each additional level mint
 entry sharing the same colour, weight 0 and a different `alpha`, and every pixel of the ink moves to
 the entry whose opacity is nearest its own (`color.rs:1053-1096`).
 
+### Colours a JPEG holds beyond doubt (`color/plateaus.rs`)
+
+The walk judges every colour of an image by one noise level. On a JPEG that is wrong both ways. The
+codec damages the 8 px blocks a colour step crosses and no others, so a flat patch more than
+`REACH = 8` px from any step has the artist's colour to a level, while the same ink beside a step may
+be 18 levels off. One noise level took two inks 24 levels apart in one channel for one
+(`synthetic/mosaic_grid6`), and at the same time gave one black back as `#000000`, `#000413` and
+`#0e0000`, depending on what lay beside it. (The table of damage by distance is in the module.)
+
+On an opaque lossy intake that did not come out of the restorer:
+
+1. **Plateaus** (`find`). A pixel is on a plateau when nothing within `FLAT = 3` px differs from it and
+   the nearest step (`STEP`, 6 levels between neighbours) is more than `REACH` away. Colours within
+   `SPREAD` of the commonest are one plateau; it needs `LEAST = 24` pixels. A slow gradient is flat
+   over a few pixels too, but shows the next colours as often: if the colours 3 to 4 levels away are
+   more than a tenth as common, it is a slope and no plateau.
+2. **Palette** (`mdl::extract`, `known`). The plateaus join the walk's inks: one within `SAME` (3
+   levels) of an ink takes its place, and every other is an ink of its own, however near. The codec
+   clean-up (stage 04) never takes one for a variant of another.
+3. **Settling** (`settle`), after the fills are fitted. A flat region's colour is read from its pixels
+   farthest from a step. If that is within `MOVED` (10 levels on a step, 2 out of its reach, chroma
+   counted half) of a plateau, of black or white, or of a region seen farther from a step, the region
+   takes that colour, and regions that touch and now have one colour become one.
+
+On the gate's 217 icons without gradients, as JPEGs: 750 colours instead of 967, where the artists
+used 637, 5 % less colour error and a third of the false steps. On the 29 with gradients: 667
+colours instead of 921, at 2 % more colour error. Clean images do not run it.
+
 ### One ink, one hex — snapping flat face fills (`color/snap.rs`)
 
 The palette decides the inks; the fills are decided later, per face, after band merging and the
@@ -488,7 +517,7 @@ is right for a real plateau and leaves two faces of one ink a level or two apart
 gold came out as `#b08a4a` and `#b18b4b`, and the r2-palette research counted 26 duplicate fills
 under 1 dE00 in 21 of 362 clean icons and 683 in 147 icons of their 2x Lanczos resample.
 `snap::snap_flat_fills` runs on both paths after the faces exist and before the boundary stages
-(`inkvec-trace/src/lib.rs:716-729`, `native.rs:980-993`), so sub-pixel refinement and the boundary
+(`inkvec-trace/src/lib.rs:716-729`, `native.rs:1077-1090`), so sub-pixel refinement and the boundary
 solve place the edges against the colour that is written:
 
 1. each ink's colour is the fill of its *representative face*: the flat face of that ink with the
@@ -518,6 +547,22 @@ distinctiveness term penalises adjacent regions with similar but not identical c
 palette colours come from patches, never from edge pixels. Here the same outcome is a post-fit
 choice between near-equal fitted colours, because the labels are already fixed. Fast mode writes
 every face in its ink by construction (`fast/palette.rs`).
+
+### A solid face gets a solid ink (`native.rs`)
+
+On an image with transparency an ink has an opacity, and a face is written at its ink's. The palette
+leaves out a colour that is mostly found in blends (less than `BLEND_INTERIOR_FRACTION` of its pixels
+inside an area of it), and a small grey area among black outlines fails that, since every outline has
+a rim of the same grey. Its pixels then go to the nearest ink there is, which can be a half-clear one:
+in `openmoji/1F4DD` at 128 px a single pixel of the pencil's rim became an ink by claiming the grey
+beside it, and the ferrule, solid `#d0cfce`, was written as `#cecdcc` at 52 % opacity.
+
+So once the faces are known, and before the fills are snapped, `give_solid_faces_solid_ink` looks well
+inside each flat face of a see-through ink. If the pixels there are solid (`SOLID_SHARE`), the face
+takes their median colour and an opaque ink of it, a new one if the palette has none. In 1,652
+pictures 40 such faces hold a solid pixel inside, and 38 are solid throughout. The colour error of
+those pictures falls by up to two thirds (`openmoji/1F4DD` 0.048 to 0.016), and none is written
+see-through any more.
 
 ## Measuring palette changes on resampled input (`bench/resampled_eval.py`)
 
@@ -689,7 +734,9 @@ Since the settings cleanup (CHANGELOG, 0.2.0, *Changed*) the engine reads its en
   and on two of the 12 dots the gradient stage explains them with a radial gradient ending in the
   rim colour (`#bc934e`). The input really is brighter there; whether a flat dot would be the better
   description is a question for the fill fit, not the palette.
-- **Real inks inside the soft floor (measured, not shipped).** On a soft intake
+- **Real inks inside the soft floor (measured, not shipped; since solved another way).** Plateaus
+  (above) now give the mosaic its fills back without letting noto-emoji's shading in. What follows
+  is the earlier attempt. On a soft intake
   `SOFT_SAME_INK_DE00` folds every candidate within 5 dE00 of an accepted ink, and so folds real
   neighbouring inks too: on `synthetic/mosaic_grid6` (`web` tier) eleven of 37 fills lie 3.2-4.9
   dE00 from a neighbour. A rule that held such a candidate to the clean floor (`SAME_INK_DE00`)
@@ -727,6 +774,4 @@ Since the settings cleanup (CHANGELOG, 0.2.0, *Changed*) the engine reads its en
   faces already there read 8-12. The fit prices every boundary point with one image-wide noise,
   4.88 levels on this icon, while the codec's error at the edge pixel is 4.5 levels of luma and
   6.5 of chroma (`docs/theory/noise.md`), about 9-12 levels in RGB across a hue edge of about 23:
-  the fitter is chasing the chroma's bleed. **Retry this rule unchanged** once the boundary
-  chain's per-edge noise and its noise fold (which wait on the representation chain's robust
-  fitter) are in: the measurement above is the one to repeat.
+  the fitter is chasing the chroma's bleed.

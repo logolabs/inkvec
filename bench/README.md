@@ -17,90 +17,118 @@ falsifiable.
 ## Regression gate
 
 ```bash
-python bench/ci_gate.py --exe target/release/inkvec
-python bench/ci_gate.py --exe target/release/inkvec --conditions quality-512ss,fast-512ss  # a subset
-python bench/ci_gate.py --exe target/release/inkvec --sample 0.25    # a quick read, never a verdict
-python bench/ci_gate.py --exe target/release/inkvec --write-baseline   # re-baseline: a decision
-python bench/ci_gate.py --exe target/release/inkvec --bypass-gate "reason"  # explicit, justified override
-python bench/ci_gate.py --exe target/release/inkvec --time-ref ../main/target/release/inkvec  # gate trace time vs main
-python tools/prepush.py --gate                                       # build, hard cases, gate
+python bench/ci_gate.py --exe target/release/inkvec                      # everything CI judges but time
+python bench/ci_gate.py --exe NEW --time-ref MAIN                        # ... and time, against another build
+python bench/ci_gate.py --exe NEW --against OLD --conditions quality-web,quality-128ss   # while working
+python bench/ci_gate.py --exe target/release/inkvec --sample 0.25        # a quick read, never a verdict
+python bench/ci_gate.py --exe target/release/inkvec --write-baseline     # re-baseline: a decision
+python bench/ci_gate.py --exe target/release/inkvec --bypass-gate "reason"   # explicit, justified override
+python tools/prepush.py --gate                                           # build, hard cases, gate
 ```
 
-Scores the committed 246-icon screen set (under `bench/data`, so this runs from a bare
-checkout) under eight conditions: Quality and Fast, each at 128 px (`128ss`), 512 px
-(`512ss`), 512 px flattened onto white (`512ssop`, an opaque logo) and `web`, the logo as it
-usually reaches a tracer: on white, resized to 400 px (bicubic) and saved as a JPEG at
-quality 80 with 4:2:0 chroma (`bench/build_web_tier.py`; the JPEG files are committed, so
-every machine reads the same bytes). The first three are exact renders; `web` carries the
-blur, ringing, block artefacts and half-resolution colour of real inputs. Each condition's
-four gated axes are compared icon by icon with the per-platform baseline
-`bench/gate/baselines/<os>-<arch>.json`:
+Traces and scores the committed 246-icon screen set (under `bench/data`, so this runs from a bare
+checkout) under eight conditions: Quality and Fast, each at 128 px (`128ss`), 512 px (`512ss`),
+512 px flattened onto white (`512ssop`, an opaque logo) and `web`, the logo as it usually reaches a
+tracer: on white, resized to 400 px and saved as a JPEG at quality 80 with half-resolution colour
+(`bench/build_web_tier.py`; the files are committed, so every machine reads the same bytes).
 
-| axis | aggregate | margin at the one-sided 95 % upper bound |
+### What it measures
+
+One table in `bench/gate_axes.py` (`AXES`) holds every measure, its margin and what it says. Lower
+is better on all that block, and the artist's own file reads 0 on every one of them: the gate
+measures how far a trace is from what the artist made.
+
+| measure | distance from the artist's file in | a change may not raise it by |
 |---|---|---|
-| dE00 (colour error vs. the artist's file) | family-macro mean | 1 % |
-| turning gap (distance from the artist's control-polygon turning, per canvas side; `ci_gate.with_gaps`, `inkvec_bench/turning.py`) | family-macro mean | 2 % |
-| parameter gap (absolute log of parameters over the artist's: twice and half the artist's count are equally far) | family-macro mean | 3 % |
-| geom (mean edge displacement from the artist's file, input px; `inkvec_bench/geomatch.py`) | family-macro mean | 2 % |
-| time (tracer wall time, candidate / reference, only with `--time-ref`: both builds timed alternately on 40 sampled icons in the same run, best of 3, one thread) | family-macro geometric mean | 25 % Quality, 40 % Fast |
+| `de00` | colour, over the picture (CIEDE2000) | 1 % |
+| `geom` | where the edges are, in input pixels (`inkvec_bench/geomatch.py`) | 2 % |
+| `turning_gap` | how much the outlines turn: wobblier and flatter are both worse (`turning.py`) | 2 % |
+| `ratio_gap` | how many coordinates the file holds, as a ratio | 3 % |
+| `gradient_gap` | how many gradients, as a ratio | 5 % |
+| `colour_gap` | which colours: the share that only one of the two files has (`design.palette_gap`) | 5 % |
+| `steps` | shading: false steps where the artist's is smooth (`steps.py`) | 5 % |
+| `holes` | solid parts: page showing through them, paint on the empty page (`holes.py`) | 5 % |
+| `time` | (the tracer's CPU time against the build of `--time-ref`) | 25 %, 40 % in Fast; twice that in any one family |
+| `stop_gap`, `element_gap`, `byte_gap` | gradient stops, elements, file size, as ratios | shown only |
+| `turning`, `ratio`, `self_res`, `geom_far`, seconds, memory | (raw numbers, for reading a change) | shown only |
 
-Without `--time-ref` the time axis is reported against the baseline's recorded times but
-never gated: times from another session drift with machine load (a build read +130 % slower
-in Fast across sessions where paired timing read +1.4 %). See "Trace time" in
-`bench/ci_gate.py`.
+`geom` draws both files flat, without anti-aliasing, at four times the input's size, gives every
+pixel the nearest of the artist's colours, and divides the area where they disagree by the length of
+the artist's edges: an edge moved by `d` reads `d` in any colour, where colour error reads the
+contrast as much as the displacement (`bench/theory/geom_calibration.py`).
 
-`geom` compares the trace with the artist's file as geometry: both drawn flat (no
-anti-aliasing) at four times the input's size, every pixel given the nearest of the
-artist's colours, and the area where they disagree divided by the length of the artist's
-edges. That is the mean distance between the two files' edges: an edge moved by `δ` reads
-`δ` in any colour, where dE00 reads the colour contrast as much as the displacement
-(`bench/theory/geom_calibration.py`: a disc grown by 0.1 px reads geom 0.097 in dark red
-and in pale grey, dE00 0.021 and 0.0018). `geom_far`, the part of it more than an input
-pixel from any artist edge (missing or extra features), and `self_res` are reported.
+The last four that block joined on 2026-12-25, each for a defect that had passed everything before it.
+`steps` looks at how fast the colour changes: a gradient that comes back as strips is within a few grey
+levels of right everywhere, so the colour error hardly moves, and `geom` compares a few flat colours.
+`holes` looks at coverage: every other measure sees the file on a white page, where a hole in a white
+shape does not show, nor a shape drawn half see-through in a colour that comes out right over white. A
+trace of an opaque picture or a JPEG holds a page of its own, which is taken away first, so that the
+cracks between shapes show. `gradient_gap` and `colour_gap` look at what the file is made of: a flat
+emoji that comes back with eight gradients, or one black that comes back as three, looks almost right
+and is not what the artist drew.
 
-The change of each aggregate gets a paired, family-stratified bootstrap interval
-(`bench/gate_stats.py`). The gate passes an axis when the interval's one-sided upper bound
-is below the margin, or, where the 246 icons cannot resolve the margin (a broad edit at
-512 px), below the minimum detectable effect; that pass is reported as `within-noise`.
-There is no "inconclusive" verdict: the margin is floored at what the set can detect, so a
-change fails only when it is worse by more than the margin and the set can see it. Icons whose SVG is
-byte-identical to the baseline's keep its numbers, and are not scored again at all: the gate
-hashes each SVG as soon as it is traced and skips the renders when the hash is the baseline's
-(`--rescore` scores them anyway, to check the scorer). A baseline moves only by
-`--write-baseline` or, locally, on a demonstrable gain. Until a platform's baseline file is
-committed, the gate falls back to the old scalar rule against `bench/gate/baseline.json`
-on quality-128ss. CI uploads every run as the `gate-baseline` artifact, in the format to
-commit. The scorer is a pure function of the SVGs: the reference renders are the same
-8-bit images whether the cache is warm or cold.
+### What blocks a change
+
+1. **The set.** The change of every measure gets a paired, family-stratified bootstrap interval
+   (`bench/gate_stats.py`), and passes when its one-sided 95 % upper bound is below the margin, or,
+   where 246 icons cannot resolve that margin (a broad edit at 512 px), below the smallest change
+   they can: such a pass is marked `within-noise`. Where the baseline is almost perfect 5 % of it is
+   nothing, so a rise smaller than the measure's `slack` never blocks; one false gradient on one flat
+   icon is more than that.
+2. **One spoilt picture.** An icon whose colour error doubles, and rises by 0.1, fails the gate by
+   itself: the set's mean holds it down to one 246th.
+3. **One cluttered file.** So does one with more than twice the artist's gradients or shapes and
+   two more, where the baseline had far fewer. (Shapes, not elements: twenty holes are twenty shapes
+   whether one path cuts them out or twenty rectangles lie on top.)
+4. **An icon that no longer traces**, or whose trace cannot be read.
+5. **Time**, of the set and of each family of icons.
+
+Every run also names the icons that got worse, the families that did, the slowest icons and the
+largest memory, and prints what the files are made of beside the artists' (`gate_report.py`).
+
+The baseline is one file per platform, `bench/gate/baselines/<os>-<arch>.json`: every icon's numbers
+and the hash of its SVG. It moves only by `--write-baseline` or, locally, on a demonstrable gain. A
+measure that a platform's baseline was recorded before is not judged there until it is recorded
+again; today that is the last four, on Windows. CI uploads every run as the `gate-baseline` artifact,
+in the format to commit.
+
+### What it does not see
+
+Pictures over 512 px or under 128 px (small logos), `--mode balanced` and one-colour tracing; damage
+other than one kind of JPEG (rescaled screenshots, palette PNGs, photographs: `bench/resampled_eval.py`,
+`bench/cases.py`); how renderers other than resvg draw the file; and whether two platforms write the
+same bytes (the contract tests in `cargo test`).
 
 ### What a run costs
 
-Each condition's console line says where the CPU went, per icon: the tracer, the gate's
-signals and the design battery (below), and how many icons were byte-identical to the
-baseline. What the artist's file contributes is computed once and kept in
-`bench/data/_cache`, keyed by the file's hash and the renderer's and libraries' versions:
-the 1024 px reference render (`gt1024/`), the artist's side of `geom` (`geomatch/`: the
-flat render's palette, labels, edge length and near-edge mask, at each size and page) and
-its design profile (`design/`). dE00 converts and compares only the sampled pixels where
-the two renders differ (a pixel equal in both has a CIEDE2000 of exactly 0), and the flat
-renders are labelled run by run; both give bit-identical numbers. One process pool serves
-every condition. On the full set (246 icons, `--workers 2`, CPU per icon):
+Seconds of CPU per icon, on the machine of 2026-12-25:
 
-| condition | before | every icon scored, cold cache | every icon scored, warm cache | a normal run against the baseline |
-|---|---|---|---|---|
-| quality-512ssop | 3.99 s | 2.84 s | 2.15 s | 1.43 s (246 identical) |
-| fast-web | 1.75 s | 1.03 s | 0.64 s | 0.35 s (133 identical) |
-| quality-web | 3.0 s (30-icon sample) | | | 1.53 s (246 identical) |
+| condition | trace | score, if the SVG is new |
+|---|---|---|
+| Quality, 128 px / 512 px / 512 px opaque / JPEG | 0.36 / 1.34 / 1.26 / 1.00 | 0.15 / 0.24 / 0.26 / 0.20 |
+| Fast, the same | 0.01 / 0.03 / 0.04 / 0.04 | 0.14 / 0.24 / 0.24 / 0.23 |
 
-The tracer itself is 1.41 s of quality-512ssop's and 0.05 s of fast-web's; the gate's own
-scoring of a changed 512 px icon fell from 2.58 to 0.72 s (the artist's flat render and
-labels, about 1.1 s, now come off the cache; labelling the trace's flat render 0.47 to
-0.04 s; dE00 0.14 to about 0.04 s), and the design battery adds about 10 ms. Every gate
-number is unchanged, bit for bit: run old and new on the same binary (2026-10-10, both
-conditions above, cold and warm), all 246 per-icon rows, every summary and every verdict
-were identical. What is left is the tracer, and the resvg renders of the trace (its flat
-render at four times the input's size is about 0.4 s at 512 px, most of it the PNG
-encoding `resvg_py` does on the way out, which it offers no way around).
+All eight conditions took 9 minutes on four cores, with `--time-ref` (so every icon traced by two
+builds) and 42 % of the SVGs new. Scoring one took 0.5 to 1.1 s before that day's rewrite.
+
+What it does not do twice: an icon whose SVG was scored before, by the baseline or by an earlier run
+on this machine, takes the numbers it had then (`svgeval.SeenScores`; `--rescore` scores it anyway,
+to check the scorer), and what the artist's file contributes is kept in `bench/data/_cache`. The
+trace is drawn by a small resvg program of the bench's own (`bench/raster`, built on first use), which
+hands over the pixels instead of a PNG; without Rust the gate falls back to `resvg_py`, slower and
+with the same numbers. The scorer is a pure function of the SVG, the artist's file and the raster.
+
+### Every commit and release, over time
+
+The gate says whether one change is worse by more than it may be. It does not say where ten changes
+that each passed have led. So CI keeps one record of every measure for each commit of `main` and each
+release, per condition and per family of icons, and a page of the documentation site draws them:
+[Quality history](https://logolabs.github.io/inkvec/history/). `bench/history.py` says where the
+records are kept and how to draw them from a file of your own:
+
+```bash
+python bench/history.py page --out history.html
+```
 
 ## Human statistics: how a trace is drawn
 

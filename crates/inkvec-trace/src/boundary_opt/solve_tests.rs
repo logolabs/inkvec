@@ -53,6 +53,7 @@ fn problem_alpha<'a>(
         head: vec![-1; w * h],
         vhead: vec![-1; h],
         touched: Vec::new(),
+        cells: band::Cells::new(w, h),
         spare: Vec::new(),
         scratch: Scratch::default(),
         alpha,

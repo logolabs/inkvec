@@ -32,7 +32,7 @@ fn the_codec_tinted_blacks_are_black_and_a_mosaic_neighbour_is_not() {
         hex(0xd3, 0x5c, 0x45),
     ];
     let weight = [0.05, 0.04, 0.03, 0.01, 0.1, 0.02, 0.2, 0.2];
-    let to = variant_map(&palette(&inks, &weight));
+    let to = variant_map(&palette(&inks, &weight), 0);
     // Black, the heaviest of the four, takes the three tints (2.7 to 5.9 levels from it).
     assert_eq!(&to[..4], &[0, 0, 0, 0]);
     for i in 4..inks.len() {
@@ -47,7 +47,7 @@ fn a_variant_maps_to_the_heaviest_ink_never_through_another_variant() {
     let a = hex(0x40, 0x40, 0x40);
     let b = hex(0x46, 0x46, 0x46);
     let c = hex(0x4c, 0x4c, 0x4c);
-    let to = variant_map(&palette(&[a, b, c], &[0.5, 0.3, 0.2]));
+    let to = variant_map(&palette(&[a, b, c], &[0.5, 0.3, 0.2]), 0);
     assert_eq!(to, vec![0, 0, 2]);
 }
 
@@ -82,8 +82,63 @@ fn a_halo_goes_and_a_strip_of_ink_between_the_same_two_inks_stays() {
             height: h,
             data: vec![1.0; 4 * w * h],
         };
-        clean_labels(&mut labels, &img, &rgb, &pal, None);
+        clean_labels(&mut labels, &img, &rgb, &pal, 0, None);
         let band = labels.iter().filter(|&&l| l == 2).count();
         assert_eq!(band > 0, kept, "width {width}");
+    }
+}
+
+/// What a codec that keeps brightness and blurs colour over `blur` px makes of `labels` in
+/// `inks`, 8-bit.
+fn chroma_blurred(labels: &[u16], w: usize, inks: &[[f32; 3]], blur: usize) -> Vec<[f32; 3]> {
+    let h = labels.len() / w;
+    let ycc: Vec<[f32; 3]> = inks
+        .iter()
+        .map(|c| faces::halos_ycc([c[0], c[1], c[2], 1.0]))
+        .collect();
+    (0..labels.len())
+        .map(|p| {
+            let (x, y) = (p % w, p / w);
+            let (mut sum, mut n) = ([0.0f32; 2], 0.0);
+            for v in y.saturating_sub(blur)..=(y + blur).min(h - 1) {
+                for u in x.saturating_sub(blur)..=(x + blur).min(w - 1) {
+                    let c = ycc[labels[v * w + u] as usize];
+                    sum = [sum[0] + c[1], sum[1] + c[2]];
+                    n += 1.0;
+                }
+            }
+            let (y, cb, cr) = (ycc[labels[p] as usize][0], sum[0] / n, sum[1] / n);
+            let rgb = [
+                y + 1.402 * cr,
+                y - 0.344_136 * cb - 0.714_136 * cr,
+                y + 1.772 * cb,
+            ];
+            rgb.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() / 255.0)
+        })
+        .collect()
+}
+
+/// A sharp tip whose colour the codec spread over what is around it, cut short by the passes
+/// before (`synthetic/prim_star5` lost 4 px of every tip): it goes to where the brightness
+/// changes, and no farther. Two inks of one brightness say nothing, and stay as they were.
+#[test]
+fn a_border_is_where_the_brightness_changes() {
+    let (w, h) = (64usize, 24usize);
+    let wedge = |p: usize| {
+        let (x, y) = ((p % w) as f32, (p / w) as f32);
+        (y - 12.0).abs() <= 4.0 * (1.0 - x / 58.0)
+    };
+    let truth: Vec<u16> = (0..w * h).map(|p| u16::from(wedge(p))).collect();
+    let short: Vec<u16> = (0..w * h)
+        .map(|p| u16::from(wedge(p) && p % w < 55))
+        .collect();
+    let bright = [hex(255, 255, 255), hex(0xe0, 0xa0, 0x20)];
+    let even = [hex(200, 60, 60), hex(60, 119, 119)];
+    for (inks, want) in [(bright, &truth), (even, &short)] {
+        let rgb = chroma_blurred(&truth, w, &inks, 3);
+        let mut labels = short.clone();
+        border_by_brightness(&mut labels, &rgb, &palette(&inks, &[0.7, 0.3]), w, h);
+        let wrong = labels.iter().zip(want).filter(|(a, b)| a != b).count();
+        assert_eq!(wrong, 0, "{inks:?}");
     }
 }

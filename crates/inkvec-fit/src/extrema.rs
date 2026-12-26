@@ -111,7 +111,7 @@ const MIN_INTERIOR: usize = 2;
 /// How many candidate nodes ahead one span may reach in the search.
 const MAX_REACH: usize = 8;
 /// A path node with no measured point within this distance (px) is not mapped, and the
-/// path is left alone.
+/// path is left alone. Nor does the refinement take a node further than this from one.
 const FAR_PX: f64 = 3.0;
 /// Rounds of the node refinement.
 const REFINE_ROUNDS: usize = 3;
@@ -831,7 +831,9 @@ fn shortest_chain(poly: &Polyline, nodes: &[Node], prices: &Prices) -> Option<Ve
 
 /// Move each interior node (and turn one the convention does not anchor) to where its two
 /// spans fit best: a compass search on the subsampled residual of the two cubics. A node
-/// keeps at least [`MIN_INTERIOR`] measured points on either side.
+/// keeps at least [`MIN_INTERIOR`] measured points on either side, and one of those between
+/// within [`FAR_PX`], or no further than when it came. Without that bound a node at a sharp tip
+/// left the image: past the tip the residual falls for ever, by ever less.
 fn refine_nodes(poly: &Polyline, nodes: &mut [Node], cyclic: bool, lambda: f64) {
     let c = nodes.len();
     if c < 3 {
@@ -855,6 +857,8 @@ fn refine_nodes(poly: &Polyline, nodes: &mut [Node], cyclic: bool, lambda: f64) 
             if !cur.is_finite() || hi < lo {
                 continue;
             }
+            let off = |nd: &Node| poly.points[nd.u % poly.len()].dist(nd.p);
+            let reach = off(&nodes[k]).max(FAR_PX);
             for step in REFINE_STEPS {
                 let turn = if nodes[k].anchored {
                     0.0
@@ -884,7 +888,11 @@ fn refine_nodes(poly: &Polyline, nodes: &mut [Node], cyclic: bool, lambda: f64) 
                             y: s * saved.t.x + co * saved.t.y,
                         };
                         nodes[k].u = nearest_index(poly, nodes[k].p, lo, hi);
-                        let v = pair(nodes, k);
+                        let v = if off(&nodes[k]) <= reach {
+                            pair(nodes, k)
+                        } else {
+                            f64::INFINITY
+                        };
                         if v < cur - 1e-9 {
                             cur = v;
                             improved = true;

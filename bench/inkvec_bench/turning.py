@@ -124,6 +124,10 @@ def _shape_d(tag: str) -> str:
                     if isinstance(e, Shape) and not isinstance(e, SVG))
 
 
+#: A sheet of fill in a clipped group: its own outline is never seen.
+SHEET = re.compile(r"(<g\s[^>]*clip-path=[^>]*>)((?:<rect\s[^>]*/>)+)(?=</g>)")
+
+
 def turning(svg: str) -> float:
     """Total absolute turning of every outline's control polygon per unit of its length:
     every `<path d>`, and every `<rect>`, `<circle>`, `<ellipse>`, `<polygon>` and
@@ -133,6 +137,7 @@ def turning(svg: str) -> float:
     and circles of the 512 px screen set into primitives, +0.96 % on `d` alone, -0.05 % read
     whole)."""
     total_turn = total_len = 0.0
+    svg = SHEET.sub(r"\1", svg)
     ds = D_ATTR.findall(svg) + [_shape_d(m.group(0)) for m in SHAPE.finditer(svg)]
     for d in ds:
         for pts, closed in _polygons(d):

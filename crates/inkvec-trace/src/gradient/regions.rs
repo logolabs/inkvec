@@ -33,7 +33,7 @@ pub(crate) const RAMP_STEP_DE00: f32 = 15.0;
 /// at least one of the two pixel pairs across it steps half the contrast or more.
 const SMOOTH_STEP: f32 = 3.0;
 
-/// Fraction of a seam's pixel pairs that must be smooth steps for the seam to be one
+/// Fraction of a seam's pixel pairs that must be calm ones for the seam to be one
 /// inside a region (was `INKVEC_SMOOTH_FRACTION`).
 const SMOOTH_FRACTION: f64 = 0.5;
 
@@ -99,6 +99,11 @@ pub(crate) fn is_smooth(
 ) -> bool {
     let shared = adj[a].get(&(b as u32)).copied().unwrap_or(0);
     let calm = smooth[a].get(&(b as u32)).copied().unwrap_or(0);
+    mostly_calm(calm, shared)
+}
+
+/// Whether `calm` of a seam's `shared` pixel pairs are enough for it to lie inside a region.
+pub(crate) fn mostly_calm(calm: u32, shared: u32) -> bool {
     shared > 0 && calm as f64 >= SMOOTH_FRACTION * shared as f64
 }
 

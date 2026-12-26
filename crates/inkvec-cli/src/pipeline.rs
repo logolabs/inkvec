@@ -31,13 +31,18 @@ use crate::uncertainty;
 use crate::units::{content_scale, in_content_units};
 use inkvec_core::Point;
 use inkvec_fit::{
-    adjust_vertices, choice, curves::Segment, multimodel, optimal_polygon,
-    primitives::PrimitiveFit, FitConfig, FittedPath, Segmentation,
+    adjust_vertices, choice,
+    curves::Segment,
+    multimodel, optimal_polygon,
+    primitives::{primitive_outline, PrimitiveFit, PrimitiveKind, PARAMS_RECT},
+    FitConfig, FittedPath, Segmentation,
 };
 use inkvec_trace::{gradient, planar, regroup, trace_bilevel, ColorOptions, TraceOptions};
 
 mod demote;
+mod refit;
 use demote::demote_imperceptible_gradient;
+use refit::{refit_beside_strokes, Scene};
 
 /// The bilevel pipeline (`--bilevel`): the image thresholded to ink and paper, each
 /// contour fitted with straight lines only, and written as one even-odd black path.
@@ -342,8 +347,10 @@ impl std::error::Error for Stop {}
 /// 4. [`apply_mirrors`] -- mirrored boundary pairs made to agree exactly.
 /// 5. [`final_fills`] -- each face's fill model, imperceptible gradients demoted to flat.
 /// 6. [`face_transparency`] -- what the emitter needs to know about alpha, per face.
-/// 7. `--editability` passes and `--monochrome`, when asked for.
-/// 8. [`write_colour`] -- the document, flat or with translucent layers.
+/// 7. [`refit_to_pixels`] -- the drawing's numbers moved to where it renders closest to the
+///    image, and its pieces changed where the pixels are worth it (Quality).
+/// 8. `--editability` passes and `--monochrome`, when asked for.
+/// 9. [`write_colour`] -- the document, flat or with translucent layers.
 ///
 /// `img` is the raster that was traced (already matted when it had transparency, with the
 /// true alphas in `alpha_src`); `cfg` the fit configuration from [`crate::units::fit_config`].
@@ -356,23 +363,14 @@ fn finish_color(
     traced: inkvec_trace::ColorTrace,
 ) -> Result<(String, Vec<String>), Stop> {
     let (w, h) = (img.width, img.height);
-    if let Some(stop) = dump_map(&traced, w, h) {
-        return Err(stop);
-    }
-    if traced.palette.len() <= 1 {
-        diag::warn(|| "warning: nothing to trace -- the image is a single flat colour".into());
-        if args.strict {
-            return Err(Stop::FlatInput);
-        }
-    }
+    dump_map(&traced, w, h)?;
+    refuse_flat(args, &traced)?;
     let mut sw = inkvec_trace::Stopwatch::start();
     inkvec_core::progress::begin("fit_dp");
     // Moved out, not cloned: nothing reads `traced.labels` again (the trace is taken apart
     // field by field below), and a 2048 px image's labels are 8 MB (1.28 ms to copy).
     let traced_labels = traced.labels;
-    let boundary_report = traced.boundary_opt;
     let symmetry = traced.symmetry;
-    let symmetrised = traced.symmetrised;
     let map = traced.map;
     let pal = traced.palette;
     let face_color = traced.face_color;
@@ -394,9 +392,6 @@ fn finish_color(
     let mirrored_fits = apply_mirrors(&symmetry, &mut fitted, &mut prims);
     let fills = final_fills(face_fill, &face_color, &pal, args.no_gradients);
     sw.mark("fills");
-    inkvec_core::progress::begin("emit");
-
-    let layers = alpha::recover_layers(args, &map, &face_color, &fills, &pal, &traced_labels);
     let alpha = face_transparency(
         img,
         args,
@@ -406,6 +401,23 @@ fn finish_color(
         &traced_labels,
         &traced.face_fade,
     );
+    let scene = Scene {
+        map: &map,
+        symmetry: &symmetry,
+        fills: &fills,
+        alpha: alpha_src.zip(traced.face_alpha.as_deref()),
+        order: &order,
+        clear: &alpha.clear,
+        opacity: &alpha.opacity,
+        labels: &traced_labels,
+    };
+    let ribbons = traced.refit.then(|| {
+        let drawing = (&mut fitted, &mut prims);
+        refit_beside_strokes((img, args, cfg), &scene, drawing, &mut sw)
+    });
+    inkvec_core::progress::begin("emit");
+
+    let layers = alpha::recover_layers(args, &map, &face_color, &fills, &pal, &traced_labels);
 
     // Editability mode: post-fit structure passes, each edit priced by MDL (editable::price).
     if args.editability {
@@ -430,18 +442,10 @@ fn finish_color(
         h,
         evidence: crate::harmonize::Evidence::kept(&polys, &lambda_scales, cfg),
     };
-    // Stroke detection (on by default, `--no-detect-strokes` off): stroke-drawn faces written as strokes.
-    let ribbons = crate::ribbons::stage(args, cfg, fast, &doc, &map, &traced_labels);
+    let ribbons = ribbons.unwrap_or_else(|| scene.strokes(args, cfg, (&fitted, &prims)));
+    ribbons.report(args.quiet);
     let doc = doc.with_ribbons(&ribbons);
-    // Monochrome: the ink faces as one black shape, from the same fitted edges. It replaces
-    // the colour document, and with it the layer form, which only ever repaints colours.
-    let (svg, mono_line) = if args.monochrome {
-        let (svg, line) = monochrome(&doc, &map, &traced_labels, args);
-        (svg, Some(line))
-    } else {
-        let opts = emit_options(args, fast);
-        (write_colour(&doc, &opts, &map, layers, args.quiet), None)
-    };
+    let (svg, mono_line) = write_document(&doc, &map, &traced_labels, layers, args, fast);
     sw.mark("emit");
     write_uncertainty(args, &svg, &map);
 
@@ -455,9 +459,9 @@ fn finish_color(
             gradients: gradient_count(&fills),
             edges: map.edges.len(),
             primitives: prims.iter().filter(|p| p.is_some()).count(),
-            boundary: boundary_report.as_ref(),
+            boundary: traced.boundary_opt.as_ref(),
             symmetry: &symmetry,
-            symmetrised,
+            symmetrised: traced.symmetrised,
             mirrored_fits,
             repaired,
             n_line,
@@ -466,6 +470,38 @@ fn finish_color(
         },
     );
     Ok((svg, report))
+}
+
+/// The document's SVG, and what `--monochrome` has to report.
+///
+/// Monochrome: the ink faces as one black shape, from the same fitted edges. It replaces the
+/// colour document, and with it the layer form, which only ever repaints colours.
+fn write_document(
+    doc: &ColorDoc,
+    map: &planar::PlanarMap,
+    labels: &[u16],
+    layers: Option<inkvec_trace::alpha::AlphaAnalysis>,
+    args: &Args,
+    fast: bool,
+) -> (String, Option<String>) {
+    if args.monochrome {
+        let (svg, line) = monochrome(doc, map, labels, args);
+        (svg, Some(line))
+    } else {
+        let opts = emit_options(args, fast);
+        (write_colour(doc, &opts, map, layers, args.quiet), None)
+    }
+}
+
+/// Warn about an image of one flat colour, or stop there under `--strict`.
+fn refuse_flat(args: &Args, traced: &inkvec_trace::ColorTrace) -> Result<(), Stop> {
+    if traced.palette.len() <= 1 {
+        diag::warn(|| "warning: nothing to trace -- the image is a single flat colour".into());
+        if args.strict {
+            return Err(Stop::FlatInput);
+        }
+    }
+    Ok(())
 }
 
 /// How many faces are filled with a gradient rather than a flat colour.
@@ -500,8 +536,37 @@ fn fit_and_repair(
     // stage too, so that a boundary the repair refitted was polished afterwards.)
     let order = planar::face_edge_order(map);
     let repaired = repair_fits(&order, &mut fits, args, cfg, fast);
+    if args.lossy == inkvec_sr::Mode::On && !args.restored {
+        square_corners(&mut fits);
+    }
     sw.mark("repair");
     (order, fits, repaired)
+}
+
+/// The deepest corner radius, px, that a right angle comes back with where the boundary solve
+/// has not run: an outline read off the pixels cuts half a pixel from every corner, as a radius
+/// of `0.5 / (√2 − 1)` = 1.2 px does. On the gate's 246 icons as JPEGs, 26 rectangles of 15
+/// icons had one of 0.9 to 1.5 px, their artists' none, and the next larger radius was 3.0 px.
+const CUT_CORNER: f64 = 1.5;
+
+/// Give rectangles whose corners are only cut by the pixels ([`CUT_CORNER`]) right angles.
+fn square_corners(fits: &mut Fits) {
+    for (path, prim) in fits.fitted.iter_mut().zip(&mut fits.prims) {
+        let Some(PrimitiveKind::RoundRect { rx, .. }) = prim.as_mut().map(|p| &mut p.kind) else {
+            continue;
+        };
+        if *rx > 0.0 && *rx <= CUT_CORNER {
+            *rx = 0.0;
+            let outline: Vec<Point> = std::iter::once(path.start)
+                .chain(path.segments.iter().map(|s| s.end()))
+                .collect();
+            let forward = crate::seams::signed_area(&outline) > 0.0;
+            if let Some(p) = prim {
+                p.params = PARAMS_RECT;
+                *path = primitive_outline(&p.kind, path.start, forward);
+            }
+        }
+    }
 }
 
 /// The colour pipeline's report: fast or balanced mode's line first when the Fast engine
@@ -575,10 +640,12 @@ fn monochrome(
 /// It writes the map in a compact binary form and stops before the curve fit, which is
 /// half the run. Format (little endian): u32 w, h, n_labels, n_edges; then per edge u32
 /// left, right, u8 closed, u32 n, then n x (f32 x, f32 y, f32 sigma), coordinates in px of
-/// the traced raster. Same intake as a trace. Returns the [`Stop`] to hand back -- written,
-/// or the write failed -- or `None` when the variable is not set.
-fn dump_map(traced: &inkvec_trace::ColorTrace, w: usize, h: usize) -> Option<Stop> {
-    let path = inkvec_core::env::path("INKVEC_DUMP_MAP")?;
+/// the traced raster. Same intake as a trace. The [`Stop`] to hand back -- written, or the
+/// write failed -- is the error; nothing happens when the variable is not set.
+fn dump_map(traced: &inkvec_trace::ColorTrace, w: usize, h: usize) -> Result<(), Stop> {
+    let Some(path) = inkvec_core::env::path("INKVEC_DUMP_MAP") else {
+        return Ok(());
+    };
     let mut buf: Vec<u8> = Vec::new();
     let m = &traced.map;
     for v in [w as u32, h as u32, m.n_labels as u32, m.edges.len() as u32] {
@@ -596,7 +663,7 @@ fn dump_map(traced: &inkvec_trace::ColorTrace, w: usize, h: usize) -> Option<Sto
             buf.extend_from_slice(&(s as f32).to_le_bytes());
         }
     }
-    Some(match std::fs::write(&path, buf) {
+    Err(match std::fs::write(&path, buf) {
         Ok(()) => Stop::MapDumped(path),
         Err(e) => Stop::MapDumpFailed(e.to_string()),
     })
@@ -629,6 +696,17 @@ fn scaled(cfg: &FitConfig, scale: f64) -> FitConfig {
         lambda: cfg.lambda * scale,
         ..*cfg
     }
+}
+
+/// The path of `edge`, measured as `poly`, when it is an open stretch of the image frame: known
+/// exactly ([`choice::frame_lines`]). Such an edge has the outside of the image on one side.
+fn along_frame(
+    map: &planar::PlanarMap,
+    edge: &planar::Edge,
+    poly: &inkvec_core::Polyline,
+) -> Option<FittedPath> {
+    let outside = edge.left == u16::MAX || edge.right == u16::MAX;
+    choice::frame_lines(poly, map.width, map.height).filter(|_| outside)
 }
 
 /// Stage 2: fit every boundary once, on every core.
@@ -709,6 +787,10 @@ fn fit_boundaries(
                 // A cancelled trace stops at the next boundary; the count moves as each
                 // one is finished.
                 live.check();
+                if let Some(path) = along_frame(map, &map.edges[k], poly) {
+                    live.tick();
+                    return (path, None);
+                }
                 let poly = poly.clone();
                 // This boundary's own exchange rate. `cfg_k == *cfg` when the scale is 1.0,
                 // which is every path but the guided one.
@@ -877,7 +959,9 @@ fn repair_fits(
     // program cannot tell a gently curving boundary from a chain of chords using the
     // extracted points alone, because the extraction error is *correlated along* the
     // boundary. The answer to that is to put the question to the image - which is now
-    // what the boundary solve does, for every point at once rather than per run.
+    // what the boundary solve does, for every point at once rather than per run, and what
+    // `refit_to_pixels` does for the finished curves: all of them together, against the
+    // exact rendering, kept only where the picture got closer.
 
     // Removed: a joint image-evidence solve for shared junctions, off by default and
     // deleted with its two modules (`inkvec_fit::junctions`, `inkvec_trace::render`).

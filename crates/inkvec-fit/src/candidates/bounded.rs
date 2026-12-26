@@ -99,9 +99,10 @@ enum RootEnd {
 ///   once the partial sum exceeds the best so far.
 ///
 /// Adapted: the "best so far" is the table's cost of reaching the span's end, and the
-/// residual is dropped only when *every* use the programme makes of it is settled by the
-/// partial sum: the cubic cannot be accepted, it cannot decide the ellipse's price gate,
-/// and the search cut-off's "over" test is already answered.
+/// residual is dropped once the partial sum settles both uses the programme always makes of
+/// it: the cubic cannot be accepted, and it cannot decide the ellipse's price gate. The third,
+/// the search cut-off's "over" test, is rarely needed and never waited for: a sum dropped
+/// before it is settled says so ([`G1Fit::Dead`]), and the cut-off asks again if it must.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Abandon {
     /// A lower bound (px-free nats) on the cost of reaching the span's start and leaving it.
@@ -113,9 +114,12 @@ pub(crate) struct Abandon {
     /// The partial sum must reach this before a root may be dropped; non-zero where the
     /// ellipse is still in play and the cubic's cost could otherwise decide its gate.
     gate: f64,
-    /// The search cut-off's per-span floor, when its answer is needed (the line is over):
-    /// a root may be dropped only once `½·acc` exceeds it. `−∞` when it is not needed.
+    /// The search cut-off's per-span floor, when its answer is of use (the line is over);
+    /// `−∞` when it is not. It never holds a sum open: see [`G1Fit::Dead`].
     over_floor: f64,
+    /// Only the cut-off's answer is wanted ([`Abandon::over_only`]), so a root may be
+    /// dropped only once `½·acc` exceeds the floor.
+    only_over: bool,
     /// Cheap pre-test on the partial sum below which [`Self::drops`] is not asked. It only
     /// saves arithmetic: any value is exact, a poor one merely drops later.
     trigger: f64,
@@ -129,6 +133,7 @@ impl Abandon {
         cubic_floor: 0.0,
         gate: 0.0,
         over_floor: f64::NEG_INFINITY,
+        only_over: false,
         trigger: f64::INFINITY,
     };
 
@@ -141,7 +146,7 @@ impl Abandon {
         } else {
             // A little under each threshold, so rounding in this estimate never delays a
             // drop by more than a sample or two; the exact test is `drops`.
-            let t = dead_at.max(gate).max(2.0 * over_floor);
+            let t = dead_at.max(gate);
             t - 1e-9 * t.abs()
         };
         Abandon {
@@ -150,6 +155,7 @@ impl Abandon {
             cubic_floor,
             gate,
             over_floor,
+            only_over: false,
             trigger,
         }
     }
@@ -162,6 +168,7 @@ impl Abandon {
             cubic_floor: 0.0,
             gate: 0.0,
             over_floor,
+            only_over: true,
             trigger: 2.0 * over_floor,
         }
     }
@@ -175,10 +182,10 @@ impl Abandon {
     }
 
     /// A root with partial residual `acc` can be dropped: dead, clear of the ellipse gate,
-    /// and over the cut-off floor where that is asked.
+    /// and over the cut-off floor where nothing else is asked.
     #[inline]
     fn drops(&self, acc: f64) -> bool {
-        self.dead(acc) && acc >= self.gate && 0.5 * acc > self.over_floor
+        self.dead(acc) && acc >= self.gate && (!self.only_over || 0.5 * acc > self.over_floor)
     }
 }
 
@@ -191,8 +198,9 @@ pub(crate) enum G1Fit {
     Exact(f64, f64, f64),
     /// Admissible arms exist, but the best of them costs at least [`Abandon`]'s `best` and
     /// cannot decide the ellipse gate. `over` is whether its residual exceeds the cut-off
-    /// floor (meaningful only where the floor was asked).
-    Dead { over: bool },
+    /// floor (meaningful only where the floor was given): `None` when a root was dropped
+    /// before its sum settled that, for the caller to ask again only if it needs to know.
+    Dead { over: Option<bool> },
 }
 
 /// [`best_cubic`] with subsampling, for the dynamic program, stopping each root's residual
@@ -210,9 +218,10 @@ pub(crate) enum G1Fit {
 /// Otherwise every root is dead, so the cubic cannot be accepted, and each dropped root
 /// passed the ellipse-gate test. A completed dead root that did not (a narrow band of
 /// rounding, never seen in practice) sends the call back to [`best_cubic`], so no case is
-/// guessed. `over` of [`G1Fit::Dead`] is exact: dropped roots exceeded the floor by
-/// construction and completed ones are tested; the minimum is over the floor exactly when
-/// every root is.
+/// guessed. `over` of [`G1Fit::Dead`] is exact where it is given. The minimum is over the
+/// floor exactly when every root is, so one completed root at or below the floor answers no;
+/// if there is none, a root dropped at or below the floor leaves it unsettled (`None`), and
+/// otherwise every root, dropped or completed, exceeded it.
 ///
 /// A pair repeating an earlier one bit for bit ([`Arms::repeats`]) is the same cubic with
 /// the same partial sums, and is skipped, which changes nothing. The best can only have
@@ -281,7 +290,7 @@ fn score_roots(
     let mut best: Option<(f64, f64, f64)> = None;
     let mut admissible = false;
     let mut dropped = false;
-    let mut over = true;
+    let mut over = Some(true);
     let arms = arms_from_moments(fr.th0, fr.th1, fr.area, fr.mx);
     for (k, (d0, d1)) in arms.iter().enumerate() {
         if d0 > MAX_ARM || d1 > MAX_ARM {
@@ -306,15 +315,20 @@ fn score_roots(
                     best = Some((chi2, d0, d1));
                 }
                 if 0.5 * chi2 <= ab.over_floor {
-                    over = false;
+                    over = Some(false);
                     // Only the cut-off's answer was wanted, and it is in.
-                    if ab.best == f64::NEG_INFINITY {
+                    if ab.only_over {
                         return G1Fit::Dead { over };
                     }
                 }
             }
             RootEnd::Best => {}
-            RootEnd::Bound => dropped = true,
+            RootEnd::Bound => {
+                dropped = true;
+                if 0.5 * chi2 <= ab.over_floor && over == Some(true) {
+                    over = None;
+                }
+            }
         }
     }
     if !admissible {
@@ -378,6 +392,7 @@ mod tests {
     #[test]
     fn best_cubic_bounded_is_best_cubic_where_it_matters() {
         let mut dead = 0usize;
+        let mut deferred = 0usize;
         let mut exact_under_bound = 0usize;
         for (pts, sigma, s, i, j, t0, t1) in random_spans() {
             let raw = raw_moments_direct(&pts, i, j);
@@ -441,8 +456,13 @@ mod tests {
                                 G1Fit::Dead { over } => {
                                     assert!(cost >= best, "dead but cheaper: {cost} < {best}");
                                     assert!(c >= gate, "dead inside the ellipse gate");
+                                    // A settled answer is the true one; an unsettled one
+                                    // says so.
                                     if over_floor > f64::NEG_INFINITY {
-                                        assert_eq!(over, 0.5 * c > over_floor);
+                                        match over {
+                                            Some(o) => assert_eq!(o, 0.5 * c > over_floor),
+                                            None => deferred += 1,
+                                        }
                                     }
                                     dead += 1;
                                 }
@@ -468,7 +488,7 @@ mod tests {
                     &ab,
                 ) {
                     G1Fit::Exact(c2, ..) => 0.5 * c2 > over_floor,
-                    G1Fit::Dead { over } => over,
+                    G1Fit::Dead { over } => over.expect("asked for nothing else"),
                     G1Fit::Untried => panic!("admissible arms went missing"),
                 };
                 assert_eq!(
@@ -482,6 +502,7 @@ mod tests {
             dead > 1000 && exact_under_bound > 1000,
             "{dead} dead, {exact_under_bound} exact"
         );
+        assert!(deferred > 100, "{deferred} deferred");
     }
 
     /// [`best_cubic_bounded`] as it was before repeated arm pairs were skipped.
@@ -512,7 +533,7 @@ mod tests {
         let mut best: Option<(f64, f64, f64)> = None;
         let mut admissible = false;
         let mut dropped = false;
-        let mut over = true;
+        let mut over = Some(true);
         for (d0, d1) in arms_from_moments(fr.th0, fr.th1, fr.area, fr.mx).iter() {
             if d0 > MAX_ARM || d1 > MAX_ARM {
                 continue;
@@ -532,14 +553,19 @@ mod tests {
                         best = Some((chi2, d0, d1));
                     }
                     if 0.5 * chi2 <= ab.over_floor {
-                        over = false;
-                        if ab.best == f64::NEG_INFINITY {
+                        over = Some(false);
+                        if ab.only_over {
                             return G1Fit::Dead { over };
                         }
                     }
                 }
                 RootEnd::Best => {}
-                RootEnd::Bound => dropped = true,
+                RootEnd::Bound => {
+                    dropped = true;
+                    if 0.5 * chi2 <= ab.over_floor && over == Some(true) {
+                        over = None;
+                    }
+                }
             }
         }
         if !admissible {
@@ -586,10 +612,10 @@ mod tests {
         best
     }
 
-    fn fit_bits(f: G1Fit) -> (u8, [u64; 3], bool) {
+    fn fit_bits(f: G1Fit) -> (u8, [u64; 3], Option<bool>) {
         match f {
-            G1Fit::Untried => (0, [0; 3], false),
-            G1Fit::Exact(c, d0, d1) => (1, [c, d0, d1].map(f64::to_bits), false),
+            G1Fit::Untried => (0, [0; 3], None),
+            G1Fit::Exact(c, d0, d1) => (1, [c, d0, d1].map(f64::to_bits), None),
             G1Fit::Dead { over } => (2, [0; 3], over),
         }
     }

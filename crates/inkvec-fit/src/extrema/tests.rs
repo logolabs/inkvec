@@ -283,3 +283,58 @@ fn host_math_extrema_distance_to_cubic() {
     );
     println!("inkvec-fit-value: {:016x}", distance.to_bits());
 }
+
+/// Every seventh point round a sharp tip in `noto-emoji/emoji_u1f9cf_1f3fc` at 256 px. A node
+/// there points straight up, and the further past the tip it goes the better both curves do, by
+/// ever less. On all the points the search walked it thousands of pixels off, a few hundredths
+/// at a time, and the trace did not end; on these it stopped 76 px off.
+#[test]
+fn a_node_at_a_sharp_tip_stays_by_the_outline() {
+    let points: Vec<Point> = [
+        (26.5, -11.4),
+        (21.3, -9.6),
+        (15.3, -8.6),
+        (9.5, -7.4),
+        (3.7, -6.2),
+        (-1.4, -4.3),
+        (-6.4, -2.3),
+        (-11.2, -0.1),
+        (-15.8, 2.3),
+        (-19.8, 5.3),
+        (-23.8, 8.3),
+        (-26.5, 10.7),
+        (-24.2, 5.9),
+        (-21.7, 1.4),
+        (-21.3, -1.5),
+    ]
+    .iter()
+    .map(|&(x, y)| Point::new(x, y))
+    .collect();
+    let last = points.len() - 1;
+    let poly = Polyline::new(points, vec![0.1; last + 1], false);
+    let node = |u: usize, (x, y): (f64, f64), degrees: f64, anchored: bool| {
+        let (s, c) = degrees.to_radians().det_sin_cos();
+        Node {
+            p: Point::new(x, y),
+            t: Vec2 { x: c, y: s },
+            u,
+            anchored,
+        }
+    };
+    let mut nodes = [
+        node(0, (26.5, -11.4), 178.7, false),
+        node(11, (-28.1, 15.9), -90.0, true),
+        node(last, (-21.3, -1.5), -68.3, false),
+    ];
+    let off = |p: Point| {
+        let d = poly.points.iter().map(|q| q.dist(p));
+        d.fold(f64::INFINITY, f64::min)
+    };
+    let before = off(nodes[1].p);
+    refine_nodes(&poly, &mut nodes, false, 15.7);
+    let after = off(nodes[1].p);
+    assert!(
+        after <= before.max(FAR_PX),
+        "{after:.1} px from the outline, {before:.1} before"
+    );
+}

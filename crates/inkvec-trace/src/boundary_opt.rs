@@ -56,7 +56,9 @@
 //! interior, so its two sides are not two independent boundaries: that is LOG-44, fitting a
 //! thin face as a centreline and a width. Until then the pixels such a ribbon's two sides
 //! share are in the data term like any other (see `band` for why they no longer are left
-//! out); the kink prior and the fold guard are what hold its two sides apart.
+//! out); the kink prior and the fold guard are what hold its two sides apart. A side that
+//! still comes back turning at every point, left and right in turn, is replaced by the line
+//! down its middle once the solve is done: see `teeth`.
 //!
 //! # Where this sits, and how it is solved
 //!
@@ -81,7 +83,7 @@
 //!
 //! Afterwards the fold guard ([`fold_guard_local`]) backs off, by halves and at most to
 //! where they started, only the boundaries that take part in a self-crossing the solve
-//! made, and keeps every other boundary's solution.
+//! made, and keeps every other boundary's solution. Then the teeth are taken out ([`teeth`]).
 //!
 //! The data term is accumulated in f64, and the mixture `Σ cov_f·c_f` is formed in f64 too:
 //! in f32 the energy is a staircase the line search cannot descend.
@@ -107,6 +109,8 @@ mod band;
 mod folds;
 mod lbfgs;
 mod linesearch;
+pub mod refit;
+mod teeth;
 
 /// How far one point may move in a single step, in pixels.
 const MAX_STEP: f64 = 0.35;
@@ -236,6 +240,21 @@ fn walkable(lo: f64, hi: f64) -> bool {
     lo > -GRID_LIMIT && hi < GRID_LIMIT && hi - lo < GRID_MAX_SPAN
 }
 
+/// `v.ceil()` for a coordinate ([`walkable`]), without the library call it is on x86-64
+/// before SSE4.1, which is what the binaries are built for.
+fn ceil(v: f64) -> f64 {
+    let whole = v as i64 as f64;
+    whole + if whole < v { 1.0 } else { 0.0 }
+}
+
+/// `v.round()` the same way: halves away from zero. The cast saturates far outside any image,
+/// where all that matters is that it stays outside.
+fn nearest(v: f64) -> f64 {
+    let whole = v as i64 as f64;
+    let rest = v - whole;
+    whole + f64::from(i8::from(rest >= 0.5) - i8::from(rest <= -0.5))
+}
+
 /// Gridline crossings of one segment, as parameters in `(0, 1)`, in order.
 ///
 /// Pixel borders are the half-integer lines `x = m + 0.5` and `y = m + 0.5`. For segment
@@ -251,7 +270,7 @@ fn crossings(a: Point, b: Point, va: u32, vb: u32, out: &mut Vec<(f64, Prov)>) {
     let (lo_x, hi_x) = if a.x < b.x { (a.x, b.x) } else { (b.x, a.x) };
     if dx.abs() > 1e-12 && walkable(lo_x, hi_x) {
         let (lo, hi) = (lo_x, hi_x);
-        let mut m = (lo - 0.5).ceil() + 0.5;
+        let mut m = ceil(lo - 0.5) + 0.5;
         while m < hi {
             let t = (m - a.x) / dx;
             if t > 1e-9 && t < 1.0 - 1e-9 {
@@ -270,7 +289,7 @@ fn crossings(a: Point, b: Point, va: u32, vb: u32, out: &mut Vec<(f64, Prov)>) {
     let (lo_y, hi_y) = if a.y < b.y { (a.y, b.y) } else { (b.y, a.y) };
     if dy.abs() > 1e-12 && walkable(lo_y, hi_y) {
         let (lo, hi) = (lo_y, hi_y);
-        let mut m = (lo - 0.5).ceil() + 0.5;
+        let mut m = ceil(lo - 0.5) + 0.5;
         while m < hi {
             let t = (m - a.y) / dy;
             if t > 1e-9 && t < 1.0 - 1e-9 {
@@ -285,6 +304,9 @@ fn crossings(a: Point, b: Point, va: u32, vb: u32, out: &mut Vec<(f64, Prov)>) {
             }
             m += 1.0;
         }
+    }
+    if out.len() < 2 {
+        return;
     }
     out.sort_by(|p, q| p.0.partial_cmp(&q.0).unwrap_or(std::cmp::Ordering::Equal));
 }
@@ -400,9 +422,10 @@ struct Problem<'a> {
     head: Vec<i32>,
     /// Per row, the first of the pieces lying left of the image.
     vhead: Vec<i32>,
-    /// The pixels `head` holds a piece in, ascending once `bucket_band` has run; it clears
-    /// only these.
+    /// The pixels `head` holds a piece in, ascending; `bucket_band` clears only these.
     touched: Vec<usize>,
+    /// The same while the pieces are being filed.
+    cells: band::Cells,
     /// The previous evaluation's piece buffer, reused.
     spare: Vec<Piece>,
     scratch: Scratch,
@@ -424,7 +447,40 @@ struct Problem<'a> {
     active: Option<lbfgs::Active>,
 }
 
-impl Problem<'_> {
+impl<'a> Problem<'a> {
+    /// The energy over `map`, before its band is set up ([`band::setup`]).
+    fn new(
+        map: &'a PlanarMap,
+        vars: &'a Vars,
+        rgb: &'a [[f32; 3]],
+        face: &'a [FillModel],
+        alpha: Option<(&'a [f32], &'a [f32])>,
+    ) -> Problem<'a> {
+        let (w, h) = (map.width, map.height);
+        Problem {
+            map,
+            vars,
+            rgb,
+            face,
+            w,
+            h,
+            pieces: Vec::with_capacity(4096),
+            head: vec![-1; w * h],
+            vhead: vec![-1; h],
+            touched: Vec::new(),
+            cells: band::Cells::new(w, h),
+            spare: Vec::new(),
+            scratch: Scratch::default(),
+            alpha,
+            w_kink: 1.0,
+            w_anchor: 0.0,
+            band: None,
+            bscratch: band::BandScratch::default(),
+            band_norm: (0.0, 0.0),
+            active: None,
+        }
+    }
+
     /// Kink and anchor terms, and their gradient when asked for.
     ///
     /// ```text
@@ -661,27 +717,7 @@ pub fn optimise_alpha_capped(
     }
     let dbg = inkvec_core::env::flag("INKVEC_BOPTDBG");
     let (report, pos) = {
-        let mut prob = Problem {
-            map: &*map,
-            vars: &vars,
-            rgb,
-            face,
-            w,
-            h,
-            pieces: Vec::with_capacity(4096),
-            head: vec![-1; w * h],
-            vhead: vec![-1; h],
-            touched: Vec::new(),
-            spare: Vec::new(),
-            scratch: Scratch::default(),
-            alpha,
-            w_kink: 1.0,
-            w_anchor: 0.0,
-            band: None,
-            bscratch: band::BandScratch::default(),
-            band_norm: (0.0, 0.0),
-            active: None,
-        };
+        let mut prob = Problem::new(&*map, &vars, rgb, face, alpha);
         // A band whose tables would pass `band::table_budget` is not solved at all: the map
         // keeps the measured boundary, as when the solve gains nothing.
         if !band::setup(&mut prob) {
@@ -690,7 +726,8 @@ pub fn optimise_alpha_capped(
         let deadline = budget_ms.map(|ms| (Instant::now(), u128::from(ms)));
         lbfgs::descend(&mut prob, &vars, deadline, max_iters, dbg)?
     };
-    let (scaled, scale) = fold_guard_local(map, &vars, &pos, dbg);
+    let (mut scaled, scale) = fold_guard_local(map, &vars, &pos, dbg);
+    teeth::take_out(map, &vars, &mut scaled);
     let moved = write_back(map, &vars, &scaled);
     Some(Report {
         moved,

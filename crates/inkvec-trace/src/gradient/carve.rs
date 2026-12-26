@@ -381,7 +381,7 @@ fn flood_cluster(
 
 /// Per-channel sRGB median of the pixels `group` (the upper median for an even count).
 /// `group` must not be empty.
-fn median_colour(rgb: &[[f32; 3]], group: &[usize]) -> [f32; 3] {
+pub(crate) fn median_colour(rgb: &[[f32; 3]], group: &[usize]) -> [f32; 3] {
     let mut colour = [0f32; 3];
     for k in 0..3 {
         let mut v: Vec<f32> = group.iter().map(|&p| rgb[p][k]).collect();
@@ -486,7 +486,7 @@ fn mint_features(
 ///
 /// The evidence mask is recomputed on the new labels (the minted features are inks now,
 /// so pixels blending towards them stop counting), and each parent is refitted by full
-/// model selection over its remaining pixels.
+/// model selection over its remaining pixels. A glazed parent keeps its fill.
 fn refit_parents(img: &CarveImage, labels: &[u16], fills: &mut [FillFit], parents: Vec<usize>) {
     let (rgb, w, h) = (img.rgb, img.w, img.h);
     let n = w * h;
@@ -495,6 +495,11 @@ fn refit_parents(img: &CarveImage, labels: &[u16], fills: &mut [FillFit], parent
     let refits = parents.len() as u64;
     for (done, l) in parents.into_iter().enumerate() {
         inkvec_core::progress::step("regions refitted", done as u64, refits);
+        // One gradient cannot stand in for a stack of them, and the stack was solved for with
+        // little weight on pixels far off, so the feature did not pull it.
+        if !fills[l].model.glazes().is_empty() {
+            continue;
+        }
         let pixels: Vec<usize> = (0..n).filter(|&p| labels[p] as usize == l).collect();
         let f = select(fit_pixels(
             rgb,
@@ -552,6 +557,57 @@ mod lossy_detail_tests {
         let detailed = run(Some(0.5 / 255.0));
         assert_ne!(detailed[16 * w + 12], 0);
         assert_eq!(detailed[16 * w + 1], 0);
+    }
+
+    /// A detail cut out of a shape with see-through layers leaves the shape its layers: one
+    /// gradient refitted over the rest lost them all (the peach, once its stem was carved).
+    #[test]
+    fn a_carved_detail_leaves_the_layers_of_what_it_lies_on() {
+        let (w, h) = (48, 48);
+        let layer = |x: f64| Glaze {
+            c: (x, 22.0),
+            r: 14.0,
+            aspect: 1.0,
+            angle: 0.0,
+            color: [1.0, 0.8, 0.4],
+            from: 0.2,
+            highlight: true,
+        };
+        let base = Box::new(FillModel::Flat([0.8, 0.3, 0.2]));
+        let glazes = vec![layer(16.0), layer(32.0)];
+        let mut fill = flat_only([0.8, 0.3, 0.2], 1.0);
+        fill.model = FillModel::Glazed { base, glazes };
+        let eval = fill.model.eval();
+        let at = |p: usize| eval.color_at((p % w) as f64, (p / w) as f64);
+        let mut rgb: Vec<[f32; 3]> = (0..w * h).map(at).collect();
+        let stem = |p: usize| (22..26).contains(&(p % w)) && (10..30).contains(&(p / w));
+        (0..w * h)
+            .filter(|&p| stem(p))
+            .for_each(|p| rgb[p] = [0.1, 0.4, 0.1]);
+        let pal = Palette {
+            rgb: vec![[0.8, 0.3, 0.2]],
+            colors: vec![crate::color::rgb_to_oklab([0.8, 0.3, 0.2])],
+            weight: vec![1.0],
+            alpha: vec![1.0],
+        };
+        let (mut labels, mut fills, mut ink) = (vec![0; w * h], vec![fill.clone()], vec![0]);
+        let (sigma, lambda) = (0.5 / 255.0, 1.0);
+        carve_residual_features_with_detail_noise(
+            &mut labels,
+            &rgb,
+            w,
+            h,
+            &pal,
+            &mut fills,
+            &mut ink,
+            sigma,
+            lambda,
+            2,
+            None,
+            0,
+        );
+        assert!((0..w * h).all(|p| (labels[p] != 0) == stem(p)));
+        assert_eq!(fills[0].model.glazes().len(), 2);
     }
 
     /// On a lossy intake the codec's band along a region's edge is not carved: a tinted

@@ -212,6 +212,17 @@ pub fn optimal_multimodel(poly: &Polyline, cfg: &FitConfig) -> FittedPath {
     optimal_multimodel_full(poly, cfg).path
 }
 
+/// The dynamic program's own answer for an open stretch, without the passes that follow it in
+/// [`optimal_multimodel`] (merging, straightening, primitives): a proposal for a caller that
+/// moves the numbers itself and judges the result.
+pub fn draft(poly: &Polyline, cfg: &FitConfig) -> FittedPath {
+    let (centre, shifted) = centred(poly);
+    let tan = estimate_tangents(&shifted, cfg);
+    let (_, mut path) = solve_and_refine(&shifted, &tan, cfg, false, &Limits::capped(usize::MAX));
+    translate_path(&mut path, centre);
+    path
+}
+
 /// Baseline for transactional structural trials, without changing process-wide
 /// environment variables (boundary fitting is parallel).
 pub fn optimal_multimodel_without_structural(poly: &Polyline, cfg: &FitConfig) -> FittedPath {

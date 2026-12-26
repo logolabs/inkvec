@@ -22,7 +22,7 @@ minutes. When a count has fallen, the ratchet tightens `bench/quality_budget.jso
 itself; commit that change with the work that earned it.
 
 `--gate` adds what CI's regression-gate job runs: a release build of the tracer, the
-hard-case ratchet in Quality and in Fast (`bench/cases.py --ratchet`), and the six-condition
+hard-case ratchet in Quality and in Fast (`bench/cases.py --ratchet`), and the eight-condition
 regression gate (`bench/ci_gate.py`). They only report gains here (`--no-tighten`); a
 pre-push check should not edit files. `--coverage` adds `bench/quality.py --coverage`, the
 per-crate coverage floors CI's quality job holds. Before 2026-10-02 neither ran locally, so
@@ -77,7 +77,13 @@ BENCH_TESTS = [
     "bench/tests/test_ci_gate.py",
     "bench/tests/test_gate_scoring.py",
     "bench/tests/test_gt_diff.py",
+    "bench/tests/test_design.py",
     "bench/tests/test_cases_ratchet.py",
+    "bench/tests/test_steps.py",
+    "bench/tests/test_holes.py",
+    "bench/tests/test_turning.py",
+    "bench/tests/test_runner.py",
+    "bench/tests/test_history.py",
 ]
 
 

@@ -2,6 +2,7 @@
 state of the on-disk caches. Needs numpy, Pillow and resvg-py; no Rust build."""
 from __future__ import annotations
 
+import dataclasses
 import sys
 import tempfile
 import unittest
@@ -14,6 +15,7 @@ BENCH = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(BENCH))
 
 import svgeval  # noqa: E402
+from gate_axes import ROW_AXES  # noqa: E402
 
 # A gradient and an anti-aliased circle: a render with many values that are not multiples
 # of 1/255, which is exactly where a float and an 8-bit reference disagree.
@@ -35,11 +37,10 @@ class GtRenderTests(unittest.TestCase):
             with patch.object(svgeval, "CACHE", Path(d) / "cache"), \
                     patch.object(svgeval, "JUDGE_SIZE", 64):
                 cold = svgeval.gt_render(gt, "fam", "x")
-                cached = Path(d) / "cache" / "gt64" / "fam" / "x.png"
-                self.assertTrue(cached.exists())
+                (cached,) = (Path(d) / "cache" / "gt64" / "fam").iterdir()
                 warm = svgeval.gt_render(gt, "fam", "x")
                 # No temporary file left behind by the atomic write.
-                self.assertEqual(sorted(p.name for p in cached.parent.iterdir()), ["x.png"])
+                self.assertEqual(list(cached.parent.iterdir()), [cached])
         self.assertEqual(cold.dtype, np.float32)
         self.assertEqual(warm.dtype, np.float32)
         self.assertEqual(cold.shape, (64, 64, 3))
@@ -205,19 +206,82 @@ class ReuseTests(unittest.TestCase):
             exe.write_text(f'#!/bin/sh\ncp "{out}" "$3"\n', encoding="utf-8")
             os.chmod(exe, 0o755)
             sha = hashlib.sha256(out.read_bytes()).hexdigest()
-            known = {ax: 0.5 for ax in ("de00", "turning", "ratio", "self_res", "geom", "geom_far")}
-            job = svgeval.Job(exe, it, Path(d), (), False, "128ss", (sha[:16], known), True)
+            known = dict.fromkeys(ROW_AXES, 0.5)
+            job = svgeval.Job(exe, it, Path(d), (), False, "128ss", {sha[:16]: known}, True)
             res = svgeval.score_one(job)
             self.assertTrue(res.get("reused"), res)
             self.assertEqual(res["de00"], 0.5)
             self.assertEqual(res["sha256"], sha)
             self.assertIn("div", res["human"])            # the battery still runs
             self.assertEqual(res["cpu"]["score"] < 0.5, True)
-            stale = svgeval.Job(exe, it, Path(d), (), False, "128ss", ("0" * 16, known), False)
+            stale = svgeval.Job(exe, it, Path(d), (), False, "128ss", {"0" * 16: known}, False)
             with patch.dict(os.environ, {"INKVEC_SKIP_DISTS": "1"}):
                 fresh = svgeval.score_one(stale)
             self.assertFalse(fresh.get("reused", False))
             self.assertNotEqual(fresh["de00"], 0.5)
+
+    def test_scores_of_an_earlier_run_are_found_again(self):
+        it = svgeval.load_sets()["screen"][0]
+        key, axes = f"{it['corpus']}/{it['stem']}", ("de00", "ratio")
+        named = {f.name: 0.0 for f in dataclasses.fields(svgeval.ImageScore)
+                 if f.default is dataclasses.MISSING and f.default_factory is dataclasses.MISSING}
+        image = svgeval.ImageScore(**named | {"stem": it["stem"], "corpus": it["corpus"], "de00": 0.25,
+                                              "ratio": 1.5, "sha256": "ab" * 32})
+        with tempfile.TemporaryDirectory() as d, patch.object(svgeval, "CACHE", Path(d)):
+            def known(axes=axes):
+                return svgeval.SeenScores(axes, [it]).known
+
+            self.assertEqual(known(), {})
+            seen = svgeval.SeenScores(axes, [it])
+            seen.add([image])
+            self.assertEqual(known(), {key: {"ab" * 8: {"de00": 0.25, "ratio": 1.5}}})
+            # A line cut short by a stopped run is skipped, and other measures are not mistaken
+            # for the ones that were kept.
+            with seen.path.open("a", encoding="utf-8") as fh:
+                fh.write('["lucide/t", "ab')
+            self.assertEqual(set(known()), {key})
+            self.assertEqual(known(("de00", "geom")), {})
+            # Neither an edited scorer nor a changed picture believes what was found before.
+            with patch.object(svgeval, "scorer_key", return_value="other"):
+                self.assertEqual(known(), {})
+            with patch.object(svgeval.SeenScores, "_inputs", return_value="other"):
+                self.assertEqual(known(), {})
+
+    def test_the_cache_follows_the_file_a_picture_was_made_from(self):
+        with tempfile.TemporaryDirectory() as d, patch.object(svgeval, "CACHE", Path(d)):
+            gt = Path(d) / "a.svg"
+            seen = []
+            for paint in ("#f00", "#00f", "#f00"):
+                gt.write_text(f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8">'
+                              f'<path d="M0 0H8V8H0Z" fill="{paint}"/></svg>', encoding="utf-8")
+                seen.append(tuple(svgeval.gt_pixels(gt, "c", "a")[500, 500]))
+            self.assertEqual(seen, [(255, 0, 0), (0, 0, 255), (255, 0, 0)])
+
+    @unittest.skipIf(sys.platform == "win32", "the stand-in tracers are shell scripts")
+    def test_a_reference_build_is_timed_beside_and_its_drawing_ignored(self):
+        import os
+        items = svgeval.load_sets()["screen"][:2]
+        saved = (svgeval.TIER, svgeval._TIER_RESOLVED, os.environ.get("INKVEC_TIER"))
+        self.addCleanup(self._restore_tier, saved)
+        svgeval.set_tier("128ss")
+        with tempfile.TemporaryDirectory() as d:
+            order, builds = Path(d) / "order", {}
+            for name, body in (("new", GT_SVG), ("old", "<svg/>")):
+                (Path(d) / f"{name}.svg").write_text(body, encoding="utf-8")
+                builds[name] = Path(d) / name
+                builds[name].write_text(f'#!/bin/sh\necho {name} >> "{order}"\n'
+                                        f'cp "{d}/{name}.svg" "$3"\n', encoding="utf-8")
+                os.chmod(builds[name], 0o755)
+            with patch.dict(os.environ, {"INKVEC_SKIP_DISTS": "1"}):
+                ss = svgeval.score_set(builds["new"], "t", items, Path(d) / "work", workers=1,
+                                       use_cache=False, ref=builds["old"])
+            self.assertEqual(ss.failures, [])
+            for image in ss.images:
+                self.assertEqual(image.elements, 2)          # of the build to judge
+                self.assertGreater(image.time, 0)
+                self.assertGreater(image.time_ref, 0)
+            # Each goes first half the time: the second of two finds the picture in memory.
+            self.assertEqual(order.read_text(encoding="utf-8").split(), ["old", "new", "new", "old"])
 
     @staticmethod
     def _restore_tier(saved):

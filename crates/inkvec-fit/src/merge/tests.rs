@@ -463,10 +463,93 @@ fn scored_free_cubic_reports_its_own_residual() {
         let (poly, _) = noisy_run(&mut rng, n, [0.0, 0.3][case % 2]);
         let (a, b) = (0, n - 1);
         let (p0, p3) = (poly.points[a], poly.points[b]);
-        if let Some((c, x)) = free_cubic_scored(&poly, a, b, p0, p3) {
+        if let Some((c, x)) = FreeCubicSearch::new(&poly, a, b, p0, p3).and_then(|s| s.solve()) {
             assert_eq!(x.to_bits(), chi2(&c, &poly, a, b).to_bits(), "case {case}");
             found += 1;
         }
     }
     assert!(found > 30);
+}
+
+/// The hopeless check never turns down a run the search would have won: asked about the very
+/// residual the search reaches, it answers "not hopeless". And it does turn runs down, or it
+/// would be no check at all: asked about a hundredth of that, on runs no cubic fits.
+#[test]
+fn a_run_the_search_can_win_is_never_hopeless() {
+    let mut rng = Rng(61);
+    let (mut asked, mut down, mut zigzags) = (0, 0, 0);
+    for case in 0..160 {
+        let n = [5, 7, 12, 24, 50, 97][case % 6];
+        let (mut poly, _) = noisy_run(&mut rng, n, [0.0, 0.1, 0.6, 2.0][case % 4]);
+        let zigzag = case % 4 == 3 && n >= 12;
+        if zigzag {
+            for (k, p) in poly.points.iter_mut().enumerate() {
+                p.x += [6.0, -6.0][k / 3 % 2];
+            }
+        }
+        let (a, b) = (0, n - 1);
+        let (p0, p3) = (poly.points[a], poly.points[b]);
+        let Some(search) = FreeCubicSearch::new(&poly, a, b, p0, p3) else {
+            continue;
+        };
+        let Some((_, best)) = search.solve() else {
+            continue;
+        };
+        assert!(!search.hopeless(best), "case {case}: {best} was reached");
+        asked += 1;
+        if zigzag {
+            zigzags += 1;
+            down += usize::from(search.hopeless(best / 100.0));
+        }
+    }
+    assert!(asked > 120, "only {asked} runs asked about");
+    assert_eq!(down, zigzags, "runs no cubic comes near were searched");
+}
+
+/// A hairpin from a traced icon (openmoji 1F468-1F3FF-200D-1F9B0 at 128 px): up one side of
+/// a sliver, round its tip and down the other. The search fits it within the merge's price;
+/// a descent started with short arms, or at chord-length parameters, comes to rest beside
+/// the tip at 36 times that residual or more.
+#[test]
+fn a_hairpin_is_not_hopeless() {
+    let pts = [
+        (21.34, 12.94),
+        (21.30, 13.96),
+        (21.27, 14.98),
+        (21.21, 16.07),
+        (21.12, 17.32),
+        (20.78, 18.96),
+        (21.48, 18.30),
+        (21.68, 17.07),
+        (21.93, 15.90),
+        (22.07, 14.92),
+        (22.25, 13.99),
+        (22.36, 13.14),
+        (22.47, 12.36),
+        (22.56, 11.59),
+        (22.64, 10.82),
+        (22.74, 9.91),
+        (22.82, 8.93),
+        (22.88, 7.94),
+        (22.95, 6.94),
+        (23.00, 5.93),
+        (23.03, 4.93),
+        (23.06, 3.92),
+        (23.10, 2.92),
+        (23.09, 1.92),
+        (23.10, 0.92),
+        (23.10, -0.09),
+        (23.01, -1.08),
+        (22.91, -2.07),
+        (22.74, -2.93),
+        (22.57, -3.70),
+        (22.38, -4.46),
+    ]
+    .map(|(x, y)| Point::new(x, y));
+    let (p0, p3, b) = (pts[0], pts[pts.len() - 1], pts.len() - 1);
+    let poly = Polyline::new(pts.to_vec(), vec![0.055; pts.len()], false);
+    let search = FreeCubicSearch::new(&poly, 0, b, p0, p3).unwrap();
+    let (_, best) = search.solve().unwrap();
+    assert!(best < 258.0, "the search reaches {best}");
+    assert!(!search.hopeless(best));
 }

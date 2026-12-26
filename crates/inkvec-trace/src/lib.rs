@@ -267,6 +267,11 @@ pub struct ColorTrace {
     pub face_fade: Vec<Option<native::Fade>>,
     /// The intake's noise at its edges, on a soft colour-path intake (`evidence::with_noise`).
     pub noise: inkvec_core::noise::NoiseModel,
+    /// Whether the fitted drawing is to be refitted to the pixels
+    /// ([`boundary_opt::refit`]): Quality, on an intake whose pixels can be believed.
+    pub refit: bool,
+    /// Each face's opacity, when transparency was traced natively.
+    pub face_alpha: Option<Vec<f32>>,
 }
 
 /// Full colour front end, with alpha assumed opaque. See [`trace_color_full_with_alpha`].
@@ -339,7 +344,7 @@ pub fn trace_color_full_with_alpha(
     // the pixels say; see `front_end::IntakeGates::measure`.
     let gates = front_end::IntakeGates::measure(&rgb, img.width, img.height, opts.lossy_intake);
     gates.report(img, opts);
-    let (mut pal, mut labels) =
+    let (mut pal, mut labels, plateaus) =
         front_end::quality_palette_and_labels(img, &rgb, opts, sigma_noise, &gates, &mut sw);
     if opts.lossy_intake && research_lossy_regularize() {
         sigma_noise = front_end::lossy_regularize(&rgb, &mut labels, img, &pal, sigma_noise);
@@ -357,8 +362,8 @@ pub fn trace_color_full_with_alpha(
     progress::begin("despeckle");
 
     despeckle(&mut labels, img.width, img.height, min_region);
-    if opts.lossy_intake && !opts.restored {
-        fast::clean_lossy_labels(&mut labels, img, &rgb, &pal, source_alpha);
+    if let Some(known) = plateaus.as_ref().map(|p| p.colours.len()) {
+        fast::clean_lossy_labels(&mut labels, img, &rgb, &pal, known, source_alpha);
     }
     sw.mark("despeckle");
     progress::begin("blend_absorb");
@@ -423,6 +428,9 @@ pub fn trace_color_full_with_alpha(
         (opts.lossy_intake && research_lossy_regularize()).then_some(detail_sigma),
     );
     front_end::report_carved(carved);
+    if let Some(p) = &plateaus {
+        p.settle(&mut labels, &mut fills_by_label, &rgb);
+    }
     sw.mark("carve");
     progress::begin("split");
 
@@ -773,6 +781,8 @@ pub(crate) fn finish_color_trace_alpha(
         sigma_noise,
         face_fade: Vec::new(),
         noise: inkvec_core::noise::NoiseModel::clean(),
+        refit: boundary_opt::refit::wanted(opts),
+        face_alpha,
     }
 }
 

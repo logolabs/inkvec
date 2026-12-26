@@ -66,7 +66,7 @@ mod palette;
 use fade::merge_fades;
 pub use fade::Fade;
 #[cfg(test)]
-use fade::{alpha_params, fade_chi2, fit_colour_stops, fit_opacity, model_stops, solve};
+use fade::{alpha_params, fade_chi2, fit_colour_stops, fit_opacity, solve};
 #[cfg(test)]
 use palette::{claim_spread, interior_fraction, straddle_fraction};
 
@@ -713,7 +713,8 @@ pub fn same_opacity(pal: &Palette) -> impl Fn(u16, u16) -> bool + Sync + '_ {
 const CARVED_PAINT_ALPHA: f32 = 0.5;
 
 /// Name each feature the carve stage minted by an ink that draws something, when the carve
-/// named it by the clear ground although its own pixels are paint.
+/// named it by the clear ground although its own pixels are paint, and by the clear ground
+/// when it is the other way round.
 ///
 /// The carve (`gradient::carve_residual_features_with_detail_noise`) is shared with the
 /// classic path and names a minted feature by the palette entry nearest its median colour
@@ -730,12 +731,15 @@ const CARVED_PAINT_ALPHA: f32 = 0.5;
 /// [`CLEAR_INK_ALPHA`]): take the feature's mean colour over white `W̄` and mean opacity `ā`
 /// over its pixels. When `ā ≥` [`CARVED_PAINT_ALPHA`] the feature is paint, and the label
 /// is renamed to the visible ink nearest the two-ground point of `(W̄, ā)` by
-/// [`Ink2::dist`], ties to the lower index. A feature the carve named by a visible ink, and
-/// a feature that is mostly see-through, keeps its name, so a trace with neither is
-/// unchanged in every byte. Its fill (the feature's own median colour) is not touched.
+/// [`Ink2::dist`], ties to the lower index. A feature named by an opaque ink with `ā` below
+/// that is a gap: it is renamed to the clear ink. Its rim, half paint, can make its median
+/// colour nearer a light paint than white, and it was then painted over (the gap between the
+/// hair and the sleeve of `noto-emoji/emoji_u1f481_1f3fc` at 128 px, 13 px with 4 of them
+/// quite clear). Every other feature keeps its name, so a trace with neither is unchanged in
+/// every byte. Its fill (the feature's own median colour) is not touched.
 ///
-/// Cost: one O(w·h) pass summing the renamed features, and only when a minted label is
-/// named clear; nothing at all without a visible ink. Edge cases: `from` past the end (the
+/// Cost: one O(w·h) pass summing the features, and only when a minted label is named by the
+/// clear ink or an opaque one; nothing at all without a visible ink. Edge cases: `from` past the end (the
 /// carve minted nothing) and an out-of-range ink index (treated as clear) are no-ops.
 ///
 /// Not from the literature: a naming rule for this pipeline's carve stage, because the
@@ -743,6 +747,10 @@ const CARVED_PAINT_ALPHA: f32 = 0.5;
 /// the distinction this module exists to keep (two grounds, see the module docs). See also:
 /// the classic carve in `gradient/carve.rs`, which keeps its sRGB naming, since on an
 /// opaque image every ink is paint.
+///
+/// Returns the features that are paint in part and a gap in part: named by an opaque ink,
+/// `ā` not below [`CARVED_PAINT_ALPHA`], and at least [`CARVED_GAP`] pixels that are
+/// ([`cut_carved_gaps`]).
 fn name_carved_paint(
     labels: &[u16],
     rgb: &[[f32; 3]],
@@ -750,22 +758,26 @@ fn name_carved_paint(
     pal: &Palette,
     label_ink: &mut [usize],
     from: usize,
-) {
+) -> Vec<(usize, f32)> {
     let clear = |i: usize| pal.alpha.get(i).is_none_or(|&a| a <= CLEAR_INK_ALPHA);
+    let opaque = |i: usize| pal.alpha.get(i).is_some_and(|&a| a >= 1.0);
+    let ground = (0..pal.len()).find(|&i| clear(i));
     let renamed: Vec<usize> = (from..label_ink.len())
-        .filter(|&l| clear(label_ink[l]))
+        .filter(|&l| clear(label_ink[l]) || (ground.is_some() && opaque(label_ink[l])))
         .collect();
     let visible: Vec<usize> = (0..pal.len()).filter(|&i| !clear(i)).collect();
     if renamed.is_empty() || visible.is_empty() {
-        return;
+        return Vec::new();
     }
-    // Per renamed label: Σ colour over white, Σ opacity, pixel count. `slot[l - from]` is
-    // the label's row in `sums`, or `usize::MAX` when it is not being renamed.
+    let mut mixed = Vec::new();
+    // Per renamed label: Σ colour over white, Σ opacity, pixel count, pixels of a gap.
+    // `slot[l - from]` is the label's row in `sums`, or `usize::MAX` when it is not being
+    // renamed.
     let mut slot = vec![usize::MAX; label_ink.len() - from];
     for (k, &l) in renamed.iter().enumerate() {
         slot[l - from] = k;
     }
-    let mut sums = vec![([0.0f64; 3], 0.0f64, 0usize); renamed.len()];
+    let mut sums = vec![([0.0f64; 3], 0.0f64, 0usize, 0usize); renamed.len()];
     for (p, &l) in labels.iter().enumerate() {
         let l = l as usize;
         if l < from || l >= label_ink.len() || slot[l - from] == usize::MAX {
@@ -777,15 +789,24 @@ fn name_carved_paint(
         }
         s.1 += alpha[p] as f64;
         s.2 += 1;
+        s.3 += usize::from(alpha[p] < CARVED_PAINT_ALPHA);
     }
     let inks = ink_points(pal);
     for (k, &l) in renamed.iter().enumerate() {
-        let (sum_w, sum_a, n) = sums[k];
+        let (sum_w, sum_a, n, gap) = sums[k];
         if n == 0 {
             continue;
         }
         let a_mean = (sum_a / n as f64) as f32;
-        if a_mean < CARVED_PAINT_ALPHA {
+        let named_clear = clear(label_ink[l]);
+        if (a_mean < CARVED_PAINT_ALPHA) == named_clear {
+            if !named_clear && ground.is_some() && gap >= CARVED_GAP {
+                mixed.push((l, gap as f32 / n as f32));
+            }
+            continue;
+        }
+        if let (false, Some(ground)) = (named_clear, ground) {
+            label_ink[l] = ground;
             continue;
         }
         let w_mean = sum_w.map(|v| (v / n as f64) as f32);
@@ -801,6 +822,45 @@ fn name_carved_paint(
             }
         }
         label_ink[l] = best;
+    }
+    mixed
+}
+
+/// Fewest pixels of a gap worth cutting out of a carved feature: the fewest the carve mints
+/// a feature from.
+const CARVED_GAP: usize = 4;
+
+/// Cut the gap out of each carved feature that is paint in part ([`name_carved_paint`]'s
+/// result): its quite opaque pixels keep the label, with their own median colour, and the
+/// others go to the clear ground.
+///
+/// The carve takes every connected pixel its region's fill does not explain, over white. A
+/// highlight and the clear gap beside it are then one feature, with a colour of neither: the
+/// gap between the hair and the sleeve of `noto-emoji/emoji_u1f481_1f3fc` at 128 px was
+/// painted a pale blond.
+fn cut_carved_gaps(
+    labels: &mut [u16],
+    rgb: &[[f32; 3]],
+    alpha: &[f32],
+    pal: &Palette,
+    label_ink: &[usize],
+    fills: &mut [gradient::FillFit],
+    mixed: &[usize],
+) {
+    let clear = |&i: &usize| pal.alpha[i] <= CLEAR_INK_ALPHA && label_ink.get(i) == Some(&i);
+    let Some(ground) = (0..pal.alpha.len()).find(clear) else {
+        return;
+    };
+    for &l in mixed {
+        let (paint, gap): (Vec<usize>, Vec<usize>) = (0..labels.len())
+            .filter(|&p| labels[p] as usize == l)
+            .partition(|&p| snap_alpha(alpha[p]) == 1.0);
+        for p in gap {
+            labels[p] = ground as u16;
+        }
+        if !paint.is_empty() {
+            fills[l].model = gradient::FillModel::Flat(gradient::carve::median_colour(rgb, &paint));
+        }
     }
 }
 
@@ -872,6 +932,103 @@ fn paint_thin_faces_their_ink(
     changed
 }
 
+/// Share of the pixels well inside a face that must be solid for it to be solid.
+const SOLID_SHARE: f32 = 0.9;
+
+/// Give the flat faces that are solid a solid ink. Returns how many got one.
+///
+/// Every pixel is labelled with an ink the palette has, and the palette leaves out a colour
+/// that is mostly found in blends: one with less than [`color::BLEND_INTERIOR_FRACTION`] of its
+/// pixels inside an area of it. A small grey area among black outlines fails that, since every
+/// outline has a rim of the same grey. Its pixels then go to the nearest ink there is, and
+/// a half-clear one can be: in `openmoji/1F4DD` at 128 px, a single pixel of the pencil's rim
+/// became an ink by claiming the grey beside it. The ferrule, solid `#d0cfce`, was painted
+/// `#cecdcc` at 52 % opacity.
+///
+/// Here the face is known, so its inside answers it. In 1,652 pictures, 40 flat faces of a
+/// see-through ink hold a solid pixel well inside them: 38 are solid throughout, and the other
+/// two at 35 % and 0.1 %, so where the share is cut ([`SOLID_SHARE`]) hardly matters.
+/// The fill is the median colour of the inside, and the ink an opaque one of that colour, added
+/// to the palette if it has none.
+fn give_solid_faces_solid_ink(
+    faces: &[u16],
+    (w, h): (usize, usize),
+    (rgb, alpha): (&[[f32; 3]], &[f32]),
+    face_fill: &mut [gradient::FillFit],
+    face_color: &mut [usize],
+    face_fade: &[Option<Fade>],
+    pal: &mut Palette,
+) -> usize {
+    let n = face_fill.len().min(face_color.len());
+    let see_through = |f: usize| {
+        let a = pal.alpha.get(face_color[f]).copied().unwrap_or(1.0);
+        let flat = matches!(face_fill[f].model, gradient::FillModel::Flat(_));
+        a < TRANSLUCENT_BELOW && flat && face_fade.get(f).is_none_or(Option::is_none)
+    };
+    let wanted: Vec<bool> = (0..n).map(see_through).collect();
+    if w < 3 || h < 3 || !wanted.contains(&true) {
+        return 0;
+    }
+    // Per wanted face, the pixels well inside it: (how many, the solid ones).
+    let mut inside: Vec<(usize, Vec<usize>)> = vec![(0, Vec::new()); n];
+    for y in 1..h - 1 {
+        for p in y * w + 1..(y + 1) * w - 1 {
+            let f = faces[p];
+            let whole = [p - 1, p + 1, p - w, p + w].iter().all(|&q| faces[q] == f);
+            if whole && wanted.get(f as usize) == Some(&true) {
+                let (all, solid) = &mut inside[f as usize];
+                *all += 1;
+                if alpha[p] >= OPAQUE {
+                    solid.push(p);
+                }
+            }
+        }
+    }
+    let mut changed = 0;
+    for (f, (all, solid)) in inside.iter().enumerate() {
+        if solid.is_empty() || (solid.len() as f32) < SOLID_SHARE * *all as f32 {
+            continue;
+        }
+        let c = gradient::carve::median_colour(rgb, solid);
+        let same = |i: &usize| {
+            let near = (0..3).all(|k| (pal.rgb[*i][k] - c[k]).abs() <= 1.0 / 255.0);
+            near && pal.alpha.get(*i).is_none_or(|&a| a >= TRANSLUCENT_BELOW)
+        };
+        face_color[f] = (0..pal.len()).find(same).unwrap_or_else(|| {
+            pal.colors.push(rgb_to_oklab(c));
+            pal.rgb.push(c);
+            pal.weight.push(solid.len() as f32 / (w * h) as f32);
+            pal.alpha.push(1.0);
+            pal.len() - 1
+        });
+        face_fill[f].model = gradient::FillModel::Flat(c);
+        changed += 1;
+    }
+    changed
+}
+
+/// Stage 9 of [`trace_color`]: the fill, ink and fade of every face, taken from the label it was
+/// split from (`src`). Solid faces then get a solid ink ([`give_solid_faces_solid_ink`]), and
+/// the fills are settled ([`settle_fills`]).
+fn paint_faces(
+    (faces, src): (&[u16], &[usize]),
+    size: (usize, usize),
+    pixels: (&[[f32; 3]], &[f32]),
+    (fills, inks, fades): (&[gradient::FillFit], &[usize], &[Option<Fade>]),
+    pal: &mut Palette,
+) -> (Vec<gradient::FillFit>, Vec<usize>, Vec<Option<Fade>>) {
+    let mut fill = front_end::face_fills(src, fills, pal, [1.0, 1.0, 1.0]);
+    let mut ink = front_end::face_inks(src, inks);
+    let fade: Vec<Option<Fade>> = (src.iter().map(|&l| fades.get(l).cloned().flatten())).collect();
+    let solid = give_solid_faces_solid_ink(faces, size, pixels, &mut fill, &mut ink, &fade, pal);
+    crate::diag!(
+        "fills",
+        "native alpha: solid faces given a solid ink: {solid}"
+    );
+    settle_fills(faces, size, pixels, &mut fill, &ink, &fade, pal);
+    (fill, ink, fade)
+}
+
 /// The colour path with transparency carried natively. Mirrors
 /// [`crate::trace_color_full_with_alpha`] stage for stage; see the module docs for what
 /// changes and why.
@@ -894,8 +1051,8 @@ fn paint_thin_faces_their_ink(
 ///    named by the clear ink;
 /// 8. **fades**: `merge_fades` joins translucent bands into opacity gradients (with
 ///    `opts.gradients`);
-/// 9. **split**: [`crate::split_components`], then each face's fill, ink, fade and rim
-///    opacity;
+/// 9. **split**: [`crate::split_components`], then each face's fill, ink and fade
+///    ([`paint_faces`]) and its rim's opacity;
 /// 10. everything after the face map is shared: [`crate::finish_color_trace_alpha`] with
 ///     the source alpha and each face's opacity, and the fades attached to the result.
 pub fn trace_color(img: &Rgba, opts: &ColorOptions, alpha: &[f32]) -> ColorTrace {
@@ -910,7 +1067,7 @@ pub fn trace_color(img: &Rgba, opts: &ColorOptions, alpha: &[f32]) -> ColorTrace
     gates.report_native(w, h);
     let soft_intake = gates.soft_intake;
 
-    let (pal, mut labels, sigma_noise) =
+    let (mut pal, mut labels, sigma_noise) =
         palette_and_labels(&rgb, alpha, (w, h), opts, sigma_noise, &gates, &mut sw);
     sw.mark("labels");
     inkvec_core::progress::begin("despeckle");
@@ -935,12 +1092,15 @@ pub fn trace_color(img: &Rgba, opts: &ColorOptions, alpha: &[f32]) -> ColorTrace
     sw.mark("merge_bands");
     inkvec_core::progress::begin("carve");
     let carved_from = fills_by_label.len();
-    if stages
-        .carve(&mut labels, &mut fills_by_label, &mut label_ink, None)
-        .is_some()
-    {
-        name_carved_paint(&labels, &rgb, alpha, &pal, &mut label_ink, carved_from);
-    }
+    stages.carve(&mut labels, &mut fills_by_label, &mut label_ink, None);
+    // The merge cuts out what its gradients leave as well, and knows no opacity either. Its
+    // other regions have a rim of half clear pixels, and no gap.
+    let mixed = name_carved_paint(&labels, &rgb, alpha, &pal, &mut label_ink, pal.len());
+    let fills = &mut fills_by_label;
+    let flat = |l: usize| matches!(fills[l].model, gradient::FillModel::Flat(_));
+    let holds = |&(l, share): &(usize, f32)| l >= carved_from || (flat(l) && share >= 0.25);
+    let gaps: Vec<usize> = mixed.iter().filter(|m| holds(m)).map(|m| m.0).collect();
+    cut_carved_gaps(&mut labels, &rgb, alpha, &pal, &label_ink, fills, &gaps);
     sw.mark("carve");
     inkvec_core::progress::begin("fades");
     let fade_of_label = if opts.gradients {
@@ -963,21 +1123,12 @@ pub fn trace_color(img: &Rgba, opts: &ColorOptions, alpha: &[f32]) -> ColorTrace
     inkvec_core::progress::begin("split");
     let (labels, face_src) = crate::split_components(&labels, w, h);
     sw.mark("split");
-    let n_faces = face_src.len();
-    let mut face_fill = front_end::face_fills(&face_src, &fills_by_label, &pal, [1.0, 1.0, 1.0]);
-    let face_color = front_end::face_inks(&face_src, &label_ink);
-    let face_fade: Vec<Option<Fade>> = face_src
-        .iter()
-        .map(|&l| fade_of_label.get(l).cloned().flatten())
-        .collect();
-    settle_fills(
-        &labels,
+    let (face_fill, face_color, face_fade) = paint_faces(
+        (&labels, &face_src),
         (w, h),
         (&rgb, alpha),
-        &mut face_fill,
-        &face_color,
-        &face_fade,
-        &pal,
+        (&fills_by_label, &label_ink, &fade_of_label),
+        &mut pal,
     );
     let face_alpha = rim_alpha(&face_fade, &face_color, &pal);
     let mut tr = crate::finish_color_trace_alpha(
@@ -988,7 +1139,7 @@ pub fn trace_color(img: &Rgba, opts: &ColorOptions, alpha: &[f32]) -> ColorTrace
         labels,
         face_fill,
         face_color,
-        n_faces,
+        face_src.len(),
         sigma_noise,
         soft_intake,
         &mut sw,

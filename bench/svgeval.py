@@ -31,8 +31,9 @@ import shutil
 import subprocess
 import sys
 import time
+import zipfile
 from concurrent.futures import ProcessPoolExecutor
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -44,6 +45,8 @@ WORK = Path(os.environ.get("INKVEC_BENCH_WORK", BENCH / "data" / "_work"))
 STATE = BENCH / "data" / "_state"
 CACHE = Path(os.environ.get("INKVEC_BENCH_CACHE", BENCH / "data" / "_cache"))
 sys.path.insert(0, str(BENCH))
+
+from inkvec_bench import runner  # noqa: E402
 
 JUDGE_SIZE = 1024
 EXE = "inkvec.exe" if os.name == "nt" else "inkvec"
@@ -259,6 +262,12 @@ def flatten_onto_white(src: Path, dst: Path) -> None:
         tmp.unlink(missing_ok=True)
 
 
+def cached_name(stem: str, made_from: Path) -> str:
+    """A name in the cache for a picture made from a file: it changes when the file does, so a
+    cache kept from one commit to the next never serves the picture of an older file."""
+    return f"{stem}-{hashlib.sha256(made_from.read_bytes()).hexdigest()[:12]}.png"
+
+
 def item_paths(it: dict) -> tuple[Path, Path]:
     """The input raster at the current tier and the artist's SVG for one icon.
 
@@ -273,10 +282,10 @@ def item_paths(it: dict) -> tuple[Path, Path]:
     gt = ROOT / "bench" / "data" / "corpus_svg" / it["corpus"] / f"{it['stem']}.svg"
     if not png.exists() and base_tier(t) != t:
         src = ROOT / "bench" / "data" / "corpus_raster" / it["corpus"] / base_tier(t) / f"{it['stem']}.png"
-        derived = CACHE / "raster" / t / it["corpus"] / f"{it['stem']}.png"
-        if not derived.exists() and src.exists():
-            flatten_onto_white(src, derived)
-        png = derived
+        if src.exists():
+            png = CACHE / "raster" / t / it["corpus"] / cached_name(it["stem"], src)
+            if not png.exists():
+                flatten_onto_white(src, png)
     return png, gt
 
 
@@ -430,12 +439,26 @@ class ImageScore:
     # them; and the part of it more than a pixel from any artist edge.
     geom: float = 0.0
     geom_far: float = 0.0
+    # Sharp changes where the artist's shading is smooth (`inkvec_bench/steps.py`).
+    steps: float = 0.0
+    # Page showing through solid parts, or paint on the empty page (`inkvec_bench/holes.py`);
+    # None in a row recorded before it was read there.
+    holes: float | None = None
+    # Share of the two files' colours that only one has (`design.palette_gap`).
+    colour_gap: float = 0.0
+    # What the file holds (`design.GATE_COUNTS`).
+    gradients: int = 0
+    colours: int = 0
+    stops: int = 0
+    elements: int = 0
+    bytes: int = 0
+    subpaths: int = 0
     svg: str = ""
     # SHA-256 of the emitted SVG's bytes. Two builds that emit the same bytes for an icon
     # score it identically, so the gate can tell "unchanged" from "changed by a tie".
     sha256: str = ""
-    # True when the SVG's bytes matched the ones a baseline scored (`Job.known`), so the
-    # scores above are the baseline's, not recomputed; `mirror` and `dists` are then NaN.
+    # True when the SVG's bytes were scored before (`Job.known`), so the scores above are the
+    # ones found then; `mirror` and `dists` are then NaN.
     reused: bool = False
     # The design battery (`inkvec_bench/design.py`) when asked for (`Job.human`):
     # {"trace": {statistic: value}, "div": {statistic: distance from the artist's file}}.
@@ -443,6 +466,11 @@ class ImageScore:
     # CPU seconds this icon cost in its worker: the tracer ("trace"), the gate's signals
     # ("score", 0 when reused) and the design battery ("human").
     cpu: dict = field(default_factory=dict)
+    # What tracing took: CPU seconds (wall where the system does not say), the same for the
+    # reference build when there is one (`Job.ref`), and the tracer's peak memory in MB.
+    time: float = 0.0
+    time_ref: float | None = None
+    peak_mb: float | None = None
 
 
 @dataclass
@@ -560,7 +588,14 @@ def _init_worker():
 #:
 #: 4 (2026-10-10): `geom` and `geom_far`, the geometric match to the artist's file
 #: (`inkvec_bench/geomatch.py`), are scored. Every earlier signal is unchanged.
-SCORER_VERSION = 4
+#:
+#: 5 (2026-12-25): `steps`, false steps inside the artist's shading
+#: (`inkvec_bench/steps.py`), `holes`, page showing through (`inkvec_bench/holes.py`),
+#: `colour_gap`, colours that are not the artist's (`design.palette_gap`), and the counts of
+#: `design.GATE_COUNTS` are scored. Two readers learnt a shape whose fills are layered
+#: inside a `<clipPath>`: its outline counts, once, in `ratio`, and the page-sized sheets of
+#: fill do not in `turning`. No earlier trace writes one, so every earlier signal is unchanged.
+SCORER_VERSION = 5
 
 
 def _rgb8(img: np.ndarray) -> np.ndarray:
@@ -579,6 +614,16 @@ def _from_rgb8(img8: np.ndarray) -> np.ndarray:
 
 
 def gt_render(gt: Path, corpus: str, stem: str) -> np.ndarray:
+    """`gt_pixels` as floats in [0, 1], what the colour measures take."""
+    return _from_rgb8(gt_pixels(gt, corpus, stem))
+
+
+def _gt_picture(gt: Path, corpus: str, stem: str) -> Path:
+    """Where the cache holds the render of an artist's file."""
+    return CACHE / f"gt{JUDGE_SIZE}" / corpus / cached_name(stem, gt)
+
+
+def gt_pixels(gt: Path, corpus: str, stem: str) -> np.ndarray:
     """The artist's SVG rendered at JUDGE_SIZE over white, as the 8-bit image the cache holds.
 
     The render is cached on disk as an RGB PNG (a few hundred KB each). The function returns
@@ -611,9 +656,9 @@ def gt_render(gt: Path, corpus: str, stem: str) -> np.ndarray:
     """
     from PIL import Image
     from inkvec_bench import render
-    cp = CACHE / f"gt{JUDGE_SIZE}" / corpus / f"{stem}.png"
+    cp = _gt_picture(gt, corpus, stem)
     if cp.exists():
-        return _from_rgb8(np.asarray(Image.open(cp).convert("RGB")))
+        return np.asarray(Image.open(cp).convert("RGB"))
     ref8 = _rgb8(render.composite(render.render(gt.read_text(encoding="utf-8"), JUDGE_SIZE, JUDGE_SIZE)))
     cp.parent.mkdir(parents=True, exist_ok=True)
     tmp = cp.with_name(f"{cp.stem}.{os.getpid()}.tmp.png")
@@ -624,7 +669,35 @@ def gt_render(gt: Path, corpus: str, stem: str) -> np.ndarray:
         # Windows refuses to replace a file another process has open; that process wrote
         # the same bytes, so drop ours.
         tmp.unlink(missing_ok=True)
-    return _from_rgb8(ref8)
+    return ref8
+
+
+def artist_page(gt: Path, ref8: np.ndarray, raster_px: int) -> dict[str, np.ndarray]:
+    """What the measures read of the artist's file at every pixel of its render `ref8`:
+    `smooth` (`steps.smooth`), its coverage `cover`, where that is `even` (`holes.even`) and
+    where it is `inked` (`holes.inked`).
+    Kept in the cache by the file's hash: it is the same in every run."""
+    from inkvec_bench import holes, render, steps
+    rule = f"3|{JUDGE_SIZE}|{raster_px}|{steps.SPAN}|{steps.EDGE}|{holes.NEAR_WHITE}|"
+    key = hashlib.sha256(rule.encode() + gt.read_bytes()).hexdigest()[:32]
+    cp = CACHE / "page" / f"{key}.npz"
+    n = ref8.shape[0]
+    if cp.exists():
+        with suppress(OSError, ValueError, KeyError, zipfile.BadZipFile), np.load(cp) as z:
+            bits = {k: np.unpackbits(z[k], count=n * n).reshape(n, n).astype(bool)
+                    for k in ("smooth", "even", "inked")}
+            return {**bits, "cover": z["cover"]}
+    cover = render.pixels(gt.read_text(encoding="utf-8"), n, n)[..., 3]
+    page = {"smooth": steps.smooth(ref8, raster_px), "even": holes.even(cover, raster_px),
+            "inked": holes.inked(cover, ref8, raster_px)}
+    cp.parent.mkdir(parents=True, exist_ok=True)
+    tmp = cp.with_name(f"{cp.stem}.{os.getpid()}.tmp.npz")
+    np.savez_compressed(tmp, cover=cover, **{k: np.packbits(v) for k, v in page.items()})
+    try:
+        os.replace(tmp, cp)
+    except OSError:  # Windows: another worker has the same file open
+        tmp.unlink(missing_ok=True)
+    return {**page, "cover": cover}
 
 
 # --- result cache ---------------------------------------------------------------------
@@ -641,6 +714,71 @@ def gt_render(gt: Path, corpus: str, stem: str) -> np.ndarray:
 #
 # What is deliberately not cached: runs that keep the SVGs (the caller wants the files),
 # and the serial canary (its whole point is a wall-clock measurement).
+
+
+#: Hex digits of an SVG's SHA-256 that name it: 64 bits, so two different SVGs of one icon
+#: collide with probability 2^-64, and a baseline stays a third smaller.
+SHA_CHARS = 16
+
+
+def scorer_key(axes: tuple[str, ...]) -> str:
+    """A hash of everything the scores `axes` come from: the scorer's own sources, the
+    renderer's, and the versions of the packages it calls. Scores kept under it are never read
+    by another scorer, not even one edited a minute ago."""
+    from importlib import metadata
+    h = hashlib.sha256(" ".join(axes).encode())
+    here = Path(__file__).parent
+    for p in [Path(__file__), *sorted(here.glob("inkvec_bench/**/*.py")),
+              here / "raster" / "Cargo.lock", *sorted(here.glob("raster/src/*.rs"))]:
+        h.update(p.read_bytes())
+    for name in ("numpy", "scipy", "pillow", "scikit-image", "svgelements", "resvg_py"):
+        with suppress(metadata.PackageNotFoundError):
+            h.update(f"{name}={metadata.version(name)}".encode())
+    return h.hexdigest()[:16]
+
+
+class SeenScores:
+    """The scores of every SVG scored before at the current tier, by icon and content, on disk.
+
+    The scorer is a pure function of the SVG, the artist's file and the raster, so an SVG with
+    known bytes need not be scored again, whichever build wrote it: a change that alters a few
+    icons is scored on those few, on the first run as on the tenth. One file per tier and
+    `scorer_key`, one line per SVG, which names the raster and the artist's file it was scored
+    against; past `MOST_BYTES` it starts afresh."""
+
+    MOST_BYTES = 64 << 20
+
+    def __init__(self, axes: tuple[str, ...], items: list[dict]):
+        self.axes = axes
+        self.path = CACHE / "seen" / f"{scorer_key(axes)}-{tier()}.jsonl"
+        self.inputs = {f"{it['corpus']}/{it['stem']}": self._inputs(it) for it in items}
+        self.known: dict[str, dict[str, dict]] = {}
+        if self.path.exists() and self.path.stat().st_size > self.MOST_BYTES:
+            self.path.unlink()
+        if self.path.exists():
+            for line in self.path.read_text(encoding="utf-8").splitlines():
+                with suppress(ValueError):        # a line cut short by a stopped run
+                    key, inputs, sha, values = json.loads(line)
+                    if self.inputs.get(key) == inputs:
+                        self.known.setdefault(key, {})[sha] = dict(zip(axes, values))
+
+    @staticmethod
+    def _inputs(it: dict) -> str:
+        """A hash of the raster and of the artist's file of one icon."""
+        h = hashlib.sha256()
+        for path in item_paths(it):
+            h.update(path.read_bytes() if path.exists() else b"missing")
+        return h.hexdigest()[:SHA_CHARS]
+
+    def add(self, images: list[ImageScore]) -> None:
+        """Keep what a run scored."""
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with open(self.path, "a", encoding="utf-8", newline="\n") as f:
+            for i in images:
+                if not i.reused:
+                    key = f"{i.corpus}/{i.stem}"
+                    f.write(json.dumps([key, self.inputs[key], i.sha256[:SHA_CHARS],
+                                        [getattr(i, ax) for ax in self.axes]]) + "\n")
 
 
 def exe_key(exe: Path) -> str:
@@ -683,7 +821,9 @@ def cache_save(exe: Path, extra_args, entries: dict) -> None:
 
 
 CACHE_FIELDS = ("de00", "dists", "ratio", "seconds", "corpus", "stem",
-                "self_res", "turning", "mirror", "geom", "geom_far", "sha256")
+                "self_res", "turning", "mirror", "geom", "geom_far", "steps", "holes",
+                "colour_gap", "gradients", "colours", "stops", "elements", "bytes", "subpaths",
+                "sha256")
 
 
 def structure_signals(svg: str, src_png: Path) -> dict:
@@ -795,10 +935,11 @@ def human_stats(svg: str, gt: Path, raster_px: int) -> dict:
 class Job:
     """One icon to trace and score; picklable, so it is what the pool's workers receive.
 
-    `tier` is set in the worker, so one pool serves every condition. `known` is a
-    baseline's (SHA-256 prefix, {axis: value}) for the icon: when the new SVG's bytes have
-    that hash, the icon is not scored again and takes those values (`ImageScore.reused`).
-    `human` asks for the design battery."""
+    `tier` is set in the worker, so one pool serves every condition. `known` holds the scores
+    of SVGs of this icon seen before, by the first `SHA_CHARS` digits of their SHA-256: a trace
+    with one of those hashes is not scored again and takes those values (`ImageScore.reused`).
+    `human` asks for the design battery. `ref` is a second build to trace the icon with, just
+    before (`ref_first`) or just after, for its time alone."""
 
     exe: Path
     it: dict
@@ -806,25 +947,32 @@ class Job:
     extra_args: tuple = ()
     keep_svg: bool = False
     tier: str = ""
-    known: tuple | None = None
+    known: dict | None = None
     human: bool = False
+    ref: Path | None = None
+    ref_first: bool = False
 
 
-def _trace(job: Job) -> tuple[dict | None, Path, float, subprocess.CompletedProcess | None]:
-    """Run the tracer on one icon: (failure or None, output path, seconds, result)."""
+def _trace(job: Job, exe: Path | None = None) -> tuple[dict | None, Path, runner.Cost]:
+    """Run the tracer on one icon: (failure or None, output path, what it cost). `exe` is the
+    build to run when not the job's own; its file is named apart."""
     it = job.it
-    out = Path(job.out_dir) / f"{it['corpus']}__{it['stem']}.svg"
-    t0 = time.time()
-    try:
-        r = subprocess.run([str(job.exe), str(item_paths(it)[0]), "-o", str(out), "--quiet",
-                            *job.extra_args], capture_output=True, timeout=TRACE_TIMEOUT)
-    except subprocess.TimeoutExpired:
-        return {"fail": f"{it['stem']}: timeout after {TRACE_TIMEOUT}s"}, out, 0.0, None
-    dt = time.time() - t0
-    if r.returncode != 0:
-        return ({"fail": f"{it['stem']}: exit {r.returncode}: "
-                         f"{r.stderr.decode('utf-8', 'replace')[-300:]}"}, out, dt, r)
-    return None, out, dt, r
+    out = Path(job.out_dir) / f"{it['corpus']}__{it['stem']}{'.ref' if exe else ''}.svg"
+    cost = runner.run([str(exe or job.exe), str(item_paths(it)[0]), "-o", str(out), "--quiet",
+                       *job.extra_args], TRACE_TIMEOUT)
+    if cost.code is None:
+        return {"fail": f"{it['stem']}: timeout after {TRACE_TIMEOUT}s"}, out, cost
+    if cost.code != 0:
+        return {"fail": f"{it['stem']}: exit {cost.code}: {cost.stderr}"}, out, cost
+    return None, out, cost
+
+
+def _time_ref(job: Job) -> float | None:
+    """What the reference build takes for the icon, or None if it cannot trace it: a build that
+    stops early would read as fast."""
+    fail, out, cost = _trace(job, job.ref)
+    out.unlink(missing_ok=True)
+    return None if fail else cost.seconds
 
 
 def score_svg(svg: str, it: dict, png: Path, gt: Path, render_path: Path | None = None) -> dict:
@@ -833,21 +981,42 @@ def score_svg(svg: str, it: dict, png: Path, gt: Path, render_path: Path | None 
     or {"fail": reason}. `render_path`, when given, receives the 1024 px render as a PNG
     (for DISTS, scored in the parent)."""
     from PIL import Image
-    from inkvec_bench import render, svgmodel
+    from inkvec_bench import design, render, svgmodel
+    from inkvec_bench.holes import holes, without_page
     from inkvec_bench.metrics import color as mcolor
+    from inkvec_bench.steps import steps
+    n = JUDGE_SIZE
     try:
-        b = render.composite(render.render(svg, JUDGE_SIZE, JUDGE_SIZE))
+        drawn = render.pixels(svg, n, n)
     except BaseException as e:  # resvg raises odd things on malformed output
         return {"fail": f"{it['stem']}: render {type(e).__name__}"}
-    ref = gt_render(gt, it["corpus"], it["stem"])
+    ref8, ours8 = gt_pixels(gt, it["corpus"], it["stem"]), render.over_white(drawn)
     if render_path is not None:
-        Image.fromarray((np.clip(b, 0, 1) * 255 + 0.5).astype(np.uint8)).save(render_path, optimize=False)
+        Image.fromarray(ours8).save(render_path, optimize=False)
+    # A solid pixel's colour over white is its own, and an empty one's is white, in floats as in
+    # 8 bits; only the partly covered ones need the arithmetic.
+    read = mcolor.read_by_delta_e00(n * n)
+    rgba = drawn.reshape(-1, 4)[read]
+    ref, ours = (_from_rgb8(a.reshape(-1, 3)[read]) for a in (ref8, ours8))
+    part = render.partly_covered(rgba)
+    ours[part] = render.composite(_from_rgb8(rgba[part]))
     sig = structure_signals(svg, png)
     try:
         sig.update(geometric_match(svg, gt, png))
     except BaseException as e:  # resvg raises odd things on malformed output
         return {"fail": f"{it['stem']}: geometric match {type(e).__name__}"}
-    return dict(**sig, de00=float(mcolor.delta_e00(ref, b)["de00_mean"]),
+    with Image.open(png) as im:
+        side = im.size[0]
+    page, prof = artist_page(gt, ref8, side), design.profile(svg)
+    opaque, palette = is_opaque(png), artist_design(gt, side)["palette"]
+    cover, solid = drawn[..., 3], page["inked" if opaque else "even"]
+    if opaque and prof["page"]:
+        cover = render.pixels(without_page(svg), n, n)[..., 3]
+    return dict(**sig, de00=float(mcolor.delta_e00(ref, ours)["de00_mean"]),
+                steps=steps(ours8, ref8, page["smooth"]),
+                holes=holes(cover, page["cover"], solid),
+                colour_gap=design.palette_gap(prof["palette"], palette, opaque),
+                **{k: prof[k] for k in design.GATE_COUNTS},
                 ratio=svgmodel.parse(svg).n_params / max(1, it["gt_params"]))
 
 
@@ -858,7 +1027,7 @@ def score_one(job: Job) -> dict:
     render instead (`score_set`), unless `INKVEC_SKIP_DISTS=1` (the gate), when no render
     is saved at all.
 
-    An icon whose SVG bytes match `job.known`'s hash is not scored: its scores are the
+    An icon whose SVG bytes match a hash of `job.known` is not scored: its scores are the
     known ones, exactly what scoring the same bytes again would give (the scorer is a pure
     function of the files), at the cost of the trace alone."""
     if job.tier:
@@ -867,19 +1036,23 @@ def score_one(job: Job) -> dict:
     png, gt = item_paths(it)
     if not png.exists() or not gt.exists():
         return {"fail": f"{it['stem']}: missing input"}
-    c0 = _children_cpu()
-    fail, out, dt, _ = _trace(job)
+    ref = _time_ref(job) if job.ref and job.ref_first else None
+    fail, out, cost = _trace(job)
     if fail:
         return fail
-    cpu = {"trace": _children_cpu() - c0}
+    if job.ref and not job.ref_first:
+        ref = _time_ref(job)
+    cpu = {"trace": cost.cpu or 0.0}
     c0 = time.process_time()
     raw = out.read_bytes()                  # hashed as written ...
     svg = out.read_text(encoding="utf-8")   # ... and scored as before (newline-translated)
     sha = hashlib.sha256(raw).hexdigest()
-    res = {"stem": it["stem"], "corpus": it["corpus"], "seconds": dt,
+    res = {"stem": it["stem"], "corpus": it["corpus"], "seconds": cost.wall,
+           "time": cost.seconds, "time_ref": ref, "peak_mb": cost.peak_mb,
            "svg": svg if job.keep_svg else "", "sha256": sha}
-    if job.known and job.known[0] and sha.startswith(job.known[0]):
-        res.update(job.known[1], dists=float("nan"), mirror=float("nan"), reused=True)
+    known = (job.known or {}).get(sha[:SHA_CHARS])
+    if known is not None:
+        res.update(known, dists=float("nan"), mirror=float("nan"), reused=True)
     else:
         want_dists = os.environ.get("INKVEC_SKIP_DISTS") != "1"
         rp = Path(job.out_dir) / f"{it['corpus']}__{it['stem']}.render.png" if want_dists else None
@@ -889,7 +1062,7 @@ def score_one(job: Job) -> dict:
         res.update(sig, dists=0.0)
         if rp is not None:
             res["_render"] = str(rp)
-            res["_gt"] = str(CACHE / f"gt{JUDGE_SIZE}" / it["corpus"] / f"{it['stem']}.png")
+            res["_gt"] = str(_gt_picture(gt, it["corpus"], it["stem"]))
     cpu["score"] = time.process_time() - c0
     if job.human:
         from PIL import Image
@@ -901,16 +1074,6 @@ def score_one(job: Job) -> dict:
     if not job.keep_svg:
         out.unlink(missing_ok=True)
     return res
-
-
-def _children_cpu() -> float:
-    """CPU seconds of every child process this one has waited for (the tracer)."""
-    try:
-        import resource
-    except ImportError:  # Windows: no rusage; the breakdown reads 0 there
-        return 0.0
-    r = resource.getrusage(resource.RUSAGE_CHILDREN)
-    return r.ru_utime + r.ru_stime
 
 
 def _dists_in_parent(results: list[dict]) -> None:
@@ -958,11 +1121,13 @@ def scoring_pool(workers: int):
 
 def score_set(exe: Path, name: str, items: list[dict], out_dir: Path, extra_args=(),
               keep_svgs: bool = False, workers: int = 1, use_cache: bool = True,
-              known: dict | None = None, human: bool = False, pool=None) -> SetScore:
-    """Trace and score `items`. `known` maps `family/stem` to a baseline's (SHA-256 prefix,
-    {axis: value}): those icons are scored only if their SVG bytes changed (`score_one`).
-    `human` adds the design battery to every icon. `pool` is a `scoring_pool` to run in
-    (else one is made for this set when `workers` > 1)."""
+              known: dict | None = None, human: bool = False, pool=None,
+              ref: Path | None = None) -> SetScore:
+    """Trace and score `items`. `known` maps `family/stem` to the scores of SVGs seen before, by
+    hash (`Job.known`): only an SVG with new bytes is scored. `human` adds the design battery to
+    every icon. `pool` is a `scoring_pool` to run in (else one is made for this set when
+    `workers` > 1). With `ref`, every icon is also timed with that build, first on every second
+    icon, so that neither build systematically runs on a warmer machine."""
     out_dir.mkdir(parents=True, exist_ok=True)
     ss = SetScore(name)
     # Anything already scored for this exact build comes off disk; only the rest is traced.
@@ -982,7 +1147,8 @@ def score_set(exe: Path, name: str, items: list[dict], out_dir: Path, extra_args
         items = todo
     known = known or {}
     jobs = [Job(exe, it, out_dir, tuple(extra_args), keep_svgs, tier(),
-                known.get(f"{it['corpus']}/{it['stem']}"), human) for it in items]
+                known.get(f"{it['corpus']}/{it['stem']}"), human, ref, n % 2 == 0)
+            for n, it in enumerate(items)]
     if pool is not None and jobs:
         results = list(pool.map(score_one, jobs, chunksize=1))
     elif workers <= 1 or len(jobs) < 2:

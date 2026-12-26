@@ -34,7 +34,7 @@
 //! and the entry point.
 
 use crate::curves::{self, Segment};
-use crate::{optimal_polygon, FitConfig};
+use crate::{optimal_polygon, FitConfig, FittedPath};
 use inkvec_core::math::DetMath;
 use inkvec_core::{Point, Polyline};
 use std::f64::consts::{PI, TAU};
@@ -118,7 +118,10 @@ pub mod ellipse;
 pub mod round_rect;
 pub(crate) mod solver;
 
-pub use ellipse::{ellipse_chi2, fit_ellipse, fit_ellipse_algebraic, EllipseFit};
+pub use ellipse::{
+    ellipse_chi2, fit_ellipse, fit_ellipse_algebraic, fit_ellipse_screened, taubin_ellipse,
+    EllipseFit,
+};
 pub use round_rect::{fit_round_rect, round_rect_distance, RoundRectFit};
 pub(crate) use solver::{levenberg_marquardt, solve};
 
@@ -669,6 +672,58 @@ fn round_rect_segments(rr: &RoundRectFit, start: Point, sign: f64, end: Point) -
     out
 }
 
+/// The path form of a whole primitive, as the fits above write it, from the point of its
+/// outline nearest `near`: with the angle about its centre increasing when `forward`,
+/// decreasing otherwise.
+///
+/// This is how a primitive whose numbers were changed after the fit gets a path that agrees
+/// with them again.
+pub fn primitive_outline(kind: &PrimitiveKind, near: Point, forward: bool) -> FittedPath {
+    let sign = if forward { 1.0 } else { -1.0 };
+    let (start, segments) = match *kind {
+        PrimitiveKind::Circle { c, r } => {
+            let a0 = (near - c).angle();
+            let start = Point::new(c.x + r * a0.det_cos(), c.y + r * a0.det_sin());
+            (start, arc_segments(c, r, a0, sign * TAU, start))
+        }
+        PrimitiveKind::Ellipse { c, rx, ry, angle } => {
+            let e = EllipseFit {
+                c,
+                rx,
+                ry,
+                angle,
+                chi2: 0.0,
+            };
+            let start = e.at(e.contact(near).1);
+            (start, ellipse_cubics(&e, start, sign, start))
+        }
+        PrimitiveKind::RoundRect { x, y, w, h, rx } => {
+            let rr = RoundRectFit {
+                x,
+                y,
+                w,
+                h,
+                rx,
+                chi2: 0.0,
+            };
+            let start = round_rect_pieces(&rr)
+                .iter()
+                .map(|p| {
+                    let (u, d) = p.nearest(near);
+                    (p.segment(0.0, u, None).end(), d)
+                })
+                .min_by(|a, b| a.1.total_cmp(&b.1))
+                .map_or(near, |(p, _)| p);
+            (start, round_rect_segments(&rr, start, sign, start))
+        }
+    };
+    FittedPath {
+        start,
+        segments,
+        closed: true,
+    }
+}
+
 /// Signed area of the closed polygon; positive when the angle about the interior increases.
 ///
 /// The shoelace formula `½·Σ (x_i·y_{i+1} − x_{i+1}·y_i)`, px², wrapping from the last
@@ -921,7 +976,7 @@ fn offer_ellipse(run: &PrimRun<'_>, circle: Option<CircleFit>, sign: f64, best: 
         .map(|p| p.dist(pts[0]))
         .fold(0.0f64, f64::max)
         .max(1.0);
-    if let Some(e) = ellipse::fit_ellipse_screened(pts, run.sigma, circle, run.gate) {
+    if let Some(e) = fit_ellipse_screened(pts, run.sigma, circle, run.gate) {
         let sane = e.rx.is_finite()
             && e.ry.is_finite()
             && e.c.x.is_finite()

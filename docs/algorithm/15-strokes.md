@@ -13,17 +13,18 @@ Cholesky), `bvh.rs` (nearest-piece search), `grid.rs` (bucket grid and ray walks
 (merges, the splits run backwards). The decision and the SVG elements:
 `crates/inkvec-cli/src/ribbons.rs`.
 **Entry points:** `ribbon::fit_face()` (`crates/inkvec-trace/src/ribbon.rs:327`), called per
-candidate face by `ribbons::choose()` (`crates/inkvec-cli/src/ribbons.rs:173`), which
-`ribbons::stage()` (`crates/inkvec-cli/src/ribbons.rs:79`) runs unless
+candidate face by `ribbons::choose()` (`crates/inkvec-cli/src/ribbons.rs:175`), which
+`ribbons::stage()` (`crates/inkvec-cli/src/ribbons.rs:92`) runs unless
 `--no-detect-strokes` / `Options::detect_strokes = false` (`crates/inkvec-cli/src/args.rs:199`,
 `crates/inkvec/src/options.rs:112`) switches it off; for the benchmarks `INKVEC_RIBBONS=0`
 switches it off and `INKVEC_RIBBONS=1` on (`crates/inkvec-cli/src/ribbons.rs:70`).
 **Pipeline position:** Quality mode, colour output only (not `--mode fast`, not
 `--monochrome`): after every boundary is fitted, repaired and mirrored and every face's
-fill and transparency are settled, before the document is written
-(`crates/inkvec-cli/src/pipeline.rs:438`). The emitter drops the faces written as strokes
-from the fill tree and paints the strokes on top (`crates/inkvec-cli/src/emit.rs:181`,
-`write_ribbons`, `crates/inkvec-cli/src/emit.rs:1310`).
+fill and transparency are settled, before the document is written, beside the refit of the
+curves to the pixels ([chapter 16](16-refit.md)), whose result it does not read
+(`crates/inkvec-cli/src/pipeline.rs:429`). The emitter drops the faces written as strokes
+from the fill tree and paints the strokes on top (`crates/inkvec-cli/src/emit.rs:168`,
+`write_ribbons`, `crates/inkvec-cli/src/emit.rs:1393`).
 
 ## What problem this solves
 
@@ -101,8 +102,10 @@ the same currency the fitter uses — with a fidelity bound on top.
 8. **Score and checks** (`score::score`, `score.rs:154`; `uncovered`, `ribbon.rs:432`;
    `refine::drawable`, `refine.rs:1182`): the chi-squared of the strokes' painted outline
    against every boundary point, the face's interior pixels checked as painted
-   (`MAX_UNCOVERED` = 0.2% of its pixels, `ribbon.rs:425`), and no cusp (no
-   micro-segment or hairpin under miter joins).
+   (`MAX_UNCOVERED` = 0.2% of its pixels, `ribbon.rs:425`), no cusp (no
+   micro-segment or hairpin under miter joins), and no miter tip more than `MAX_STRAY_TIP` =
+   1.5 px outside the face (`has_stray_tip`): the score measures from the boundary to the
+   paint, and a spike past the boundary is on no boundary point's way.
 
 Passes 3-8 run with round joins and round caps first; when the round fit leaves a point
 more than `MITER_TRIGGER` = 0.25 px out (`ribbon.rs:415`) the face is also read under miter
@@ -178,14 +181,14 @@ per centreline rather than one compound path costs no numbers (a subpath's move-
 path's) and keeps a reader that walks a path's points as one line from reading the pen
 lifts between strokes as turns.
 
-**Faces that leave with it** (`absorbed_by`, `crates/inkvec-cli/src/ribbons.rs:430`). On an
+**Faces that leave with it** (`absorbed_by`, `crates/inkvec-cli/src/ribbons.rs:432`). On an
 opaque page the inside of a stroked ring is a face of its own, painted the page's colour on
 top of the ring's filled disc. Once the ring is a stroke, that face paints what already
 shows: the face the ring sits in is painted across all of its area underneath. So a child
 the candidate alone encloses, painted exactly the colour of the face the candidate sits in
 (flat, opaque, the same `#rrggbb`), leaves with it, and its outline counts in `k_vanish`.
 The emitter drops it only where its nearest painted ancestor after the drop still has its
-colour and nothing is punched out of it (`crates/inkvec-cli/src/emit.rs:188`). Lucide
+colour and nothing is punched out of it (`crates/inkvec-cli/src/emit.rs:175`). Lucide
 `closed-caption` on white: a black rounded rectangle under a white one (12 parameters)
 becomes one stroked rectangle (7), as the artist drew it.
 
@@ -202,6 +205,7 @@ becomes one stroked rectangle (7), as the artist drew it.
 | `MITER_TRIGGER` | 0.25 px | `ribbon.rs:415` | round fits of round art sit at 0.05-0.3 px |
 | `BUTT_TRIGGER` | 0.1 w | `ribbon.rs:411` | a butt end fitted round misses by up to 0.2 w |
 | `MAX_UNCOVERED` | 0.002 | `ribbon.rs:425` | a blob read as a ring of stroke paints a hole |
+| `MAX_STRAY_TIP` | 1.5 px | `ribbon.rs:435` | a miter tip painted outside the face; 497 of 561 on 300 images are within it, the 49 past 2 px were not strokes |
 | `MAX_PRE_RMS` | 0.15 w | `ribbon.rs:460` | a blob read as a stroke starts a quarter of a width out |
 | `CHAIN_SAMPLES_PER_WIDTH` | 8 | `ribbon.rs:624` | 4 cost 5% more parameters at 512 px |
 | `COARSE_STRIDE`, `COARSE_DECLINE` | 8, 1.25 | `ribbon.rs:627`, `ribbon.rs:647` | calibrated on every reading (see the code) |

@@ -10,7 +10,7 @@ per-boundary sibling), `crates/inkvec-fit/src/multimodel.rs` (`optimal_multimode
 and `optimal_multimodel_forced`, the constrained DP)
 **Entry point:** `repair_ring_crossings()` (`crates/inkvec-cli/src/rings.rs:276`)
 **Pipeline position:** after curve fitting (stage 11), before fill assignment (stage mark
-`"fills"`). Stage mark `"repair"` (`crates/inkvec-cli/src/pipeline.rs:503`).
+`"fills"`). Stage mark `"repair"` (`crates/inkvec-cli/src/pipeline.rs:534`).
 
 ## What problem this solves
 
@@ -56,7 +56,7 @@ unit the defect can be seen in at all.
 inverts" — the strongest statement in the source is that a self-crossing ring is "invalid,
 resolved arbitrarily by whichever fill rule applies, and unpleasant to edit"
 (`simple.rs:24`, restated in `crates/inkvec-fit/tests/self_intersection.rs:5-7` and in `repair_fits`'s doc,
-`crates/inkvec-cli/src/pipeline.rs:836-841`). The mechanism behind that arbitrariness is this
+`crates/inkvec-cli/src/pipeline.rs:904-909`). The mechanism behind that arbitrariness is this
 document's reading of the fill rules (SVG 1.1 §11.3), not a code comment. Since 2026-10 the
 emitter winds every ring of a compound path by its nesting depth and writes no `fill-rule`, so
 the default `nonzero` rule paints exactly what `evenodd` would; `fill-rule="evenodd"` remains
@@ -129,7 +129,7 @@ The pinned refit is `optimal_multimodel_forced` (`multimodel/limits.rs:64-119`):
 with no span allowed to pass over a pin, so it is the optimum among segmentations that keep
 the pins; a closed edge is cut at a pin, exactly; no decimation (a pin is an index of the full
 contour); and, uncapped, the usual merge and sharpening afterwards with the pins kept
-(`merge_free_cubics_keeping`, `crates/inkvec-fit/src/merge.rs:365`). Since the measured
+(`merge_free_cubics_keeping`, `crates/inkvec-fit/src/merge.rs:371`). Since the measured
 boundaries of a partition do not cross, two curves each pinned to a measured point beside
 their crossing are held apart there.
 
@@ -171,7 +171,7 @@ crossing on 12 icons).
 
 The cap is not a count of spans, and not a single global number — it is a **per-edge,
 adaptive limit on how many measured polyline points one *segment* may span**, implemented by
-`optimal_multimodel_capped` (`crates/inkvec-fit/src/multimodel.rs:215-225`):
+`optimal_multimodel_capped` (`crates/inkvec-fit/src/multimodel.rs:226-236`):
 
 > "As `optimal_multimodel`, but forbidding any single segment from spanning more than
 > `max_span` measured points. This exists for the self-intersection repair in
@@ -335,8 +335,8 @@ changes."
 
 ### Where repair sits in the pipeline
 
-`repair_fits` (`crates/inkvec-cli/src/pipeline.rs:833-919`), the call site itself; its doc,
-verbatim (`pipeline.rs:837-842`):
+`repair_fits` (`crates/inkvec-cli/src/pipeline.rs:901-987`), the call site itself; its doc,
+verbatim (`pipeline.rs:845-850`):
 
 > "A self-crossing boundary is invisible to the objective — both curves pass through
 > their measured points and the render barely changes — but the ring it produces is
@@ -354,14 +354,22 @@ let mut repaired = if args.no_repair || fast {
 };
 ```
 
-(`pipeline.rs:895-900`; `sw.mark("repair")` follows in `fit_and_repair`, `pipeline.rs:504`.)
+(`pipeline.rs:903-908`; `sw.mark("repair")` follows in `fit_and_repair`, `pipeline.rs:504`.)
 Fast mode skips the stage. The doc still discusses ordering against a "polish" stage that has
-since been deleted (`pipeline.rs:844-848`, "Polish itself has since been removed"); the
+since been deleted (`pipeline.rs:852-856`, "Polish itself has since been removed"); the
 underlying ordering principle — repair runs on the geometry that is actually going to be
 emitted, after every other geometric transform — still holds, since repair is now the last
 geometric stage before mirror symmetrisation, fill assignment and emission.
 
 `--no-repair` (`args.rs:138`, `:269`, `:672`; help text `:465`) disables the stage entirely.
+
+### Right angles on JPEGs: `square_corners`
+
+The boundary solve does not run on an unrestored JPEG, and an outline read off the pixels cuts half
+a pixel from every corner, as a radius of `0.5 / (√2 − 1)` = 1.2 px does. So after the repair a
+rounded rectangle with a radius of at most `CUT_CORNER` = 1.5 px gets right angles
+(`pipeline.rs:553`). On the gate's 246 icons as JPEGs, 26 rectangles of 15 icons had a radius of 0.9
+to 1.5 px where their artists drew none, and the next larger radius was 3.0 px.
 
 ## Constants and thresholds
 
@@ -435,7 +443,7 @@ Since the settings cleanup (CHANGELOG, 0.2.0, *Changed*) the engine reads its en
 No `INKVEC_*` environment variable is specific to this module. The one module-specific
 override is `--no-repair`, a CLI flag (not an environment variable) that skips the call to
 `repair_ring_crossings` entirely (`args.rs:138`, `:269`, `:672`, checked at
-`pipeline.rs:896`). `repair_ring_crossings` itself does read environment, though only for
+`pipeline.rs:904`). `repair_ring_crossings` itself does read environment, though only for
 diagnostics: the generic timing switch `INKVEC_TIMING` — shared with other pipeline stages,
 e.g. `pipeline.rs:493` — gates six debug lines inside the function
 (`rings.rs:310,332,542,562,634,672`) that print per-round and per-phase timings, and how many

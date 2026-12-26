@@ -530,7 +530,7 @@ const SCREEN_SHARE: f64 = 0.25;
 /// The orthogonal ellipse fit the whole-ring primitive search offers, or `None` where the
 /// χ² `gate` it must then pass would refuse it anyway.
 ///
-/// Two economies over [`fit_ellipse_from`], both taken from the literature on algebraic
+/// Two economies over `fit_ellipse_from`, both taken from the literature on algebraic
 /// fits as initialisers. Taubin's normalisation makes the algebraic residual approximate
 /// the squared geometric distance: Taubin (1991), "Estimation of planar curves, surfaces,
 /// and nonplanar space curves defined by implicit equations with applications to edge and
@@ -544,12 +544,12 @@ const SCREEN_SHARE: f64 = 0.25;
 ///   catches 806 of them, and never one the gate passed);
 /// * Levenberg–Marquardt starts from the algebraic fit alone, as Halíř & Flusser (1998),
 ///   "Numerically stable direct least squares fitting of ellipses", WSCG,
-///   https://autotrace.sourceforge.net/WSCG98.pdf, recommend for the direct fit ("a fast
+///   <https://autotrace.sourceforge.net/WSCG98.pdf>, recommend for the direct fit ("a fast
 ///   and robust estimator of a good initial solution"), rather than from it and four
 ///   near-circles. Over the screen set and the poster, every one of the 93 ellipses chosen
 ///   came from the algebraic start. The near-circles remain the fallback when there is no
 ///   algebraic ellipse, or when Levenberg–Marquardt fails from it.
-pub(crate) fn fit_ellipse_screened(
+pub fn fit_ellipse_screened(
     pts: &[Point],
     sigma: &[f64],
     circle: Option<super::CircleFit>,

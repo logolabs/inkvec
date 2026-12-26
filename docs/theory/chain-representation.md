@@ -1472,8 +1472,14 @@ planar map. Completing the tip would paint over that sliver, so the exact interv
 it. Whether that sliver is the blur or a real wedge of cyan is for the likelihood to say
 (above).
 
-**Canonical z-order: skipped.** Making paint order free between shapes that do not overlap
-and fixed where they do would move elements, and so change bytes on every clean condition.
+**Paint order: searched since** (R4.3; `crates/inkvec-cli/src/layers/order.rs`, described in
+[stage 13](../algorithm/13-emit.md#whole-shapes-and-the-order-that-allows-them)). This milestone
+left the order as it came, larger first. Now pairs of touching neighbours are exchanged while
+`Σ_i c_i(A_i)` falls. It is a local search and not the branch and bound of R4.3: the bound of
+each term (its cost with every neighbour over it) only prunes moves that cannot pay. In theory
+more cover never costs more, because a shape allowed under fewer covers is allowed under more. The
+candidates are proposed greedily and do not always obey that, so the bound is a guide to what
+to try, and a move is kept only on the costs themselves.
 
 **Never the page.** No completion may fill the canvas (the image's frame), to within 2 %
 of its side on every edge. Which face is the page, and whether the artist drew one at all, is the emitter's

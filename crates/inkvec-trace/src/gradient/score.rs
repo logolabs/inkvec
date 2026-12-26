@@ -140,16 +140,20 @@ pub(super) fn visible_contrast(model: &FillModel, s: &Samples) -> f64 {
 // What the emitter will draw
 // ---------------------------------------------------------------------------------------
 
-/// Largest OKLab distance between any two stops of a gradient that the emitter still
-/// paints flat (`demote_imperceptible_gradient` in `inkvec-cli/src/pipeline/demote.rs`,
-/// whose `JND` this is: "a conservative multiple of a just-noticeable difference in
-/// OKLab"). The two must stay equal; the emitter can call [`imperceptible`] instead of
-/// keeping its own copy.
+/// Largest OKLab distance between any two stops of a gradient that is too faint to be worth
+/// fitting to one region. It must not be below the emitter's own limit, under which a gradient
+/// is painted flat (`LEAST_SEEN` in `inkvec-cli/src/pipeline/demote.rs`, half of this).
 pub const IMPERCEPTIBLE_STOP_OKLAB: f32 = 0.02;
+/// Two stops closer than this in every channel (sRGB) are as good as equal too. Greys
+/// [`IMPERCEPTIBLE_STOP_OKLAB`] apart differ by 5 to 7 levels, but by a single one next to
+/// black, which OKLab stretches: `#000000` and `#040404` are 0.11 apart in it, and 0.6 in
+/// CIEDE2000. The black head of `lucide/key-round` came back as such a gradient.
+const IMPERCEPTIBLE_STEP: f32 = 6.0 / 255.0;
 
-/// Whether the emitter would paint `model` flat: it is a gradient and every pair of its
-/// stops (the two ends and every interior one) lies closer than
-/// [`IMPERCEPTIBLE_STOP_OKLAB`] in OKLab. A flat fill is not.
+/// Whether the emitter would paint `model` flat, or as good as flat: it is a gradient and every
+/// pair of its stops (the two ends and every interior one) lies closer than
+/// [`IMPERCEPTIBLE_STOP_OKLAB`] in OKLab, or than [`IMPERCEPTIBLE_STEP`] in every channel. A
+/// flat fill is not.
 ///
 /// `fit_samples` refuses such a candidate, as it refuses one below the contrast floor,
 /// because model selection must price what is drawn: an imperceptible gradient is emitted
@@ -169,21 +173,24 @@ pub const IMPERCEPTIBLE_STOP_OKLAB: f32 = 0.02;
 /// its emitter. Complexity O(stops²), at most four stops.
 pub fn imperceptible(model: &FillModel) -> bool {
     let (c0, c1, mids) = match model {
-        FillModel::Flat(_) => return false,
+        FillModel::Flat(_) | FillModel::Glazed { .. } => return false,
         FillModel::Linear { c0, c1, mids, .. } | FillModel::Radial { c0, c1, mids, .. } => {
             (*c0, *c1, mids)
         }
     };
-    let stops: Vec<_> = [c0, c1]
+    let stops: Vec<[f32; 3]> = [c0, c1]
         .into_iter()
         .chain(mids.iter().map(|&(_, c)| c))
-        .map(crate::color::rgb_to_oklab)
         .collect();
-    !stops.iter().enumerate().any(|(i, a)| {
-        stops[i + 1..]
-            .iter()
-            .any(|b| a.dist(*b) >= IMPERCEPTIBLE_STOP_OKLAB)
-    })
+    let seen = |a: [f32; 3], b: [f32; 3]| {
+        let lab = crate::color::rgb_to_oklab;
+        lab(a).dist(lab(b)) >= IMPERCEPTIBLE_STOP_OKLAB
+            && (0..3).any(|k| (a[k] - b[k]).abs() >= IMPERCEPTIBLE_STEP)
+    };
+    !stops
+        .iter()
+        .enumerate()
+        .any(|(i, &a)| stops[i + 1..].iter().any(|&b| seen(a, b)))
 }
 
 #[cfg(test)]
@@ -368,6 +375,11 @@ mod tests {
         )));
         // A visible ramp.
         assert!(!imperceptible(&lin([0.1; 3], [0.9; 3], vec![])));
+        // Black with four levels of noise in the middle, and a dark ramp one can see.
+        let grey = |level: f32| [level / 255.0; 3];
+        let black = grey(0.0);
+        assert!(imperceptible(&lin(black, black, vec![(0.5, grey(4.0))])));
+        assert!(!imperceptible(&lin(black, grey(20.0), vec![])));
         assert!(!imperceptible(&FillModel::Flat([0.5; 3])));
     }
 }

@@ -639,7 +639,7 @@ without one. This is `--restore auto`'s rule" (`lib.rs:617-626`). The stats line
 residual R > T, but no upscaler is available (<the error>); traced directly", and under
 `--monochrome` the image is traced again uncleaned, as asked (`lib.rs:630-634`). The tests
 `sr_auto_without_an_upscaler_traces_directly` and `sr_on_without_an_upscaler_is_an_error`
-(`crates/inkvec-cli/tests/pipeline.rs:407-447`) check that the fallback SVG equals the plain
+(`crates/inkvec-cli/tests/pipeline.rs:426-466`) check that the fallback SVG equals the plain
 trace, in colour and in monochrome, and that `on` still errors. The fallback covers an
 upscaler that cannot be built; a packaged tool that is found but fails while running still
 fails the trace, under `auto` as under `on` (`prepass(...)?`, `crates/inkvec-cli/src/lib.rs:665`).
@@ -857,7 +857,7 @@ between a scribble's strokes (abra_agency tile error 602 → 371 with the floor 
 
 Fast mode's fitter reads neither these polylines nor their sigmas: it fits the map's edges
 directly, in pixels, with its own tolerances (see `14-fast-mode.md`). So in Fast mode
-`fit_boundaries` (`pipeline.rs:659-787`) builds the content-unit polylines, the per-edge λ
+`fit_boundaries` (`pipeline.rs:659-795`) builds the content-unit polylines, the per-edge λ
 multipliers and the `content_scale` they need only when something reads them:
 `--editability`, whose passes read the polylines, or the research build's structural
 baseline (`INKVEC_STRUCTURAL`). The condition is
@@ -960,7 +960,7 @@ let up = if edge > inkvec_trace::color::SOFT_INTAKE_EDGE {
 * lambda `× r` when the longest side exceeds `R` and `r > 1`, else unchanged — through
   `args.lambda_scale`, which `fit_boundaries` multiplies into every boundary's lambda
   (`crates/inkvec-cli/src/pipeline.rs:744-748`) and the ring repair prices with
-  (`pipeline.rs:895`).
+  (`pipeline.rs:903`).
 
 The round trip is not 1 on every native render: it reads 1 for 212 of the 246 screen icons
 at 128 px, and "at 512 px nearly every native render reads 2 to 8, which is the speckle floor

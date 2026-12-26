@@ -15,11 +15,12 @@
 //!
 //! # The method
 //!
-//! An *area* is a set of components joined by smooth seams ([`regions::is_smooth`]): inside
-//! it the colour hardly ever jumps. Each area whose fills miss enough is painted again:
+//! An *area* is a set of components joined by smooth seams ([`smooth_areas`]): inside it the
+//! colour hardly ever jumps, however steeply it may run, as at the rim of a shaded ball. Each
+//! area whose fills miss enough is painted again:
 //!
-//! 1. **Edges** ([`Area::walls`]): the few places where the colour does jump, a step that is
-//!    over within two pixels, cut the area into parts.
+//! 1. **Edges** ([`UnionFitter::beside_edge`]): the few places where the colour does jump, a step
+//!    that is over within two pixels, cut the area into parts.
 //! 2. **Fills** ([`Area::glaze`]): each part takes one fill, a base under as many see-through
 //!    layers as pay ([`glaze::solve`]).
 //! 3. **The edges' own pixels** go to whichever fill around fits them best ([`Area::place`]).
@@ -188,7 +189,28 @@ fn missed_areas(m: &Agglomeration, mut areas: Vec<Vec<usize>>) -> Vec<Vec<usize>
 }
 
 /// The components joined by smooth seams, as lists, each ascending.
+///
+/// A seam is smooth if most of its pixel pairs step little, as everywhere in the merger, or
+/// lie beside no edge: a steep ramp has none. The rim of the devil's face
+/// (`noto-emoji/emoji_u1f608`, 128 px) runs from `#df0be2` to `#792d85` in seven pixels. The
+/// palette cuts that into strips a pixel wide with steps of eight Lab units between them, and
+/// by the size of the steps alone no two strips belonged together.
 fn smooth_areas(m: &Agglomeration) -> Vec<Vec<usize>> {
+    let (w, rgb) = (m.fitter.w, m.fitter.rgb);
+    let steep = |p: usize, q: usize| m.fitter.beside_edge(p) || m.fitter.beside_edge(q);
+    // Per pair of components, the lower first: the pixel pairs of their seam that are calm.
+    let mut calm: HashMap<(u32, u32), u32> = HashMap::new();
+    let counted = if m.inner_blends { m.group.len() } else { 0 };
+    for p in 0..counted {
+        let right = (p % w + 1 < w).then_some(p + 1);
+        let below = (p + w < m.group.len()).then_some(p + w);
+        for q in [right, below].into_iter().flatten() {
+            let (a, b) = (m.group[p], m.group[q]);
+            if a != b && (regions::smooth_step(rgb[p], rgb[q]) || !steep(p, q)) {
+                *calm.entry((a.min(b), a.max(b))).or_insert(0) += 1;
+            }
+        }
+    }
     let n = m.members.len();
     let mut seen: Vec<bool> = m.alive.iter().map(|a| !a).collect();
     let mut out = Vec::new();
@@ -203,8 +225,9 @@ fn smooth_areas(m: &Agglomeration) -> Vec<Vec<usize>> {
             for (&b, &shared) in &m.adj[a] {
                 // A speck shares little with anything, and is rarely one of the artist's.
                 let speck = m.members[b as usize].len() < 2 * MIN_GRADIENT_PIXELS;
+                let pair = ((a as u32).min(b), (a as u32).max(b));
                 let smooth = (speck || shared >= MIN_SHARED_BOUNDARY)
-                    && regions::is_smooth(&m.adj, &m.smooth, a, b as usize);
+                    && regions::mostly_calm(calm.get(&pair).copied().unwrap_or(0), shared);
                 if smooth && !std::mem::replace(&mut seen[b as usize], true) {
                     area.push(b as usize);
                 }
@@ -326,6 +349,36 @@ impl UnionFitter<'_> {
         let row =
             |v: usize| (x.saturating_sub(band)..=(x + band).min(w - 1)).map(move |u| v * w + u);
         (y.saturating_sub(band)..=(y + band).min(h - 1)).all(|v| row(v).all(&inside))
+    }
+
+    /// Whether pixel `p` is beside a real edge: a colour step that is over within two pixels, or
+    /// a few more where a codec blurred it. The flank of a highlight may be as steep, but it goes
+    /// on the same way.
+    fn beside_edge(&self, p: usize) -> bool {
+        let (w, h, rgb) = (self.w, self.h, self.rgb);
+        let step =
+            |p: usize, q: usize| -> [f32; 3] { std::array::from_fn(|k| rgb[q][k] - rgb[p][k]) };
+        let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        let edge = |x: usize, end: usize, p: usize, d: usize, (long, gap): (usize, usize)| {
+            if x + long >= end {
+                return false;
+            }
+            let here = step(p, p + long * d);
+            let goes_on = WALL_FALL * dot(here, here);
+            let next = long + gap;
+            here.iter().any(|v| v.abs() >= WALL_STEP)
+                && !(x >= next && dot(step(p - next * d, p - gap * d), here) > goes_on)
+                && !(x + next + long < end
+                    && dot(step(p + next * d, p + (next + long) * d), here) > goes_on)
+        };
+        let (x, y) = (p % w, p / w);
+        let beside = |shape: (usize, usize)| {
+            (0..=shape.0).any(|b| {
+                (x >= b && edge(x - b, w, p - b, 1, shape))
+                    || (y >= b && edge(y - b, h, p - b * w, w, shape))
+            })
+        };
+        beside(SHARP) || self.spoilt.get(p) == Some(&true) && beside(BLURRED)
     }
 }
 
@@ -521,43 +574,6 @@ impl<'a> Area<'a> {
         out
     }
 
-    /// Per image pixel: whether it is beside a real edge, a colour step that is over within
-    /// two pixels, or a few more where a codec blurred it. The flank of a highlight may be as
-    /// steep, but it goes on the same way.
-    fn walls(&self) -> Vec<bool> {
-        let (w, h) = (self.fitter.w, self.fitter.h);
-        let rgb = self.fitter.rgb;
-        let step =
-            |p: usize, q: usize| -> [f32; 3] { std::array::from_fn(|k| rgb[q][k] - rgb[p][k]) };
-        let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-        // The edge may be the area's own outline, so pairs that leave it count too.
-        let edge = |x: usize, end: usize, p: usize, d: usize, (long, gap): (usize, usize)| {
-            if x + long >= end {
-                return false;
-            }
-            let here = step(p, p + long * d);
-            let goes_on = WALL_FALL * dot(here, here);
-            let next = long + gap;
-            here.iter().any(|v| v.abs() >= WALL_STEP)
-                && !(x >= next && dot(step(p - next * d, p - gap * d), here) > goes_on)
-                && !(x + next + long < end
-                    && dot(step(p + next * d, p + (next + long) * d), here) > goes_on)
-        };
-        let mut wall = vec![false; w * h];
-        for &p in &self.all {
-            let (x, y) = (p % w, p / w);
-            let beside = |shape: (usize, usize)| {
-                (0..=shape.0).any(|b| {
-                    (x >= b && edge(x - b, w, p - b, 1, shape))
-                        || (y >= b && edge(y - b, h, p - b * w, w, shape))
-                })
-            };
-            let blurred = self.fitter.spoilt.get(p) == Some(&true);
-            wall[p] = beside(SHARP) || blurred && beside(BLURRED);
-        }
-        wall
-    }
-
     /// The area cut at its real edges only, each part under one fill, and the paint of every
     /// image pixel of the area. `None` if that is `most` parts or more.
     fn paint(
@@ -567,8 +583,12 @@ impl<'a> Area<'a> {
         flats: &[Paint],
         most: usize,
     ) -> Option<(Vec<Paint>, Vec<u32>)> {
-        let wall = self.walls();
-        let open: Vec<usize> = self.all.iter().copied().filter(|&p| !wall[p]).collect();
+        let open = self
+            .all
+            .iter()
+            .copied()
+            .filter(|&p| !self.fitter.beside_edge(p));
+        let open: Vec<usize> = open.collect();
         let mut parts = self.parts(&open);
         parts.retain(|p| p.len() >= 2 * MIN_GRADIENT_PIXELS);
         if parts.len() >= most {

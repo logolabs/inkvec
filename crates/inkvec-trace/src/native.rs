@@ -932,6 +932,103 @@ fn paint_thin_faces_their_ink(
     changed
 }
 
+/// Share of the pixels well inside a face that must be solid for it to be solid.
+const SOLID_SHARE: f32 = 0.9;
+
+/// Give the flat faces that are solid a solid ink. Returns how many got one.
+///
+/// Every pixel is labelled with an ink the palette has, and the palette leaves out a colour
+/// that is mostly found in blends: one with less than [`color::BLEND_INTERIOR_FRACTION`] of its
+/// pixels inside an area of it. A small grey area among black outlines fails that, since every
+/// outline has a rim of the same grey. Its pixels then go to the nearest ink there is, and
+/// a half-clear one can be: in `openmoji/1F4DD` at 128 px, a single pixel of the pencil's rim
+/// became an ink by claiming the grey beside it. The ferrule, solid `#d0cfce`, was painted
+/// `#cecdcc` at 52 % opacity.
+///
+/// Here the face is known, so its inside answers it. In 1,652 pictures, 40 flat faces of a
+/// see-through ink hold a solid pixel well inside them: 38 are solid throughout, and the other
+/// two at 35 % and 0.1 %, so where the share is cut ([`SOLID_SHARE`]) hardly matters.
+/// The fill is the median colour of the inside, and the ink an opaque one of that colour, added
+/// to the palette if it has none.
+fn give_solid_faces_solid_ink(
+    faces: &[u16],
+    (w, h): (usize, usize),
+    (rgb, alpha): (&[[f32; 3]], &[f32]),
+    face_fill: &mut [gradient::FillFit],
+    face_color: &mut [usize],
+    face_fade: &[Option<Fade>],
+    pal: &mut Palette,
+) -> usize {
+    let n = face_fill.len().min(face_color.len());
+    let see_through = |f: usize| {
+        let a = pal.alpha.get(face_color[f]).copied().unwrap_or(1.0);
+        let flat = matches!(face_fill[f].model, gradient::FillModel::Flat(_));
+        a < TRANSLUCENT_BELOW && flat && face_fade.get(f).is_none_or(Option::is_none)
+    };
+    let wanted: Vec<bool> = (0..n).map(see_through).collect();
+    if w < 3 || h < 3 || !wanted.contains(&true) {
+        return 0;
+    }
+    // Per wanted face, the pixels well inside it: (how many, the solid ones).
+    let mut inside: Vec<(usize, Vec<usize>)> = vec![(0, Vec::new()); n];
+    for y in 1..h - 1 {
+        for p in y * w + 1..(y + 1) * w - 1 {
+            let f = faces[p];
+            let whole = [p - 1, p + 1, p - w, p + w].iter().all(|&q| faces[q] == f);
+            if whole && wanted.get(f as usize) == Some(&true) {
+                let (all, solid) = &mut inside[f as usize];
+                *all += 1;
+                if alpha[p] >= OPAQUE {
+                    solid.push(p);
+                }
+            }
+        }
+    }
+    let mut changed = 0;
+    for (f, (all, solid)) in inside.iter().enumerate() {
+        if solid.is_empty() || (solid.len() as f32) < SOLID_SHARE * *all as f32 {
+            continue;
+        }
+        let c = gradient::carve::median_colour(rgb, solid);
+        let same = |i: &usize| {
+            let near = (0..3).all(|k| (pal.rgb[*i][k] - c[k]).abs() <= 1.0 / 255.0);
+            near && pal.alpha.get(*i).is_none_or(|&a| a >= TRANSLUCENT_BELOW)
+        };
+        face_color[f] = (0..pal.len()).find(same).unwrap_or_else(|| {
+            pal.colors.push(rgb_to_oklab(c));
+            pal.rgb.push(c);
+            pal.weight.push(solid.len() as f32 / (w * h) as f32);
+            pal.alpha.push(1.0);
+            pal.len() - 1
+        });
+        face_fill[f].model = gradient::FillModel::Flat(c);
+        changed += 1;
+    }
+    changed
+}
+
+/// Stage 9 of [`trace_color`]: the fill, ink and fade of every face, taken from the label it was
+/// split from (`src`). Solid faces then get a solid ink ([`give_solid_faces_solid_ink`]), and
+/// the fills are settled ([`settle_fills`]).
+fn paint_faces(
+    (faces, src): (&[u16], &[usize]),
+    size: (usize, usize),
+    pixels: (&[[f32; 3]], &[f32]),
+    (fills, inks, fades): (&[gradient::FillFit], &[usize], &[Option<Fade>]),
+    pal: &mut Palette,
+) -> (Vec<gradient::FillFit>, Vec<usize>, Vec<Option<Fade>>) {
+    let mut fill = front_end::face_fills(src, fills, pal, [1.0, 1.0, 1.0]);
+    let mut ink = front_end::face_inks(src, inks);
+    let fade: Vec<Option<Fade>> = (src.iter().map(|&l| fades.get(l).cloned().flatten())).collect();
+    let solid = give_solid_faces_solid_ink(faces, size, pixels, &mut fill, &mut ink, &fade, pal);
+    crate::diag!(
+        "fills",
+        "native alpha: solid faces given a solid ink: {solid}"
+    );
+    settle_fills(faces, size, pixels, &mut fill, &ink, &fade, pal);
+    (fill, ink, fade)
+}
+
 /// The colour path with transparency carried natively. Mirrors
 /// [`crate::trace_color_full_with_alpha`] stage for stage; see the module docs for what
 /// changes and why.
@@ -954,8 +1051,8 @@ fn paint_thin_faces_their_ink(
 ///    named by the clear ink;
 /// 8. **fades**: `merge_fades` joins translucent bands into opacity gradients (with
 ///    `opts.gradients`);
-/// 9. **split**: [`crate::split_components`], then each face's fill, ink, fade and rim
-///    opacity;
+/// 9. **split**: [`crate::split_components`], then each face's fill, ink and fade
+///    ([`paint_faces`]) and its rim's opacity;
 /// 10. everything after the face map is shared: [`crate::finish_color_trace_alpha`] with
 ///     the source alpha and each face's opacity, and the fades attached to the result.
 pub fn trace_color(img: &Rgba, opts: &ColorOptions, alpha: &[f32]) -> ColorTrace {
@@ -970,7 +1067,7 @@ pub fn trace_color(img: &Rgba, opts: &ColorOptions, alpha: &[f32]) -> ColorTrace
     gates.report_native(w, h);
     let soft_intake = gates.soft_intake;
 
-    let (pal, mut labels, sigma_noise) =
+    let (mut pal, mut labels, sigma_noise) =
         palette_and_labels(&rgb, alpha, (w, h), opts, sigma_noise, &gates, &mut sw);
     sw.mark("labels");
     inkvec_core::progress::begin("despeckle");
@@ -1026,21 +1123,12 @@ pub fn trace_color(img: &Rgba, opts: &ColorOptions, alpha: &[f32]) -> ColorTrace
     inkvec_core::progress::begin("split");
     let (labels, face_src) = crate::split_components(&labels, w, h);
     sw.mark("split");
-    let n_faces = face_src.len();
-    let mut face_fill = front_end::face_fills(&face_src, &fills_by_label, &pal, [1.0, 1.0, 1.0]);
-    let face_color = front_end::face_inks(&face_src, &label_ink);
-    let face_fade: Vec<Option<Fade>> = face_src
-        .iter()
-        .map(|&l| fade_of_label.get(l).cloned().flatten())
-        .collect();
-    settle_fills(
-        &labels,
+    let (face_fill, face_color, face_fade) = paint_faces(
+        (&labels, &face_src),
         (w, h),
         (&rgb, alpha),
-        &mut face_fill,
-        &face_color,
-        &face_fade,
-        &pal,
+        (&fills_by_label, &label_ink, &fade_of_label),
+        &mut pal,
     );
     let face_alpha = rim_alpha(&face_fade, &face_color, &pal);
     let mut tr = crate::finish_color_trace_alpha(
@@ -1051,7 +1139,7 @@ pub fn trace_color(img: &Rgba, opts: &ColorOptions, alpha: &[f32]) -> ColorTrace
         labels,
         face_fill,
         face_color,
-        n_faces,
+        face_src.len(),
         sigma_noise,
         soft_intake,
         &mut sw,

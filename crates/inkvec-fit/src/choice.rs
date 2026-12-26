@@ -25,6 +25,8 @@
 //!    runs first, and when its cost is below [`cost_floor`] -- a lower bound on what *any*
 //!    fitted path of this polyline can cost -- the dynamic program is not run at all. When
 //!    it is not below the floor, the program runs and the choice is made as before.
+//!    Where several faces touch the border, each has an open stretch of it, which is no
+//!    choice at all: [`frame_lines`] writes it down.
 //! 2. **Every other boundary.** The dynamic program and the primitive search run side by
 //!    side ([`rayon::join`]): the search reads only the polyline, and only the final
 //!    comparison needs both. The program runs on the calling thread and the search is
@@ -231,6 +233,29 @@ pub fn lies_on_frame(points: &[Point], width: usize, height: usize) -> bool {
         && points
             .iter()
             .all(|p| p.x == -0.5 || p.y == -0.5 || p.x == x1 || p.y == y1)
+}
+
+/// An open boundary along the image frame, as lines from one end to the other through the
+/// picture's corners on the way; `None` for a closed one or fewer than two points.
+///
+/// The frame is known, so there is nothing to fit. The program treats its points like any other
+/// measurement, half a pixel loose, and allows for a line that misses its own two ends, which
+/// at a high price of a number was enough to cut a corner: a veil that reaches the corner of the
+/// picture ended 5 px short of it (`twemoji/1f470-1f3fc-200d-2640-fe0f` as a JPEG).
+pub fn frame_lines(poly: &Polyline, width: usize, height: usize) -> Option<FittedPath> {
+    let (&start, rest) = poly.points.split_first()?;
+    let (&end, between) = rest.split_last()?;
+    if poly.closed {
+        return None;
+    }
+    let (x1, y1) = (width as f64 - 0.5, height as f64 - 0.5);
+    let corner = |p: &Point| (p.x == -0.5 || p.x == x1) && (p.y == -0.5 || p.y == y1);
+    let corners = between.iter().copied().filter(corner);
+    Some(FittedPath {
+        start,
+        segments: corners.chain([end]).map(Segment::Line).collect(),
+        closed: false,
+    })
 }
 
 /// The cheaper of the fitted `curve` and the primitive `offer`: the primitive's path form

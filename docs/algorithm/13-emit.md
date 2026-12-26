@@ -453,7 +453,7 @@ Which gradients reach this point is decided in the `fills` mark (below): a gradi
 stops a viewer could not tell apart is painted flat first.
 
 **Where the alpha ramps come from, and which faces are fitted.** The ramps are measured just
-before writing, inside the `emit` mark: `face_transparency` (`pipeline.rs:1042`) calls
+before writing, inside the `emit` mark: `face_transparency` (`pipeline.rs:1050`) calls
 `alpha::face_alpha` (`crates/inkvec-cli/src/alpha.rs:942`), which under `--cutout` tries, for
 each face that is neither clear nor already one flat opacity, to fit a plane to its interior
 alpha (`fit_alpha_ramp`, `alpha.rs:171`) and keeps it only when it fades by at least
@@ -562,8 +562,8 @@ Both stage marks are inside `finish_color` (`pipeline.rs:350`), timed by a `Stop
 (`crates/inkvec-trace/src/lib.rs:1228`) that prints only under `INKVEC_TIMING`.
 
 **`fills`** (`pipeline.rs:394-396`) times the mirror-symmetry reconciliation after repair
-(`apply_mirrors`, `pipeline.rs:947`: one boundary's fit reflected onto its mirror) and
-`final_fills` (`pipeline.rs:985-1019`): `--no-gradients` paints every face its palette ink, and
+(`apply_mirrors`, `pipeline.rs:955`: one boundary's fit reflected onto its mirror) and
+`final_fills` (`pipeline.rs:993-1027`): `--no-gradients` paints every face its palette ink, and
 otherwise `demote_imperceptible_gradient` (`crates/inkvec-cli/src/pipeline/demote.rs:45`)
 paints flat a gradient no viewer could see. The test is the profile's colour range, the
 largest OKLab distance between *any two of its stops*, ends and interior stops alike, against
@@ -580,7 +580,7 @@ fix to the guard's own definition", with "See also" Ottosson 2020 (OKLab).
 
 **`emit`** (`pipeline.rs:397-446`) covers alpha-layer recovery (`alpha::recover_layers`), the
 per-face transparency above, and **two competing documents, priced against each other**
-(`write_colour`, `pipeline.rs:1132-1141`):
+(`write_colour`, `pipeline.rs:1140-1149`):
 
 > "Both forms of the document, costed against each other.
 >
@@ -591,14 +591,14 @@ per-face transparency above, and **two competing documents, priced against each 
 > the flat form is what is written."
 
 The flat document is always emitted; if layers were recovered, a second document is emitted
-with the covered faces merged into their ground (`merge_map`, `pipeline.rs:1111`), and the two
+with the covered faces merged into their ground (`merge_map`, `pipeline.rs:1119`), and the two
 are priced by counting shape elements and bytes in each:
 
 ```rust
 let pays = pl < pf && bl <= bf;  // fewer shapes AND not more bytes
 ```
 
-(`pipeline.rs:1222`). Whichever wins becomes the output.
+(`pipeline.rs:1230`). Whichever wins becomes the output.
 
 ## Constants and thresholds
 

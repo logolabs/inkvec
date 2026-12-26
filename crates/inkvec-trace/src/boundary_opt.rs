@@ -56,7 +56,9 @@
 //! interior, so its two sides are not two independent boundaries: that is LOG-44, fitting a
 //! thin face as a centreline and a width. Until then the pixels such a ribbon's two sides
 //! share are in the data term like any other (see `band` for why they no longer are left
-//! out); the kink prior and the fold guard are what hold its two sides apart.
+//! out); the kink prior and the fold guard are what hold its two sides apart. A side that
+//! still comes back turning at every point, left and right in turn, is replaced by the line
+//! down its middle once the solve is done: see `teeth`.
 //!
 //! # Where this sits, and how it is solved
 //!
@@ -81,7 +83,7 @@
 //!
 //! Afterwards the fold guard ([`fold_guard_local`]) backs off, by halves and at most to
 //! where they started, only the boundaries that take part in a self-crossing the solve
-//! made, and keeps every other boundary's solution.
+//! made, and keeps every other boundary's solution. Then the teeth are taken out ([`teeth`]).
 //!
 //! The data term is accumulated in f64, and the mixture `Σ cov_f·c_f` is formed in f64 too:
 //! in f32 the energy is a staircase the line search cannot descend.
@@ -108,6 +110,7 @@ mod folds;
 mod lbfgs;
 mod linesearch;
 pub mod refit;
+mod teeth;
 
 /// How far one point may move in a single step, in pixels.
 const MAX_STEP: f64 = 0.35;
@@ -723,7 +726,8 @@ pub fn optimise_alpha_capped(
         let deadline = budget_ms.map(|ms| (Instant::now(), u128::from(ms)));
         lbfgs::descend(&mut prob, &vars, deadline, max_iters, dbg)?
     };
-    let (scaled, scale) = fold_guard_local(map, &vars, &pos, dbg);
+    let (mut scaled, scale) = fold_guard_local(map, &vars, &pos, dbg);
+    teeth::take_out(map, &vars, &mut scaled);
     let moved = write_back(map, &vars, &scaled);
     Some(Report {
         moved,

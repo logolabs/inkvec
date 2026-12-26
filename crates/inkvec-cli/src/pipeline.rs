@@ -698,6 +698,17 @@ fn scaled(cfg: &FitConfig, scale: f64) -> FitConfig {
     }
 }
 
+/// The path of `edge`, measured as `poly`, when it is an open stretch of the image frame: known
+/// exactly ([`choice::frame_lines`]). Such an edge has the outside of the image on one side.
+fn along_frame(
+    map: &planar::PlanarMap,
+    edge: &planar::Edge,
+    poly: &inkvec_core::Polyline,
+) -> Option<FittedPath> {
+    let outside = edge.left == u16::MAX || edge.right == u16::MAX;
+    choice::frame_lines(poly, map.width, map.height).filter(|_| outside)
+}
+
 /// Stage 2: fit every boundary once, on every core.
 ///
 /// Each boundary is fitted exactly once, with a mixed line/cubic alphabet chosen by
@@ -776,6 +787,10 @@ fn fit_boundaries(
                 // A cancelled trace stops at the next boundary; the count moves as each
                 // one is finished.
                 live.check();
+                if let Some(path) = along_frame(map, &map.edges[k], poly) {
+                    live.tick();
+                    return (path, None);
+                }
                 let poly = poly.clone();
                 // This boundary's own exchange rate. `cfg_k == *cfg` when the scale is 1.0,
                 // which is every path but the guided one.

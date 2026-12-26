@@ -8,20 +8,20 @@
 guard), `boundary_opt/band.rs` (the data term, and the memory budget of its tables),
 `boundary_opt/lbfgs.rs` (the solver and its stopping rules), `boundary_opt/linesearch.rs`
 (the Moré–Thuente line search), `boundary_opt/folds.rs` (finding self-crossings)
-**Entry point:** `optimise_alpha_capped()` (`boundary_opt.rs:627-683`), reached from the
-pipeline through `optimise_for()` (`boundary_opt.rs:598-611`); `optimise_alpha()`
-(`boundary_opt.rs:583-591`) is it without an iteration cap and `optimise()`
-(`boundary_opt.rs:565-572`) the same without alpha
+**Entry point:** `optimise_alpha_capped()` (`boundary_opt.rs:630-686`), reached from the
+pipeline through `optimise_for()` (`boundary_opt.rs:601-614`); `optimise_alpha()`
+(`boundary_opt.rs:586-594`) is it without an iteration cap and `optimise()`
+(`boundary_opt.rs:568-575`) the same without alpha
 **Pipeline position:** after `refine_junc` (`planar::refine_junctions`, `lib.rs:1133`),
 before `decode` (stage mark `"boundary_opt"`, `lib.rs:1142`). Called once, in
 `finish_color_trace_alpha` (`optimise_for`, `lib.rs:1141`), the geometry tail every colour entry point
 shares: the opaque Quality path (`trace_color_full_with_alpha`,
-`lib.rs:742`), the native-alpha path (`native::trace_color`, `native.rs:1001`, the only
+`lib.rs:742`), the native-alpha path (`native::trace_color`, `native.rs:1098`, the only
 caller that passes the source alpha) and `trace_color_from_labels` (`lib.rs:999`). Skipped
 when `opts.fast` is set without an iteration cap (Fast mode reaches the same function from
-`fast/front.rs:154`) or when `INKVEC_BOPT=0` (`boundary_opt.rs:605-608`); `--mode balanced`
+`fast/front.rs:154`) or when `INKVEC_BOPT=0` (`boundary_opt.rs:608-611`); `--mode balanced`
 sets `ColorOptions::boundary_iters` to 8 and runs it capped at 8 iterations per part
-(`boundary_opt.rs:612-626`, see [14-fast-mode.md](14-fast-mode.md)). The bilevel front end
+(`boundary_opt.rs:615-629`, see [14-fast-mode.md](14-fast-mode.md)). The bilevel front end
 (`trace_bilevel`) never calls it.
 
 ## What problem this solves
@@ -51,12 +51,12 @@ the result depends only on the input. The CLI sets it in `color_options`
 (`inkvec-cli/src/pipeline.rs:145-153`) to a quarter of `--time-budget`, at least 50 ms,
 when `--time-budget` is above zero, in Quality only: balanced caps its solve by iterations
 instead, so its output does not depend on the machine. The clock starts once the band is set up
-(`boundary_opt.rs:673`) and is read before each iteration of each part (`lbfgs.rs:239`):
+(`boundary_opt.rs:676`) and is read before each iteration of each part (`lbfgs.rs:239`):
 an iteration under way finishes, and once the budget is spent the parts not yet solved
 take no step.
 
 **Output:** the map is edited in place and `optimise_alpha` returns `Option<Report>`
-(`boundary_opt.rs:549-563`):
+(`boundary_opt.rs:552-566`):
 
 ```rust
 pub struct Report {
@@ -69,9 +69,9 @@ pub struct Report {
 ```
 
 `None` means nothing changed. It is returned when the map has no edges or a zero side, or
-the image is smaller than the map (`boundary_opt.rs:636-638`); when there are fewer than
-three unknowns (`boundary_opt.rs:642-644`); when the band's tables would pass the memory
-budget (below, `boundary_opt.rs:668-672`); when the starting residual of the pixels the
+the image is smaller than the map (`boundary_opt.rs:639-641`); when there are fewer than
+three unknowns (`boundary_opt.rs:645-647`); when the band's tables would pass the memory
+budget (below, `boundary_opt.rs:671-675`); when the starting residual of the pixels the
 boundary cuts, or the starting kink sum, is zero (`lbfgs.rs:175-177`); and when the energy
 did not fall or no part took a step (`lbfgs.rs:200-202`). The fold guard never discards the
 solve: at worst it puts the boundaries in a new crossing back where they started
@@ -82,7 +82,7 @@ solve and guard are done.
 
 ### The unknowns
 
-`build_vars` (`boundary_opt.rs:179`) gives every point of every edge its own unknown,
+`build_vars` (`boundary_opt.rs:182`) gives every point of every edge its own unknown,
 except that the end points of open edges are keyed by their node id, so all the edges
 meeting at a junction share one unknown and move it together. That is what keeps the map a
 partition however far the points move. Unknowns are numbered in edge order, then point
@@ -207,7 +207,7 @@ budget = max(TABLE_BUDGET_FLOOR, TABLE_BUDGET_PER_PIXEL · w · h) = max(256 MiB
 which is 256 MiB up to about 2900 x 2900 px and 32 bytes a pixel beyond. When the running
 total passes it (`band/tables.rs:321-324`), `tables` stops at that run, so nothing much larger is
 ever allocated; `setup` then returns false (`band/tables.rs:538-555`) and
-`optimise_alpha_capped` returns `None` (`boundary_opt.rs:668-672`). The solve is skipped and the
+`optimise_alpha_capped` returns `None` (`boundary_opt.rs:671-675`). The solve is skipped and the
 map keeps the boundary `refine_subpixel` and `refine_junctions` measured, as when the solve
 finds nothing to gain. A band of exactly the budget is solved; one byte over is not. The
 count covers the per-run tables, the part that grows with `nf`; the solve's per-pixel
@@ -277,7 +277,7 @@ decreases against; `setup_within`).
 
 ### Priors: kink and anchor
 
-`Problem::priors` (`boundary_opt.rs:428-507`) adds two terms. **Kink** is the *absolute*
+`Problem::priors` (`boundary_opt.rs:431-510`) adds two terms. **Kink** is the *absolute*
 value of the discrete second difference at each interior point of an open edge and at every
 point of a closed one (an edge of fewer than three points has none), smoothed by `10⁻⁴`
 inside the square root: a corner then costs in proportion to how sharply it turns, so one
@@ -382,7 +382,7 @@ than the boundary error it bought (the repair stage refits the offending rings r
 round, 2.5 s on one logo, and the emitter paints a face over its own interior).
 
 A fold is a property of one pair of segments, so the guard backs off only the boundaries
-that take part in one (`fold_guard_local`, `boundary_opt.rs:685-790`). Each edge `k` carries
+that take part in one (`fold_guard_local`, `boundary_opt.rs:688-794`). Each edge `k` carries
 a scale `s_k`, starting at 1; an unknown `v` sits at `p⁰_v + σ_v·(p_v − p⁰_v)` with
 `σ_v = min s_k` over the edges it belongs to, so a junction follows the most cautious of its
 edges and an edge at scale 0 is exactly where it started, ends included. While some pair of
@@ -414,7 +414,7 @@ it per pair of elements. Adapted: they bound the step inside the line search and
 barrier energy that keeps a colliding pair apart so the descent can go on; this energy has
 no barrier (two sides of a thin ribbon are *meant* to approach), and a step bound without
 one stops the whole part's descent at the first contact, so the per-pair decision is taken
-once, after the solve (`boundary_opt.rs:722-733`).
+once, after the solve (`boundary_opt.rs:725-737`).
 
 The crossings (`folds::FoldCounter`) are found by a spatial join after J. Dittrich,
 B. Seeger (2000), *Data redundancy and duplicate detection in spatial join processing*,
@@ -427,19 +427,47 @@ the module docs at the current and the starting positions and returns the pairs 
 now and did not then. `count`, the number of crossing pairs at one position, is kept as the
 reference the tests compare the join with (`folds.rs:121-131`).
 
+### Teeth taken out
+
+A strip one or two pixels wide between two shapes, in a colour between theirs, has no ink of its
+own: the pixels belong to one neighbour or the other, and each asks to be covered by half. No
+straight boundary gives that to a whole strip. One that goes out and in again at every pixel does,
+and the solve finds it (*The sawtooth*, below). So once the solve is done, `teeth::take_out`
+(`boundary_opt/teeth.rs`) looks for runs of `RUN = 4` or more neighbouring points that each turn by
+`TURN = 60` degrees or more, left and right in turn. Points lie about a pixel apart, so nothing can
+alternate faster, and teeth the other way round would cover the pixels as well: what was measured is
+the line down the middle. (Where the points lie a little closer than the pixels, one falls on the side
+of a tooth; a run goes on over a single such point.) Each point `p` of a run moves to `(a + 2p + b) / 4`, `a` and `b` being
+its neighbours, which takes an alternation from point to point out entirely and leaves a straight run
+where it is, and its sigma is raised to the distance it moved, so that the fit may draw the strip as one
+line. The ends of open edges, points on the frame, and closed outlines of fewer than
+`TINY_OUTLINE = 32` points (a small star turns at every point too) stay.
+
+The staircase of a picture without anti-aliasing is such a boundary as well, and its middle line is the
+edge that was drawn.
+
+At 128 px, 246 icons: 11 change, none has a false saw-tooth edge any more where 3 did, and the three
+whose artist drew one (a brush's bristles, a thatched roof, a wavy mouth) keep it. Smoothness is 2.7 %
+nearer the artist's, on 580 unseen icons 1.0 %; colour and outlines are level. Other limits, summed
+over the two sets: 45 degrees is level, at 90 degrees or with runs of 5 smoothness is worse again, and
+with runs of 3 it gains a little while colour and outlines lose a little.
+Tried instead and dropped: raising the sigma of every uneven stretch after the solve
+(`contour::inflate_for_curvature` once more), which took the teeth out and cost 161 icons some of
+their real detail (colour error +1.4 %).
+
 ## Constants and thresholds
 
 | name | value | where | controls | basis |
 |---|---|---|---|---|
-| `MAX_STEP` | 0.35 px | `boundary_opt.rs:112` | largest displacement of any point in one L-BFGS step | none |
-| `MAX_TOTAL` | 1.0 px | `boundary_opt.rs:116` | leash round each point's start; also why the band never moves | "a point a pixel away from its own level set has stopped describing the same piece of the image" |
-| `K_KINK` | 0.05 | `boundary_opt.rs:123` | kink weight, fraction of the starting data term | scaling rule derived, value not swept |
-| `K_ANCHOR` | 0.10 | `boundary_opt.rs:126` | anchor weight, fraction of a point's share of the starting data term | as above |
-| `JUNCTION_ANCHOR` | 4.0 | `boundary_opt.rs:128` | anchor multiplier at a shared end point | not derived (its doc comment gives the reason, `planar::refine_junctions` has already placed the point, but not why fourfold) |
-| `MIN_CONTRAST` | 2/255 | `boundary_opt.rs:130` | colour or opacity difference that counts as a boundary when choosing the pixels where alpha is a fourth channel | none |
-| `EPS` (kink) | 1e-4 | `boundary_opt.rs:442` | floor inside the kink term's square root | for differentiability |
-| `GRID_LIMIT` | 1e9 px | `boundary_opt.rs:224` | largest coordinate whose gridlines `crossings` walks; a segment past it contributes no crossings | "far inside the range where `m += 1.0` is exact, and far outside any image" |
-| `GRID_MAX_SPAN` | 2²⁰ gridlines | `boundary_opt.rs:228` | most gridlines `crossings` walks along one axis of one segment | a segment inside the image crosses at most its width or height |
+| `MAX_STEP` | 0.35 px | `boundary_opt.rs:115` | largest displacement of any point in one L-BFGS step | none |
+| `MAX_TOTAL` | 1.0 px | `boundary_opt.rs:119` | leash round each point's start; also why the band never moves | "a point a pixel away from its own level set has stopped describing the same piece of the image" |
+| `K_KINK` | 0.05 | `boundary_opt.rs:126` | kink weight, fraction of the starting data term | scaling rule derived, value not swept |
+| `K_ANCHOR` | 0.10 | `boundary_opt.rs:129` | anchor weight, fraction of a point's share of the starting data term | as above |
+| `JUNCTION_ANCHOR` | 4.0 | `boundary_opt.rs:131` | anchor multiplier at a shared end point | not derived (its doc comment gives the reason, `planar::refine_junctions` has already placed the point, but not why fourfold) |
+| `MIN_CONTRAST` | 2/255 | `boundary_opt.rs:133` | colour or opacity difference that counts as a boundary when choosing the pixels where alpha is a fourth channel | none |
+| `EPS` (kink) | 1e-4 | `boundary_opt.rs:445` | floor inside the kink term's square root | for differentiability |
+| `GRID_LIMIT` | 1e9 px | `boundary_opt.rs:227` | largest coordinate whose gridlines `crossings` walks; a segment past it contributes no crossings | "far inside the range where `m += 1.0` is exact, and far outside any image" |
+| `GRID_MAX_SPAN` | 2²⁰ gridlines | `boundary_opt.rs:231` | most gridlines `crossings` walks along one axis of one segment | a segment inside the image crosses at most its width or height |
 | `REACH` | 1 px | `band.rs:71` | band width round the pixels the start crosses | follows from `MAX_TOTAL` |
 | `PARALLEL_CELLS` | 16384 band pixels | `band.rs:149` | below it the runs are evaluated on one thread (the result is the same either way) | none |
 | `TABLE_BUDGET_FLOOR` | 256 MiB | `band/tables.rs:9` | floor of the band-table budget `max(TABLE_BUDGET_FLOOR, TABLE_BUDGET_PER_PIXEL · w · h)`; past the budget the solve is skipped | measured: 11 times the gate's largest table (22.2 MB), 2.4 times the largest of 772 stress images (106 MB); the pathological class starts at 116 MB |
@@ -455,7 +483,7 @@ reference the tests compare the join with (`folds.rs:121-131`).
 | `MAX_EVALS` | 10 | `linesearch.rs:94` | trials per line search | measured: 96.3 % of steps take one trial, none more than four |
 | `XTRAPL`, `XTRAPU` | 1.1, 4.0 | `linesearch.rs:98-99` | extrapolation window before a bracket exists | MINPACK-2's |
 | `SHRINK` | 0.66 | `linesearch.rs:102` | required shrink of a bracket over two trials, else bisect | Moré & Thuente §4 |
-| fold-guard halving | ½ per round to 1/16, then 0 | `boundary_opt.rs:753-757` | how a boundary in a new crossing is backed off | none |
+| fold-guard halving | ½ per round to 1/16, then 0 | `boundary_opt.rs:757-761` | how a boundary in a new crossing is backed off | none |
 | `COARSE` | 4 px | `folds.rs:36` | side of the fold guard's coarse join grid | about the length of a swept segment's range |
 | `MAX_COARSE_CELLS` | 64 | `folds.rs:41` | a swept range over more coarse cells is paired with every segment directly instead of entering the grid | the map never has one; keeps a degenerate segment from filling the grid |
 | `MAX_RANGE_AREA` | cell range `(x1−x0)(y1−y0) ≤ 64` | `folds.rs:45` | segments counted by the fold guard (larger ones are never counted) | kept exactly from the grid it replaced |
@@ -561,7 +589,8 @@ anchoring each point by its measured uncertainty (does not remove them); stoppin
 its two sides are not two independent boundaries: that is LOG-44, fitting a thin face as a
 centreline and a width. Its pixels used to be left out of the data term; under the converged
 solve they are kept, and the kink prior and the fold guard hold its sides apart (*Which
-pixels count*, above).
+pixels count*, above). Teeth that alternate from point to point are now taken out after the
+solve (*Teeth taken out*, above).
 
 ### Dense boundaries: the band tables
 
@@ -623,8 +652,8 @@ removed and why, is [`docs/internal/env-vars.md`](../internal/env-vars.md).
 
 | variable | default | effect |
 |---|---|---|
-| `INKVEC_BOPT` | on | read in `boundary_opt.rs:606` (`env::switch`): `0` disables the whole stage |
-| `INKVEC_BOPTDBG` | off | read in `boundary_opt.rs:645` (`env::flag`): per-iteration `eprintln!` of step, line-search trials, energy, relative decrease, largest move and projected gradient (`lbfgs.rs:273-275`), a line when a part stops on its projected gradient (`lbfgs.rs:247-250`), plus the fold guard's rounds, the edges it backed off and the share of the displacement kept (`boundary_opt.rs:781-786`) |
+| `INKVEC_BOPT` | on | read in `boundary_opt.rs:609` (`env::switch`): `0` disables the whole stage |
+| `INKVEC_BOPTDBG` | off | read in `boundary_opt.rs:648` (`env::flag`): per-iteration `eprintln!` of step, line-search trials, energy, relative decrease, largest move and projected gradient (`lbfgs.rs:273-275`), a line when a part stops on its projected gradient (`lbfgs.rs:247-250`), plus the fold guard's rounds, the edges it backed off and the share of the displacement kept (`boundary_opt.rs:785-790`) |
 | `INKVEC_DIAG` | off | the crate's diagnostics (`diag.rs`); this stage writes the band's size (`bopt` `band runs=… cells=… max_nf=… table_bytes=…`) and, past the table budget, a `band_table_bytes` line marked `AT CAP` and `band over budget … solve skipped` (`band/tables.rs:412-443`) |
 
 The former `INKVEC_BOPT_ITERS`, `INKVEC_BOPT_MS`, `INKVEC_BOPT_KINK`,
@@ -660,7 +689,8 @@ The former `INKVEC_BOPT_ITERS`, `INKVEC_BOPT_MS`, `INKVEC_BOPT_KINK`,
   time goes has not been profiled.
 - **No per-point confidence.** The anchor is the same for every non-junction point; it
   does not consume `refine_subpixel`'s per-point sigma. One use of it was tried against the
-  sawtooth and failed; whether another use would help is untested.
+  sawtooth and failed; whether another use would help is untested. (`teeth` raises that sigma,
+  for the fit.)
 - **The table budget skips the whole solve.** Past the budget no part is solved, although
   the parts are independent and most of them may be ordinary art (an icon on a baked
   checkerboard). Solving the parts whose runs fit is untested; splitting a long run instead

@@ -56,7 +56,7 @@ unit the defect can be seen in at all.
 inverts" — the strongest statement in the source is that a self-crossing ring is "invalid,
 resolved arbitrarily by whichever fill rule applies, and unpleasant to edit"
 (`simple.rs:24`, restated in `crates/inkvec-fit/tests/self_intersection.rs:5-7` and in `repair_fits`'s doc,
-`crates/inkvec-cli/src/pipeline.rs:896-901`). The mechanism behind that arbitrariness is this
+`crates/inkvec-cli/src/pipeline.rs:904-909`). The mechanism behind that arbitrariness is this
 document's reading of the fill rules (SVG 1.1 §11.3), not a code comment. Since 2026-10 the
 emitter winds every ring of a compound path by its nesting depth and writes no `fill-rule`, so
 the default `nonzero` rule paints exactly what `evenodd` would; `fill-rule="evenodd"` remains
@@ -335,8 +335,8 @@ changes."
 
 ### Where repair sits in the pipeline
 
-`repair_fits` (`crates/inkvec-cli/src/pipeline.rs:893-979`), the call site itself; its doc,
-verbatim (`pipeline.rs:837-842`):
+`repair_fits` (`crates/inkvec-cli/src/pipeline.rs:901-987`), the call site itself; its doc,
+verbatim (`pipeline.rs:845-850`):
 
 > "A self-crossing boundary is invisible to the objective — both curves pass through
 > their measured points and the render barely changes — but the ring it produces is
@@ -354,9 +354,9 @@ let mut repaired = if args.no_repair || fast {
 };
 ```
 
-(`pipeline.rs:895-900`; `sw.mark("repair")` follows in `fit_and_repair`, `pipeline.rs:504`.)
+(`pipeline.rs:903-908`; `sw.mark("repair")` follows in `fit_and_repair`, `pipeline.rs:504`.)
 Fast mode skips the stage. The doc still discusses ordering against a "polish" stage that has
-since been deleted (`pipeline.rs:844-848`, "Polish itself has since been removed"); the
+since been deleted (`pipeline.rs:852-856`, "Polish itself has since been removed"); the
 underlying ordering principle — repair runs on the geometry that is actually going to be
 emitted, after every other geometric transform — still holds, since repair is now the last
 geometric stage before mirror symmetrisation, fill assignment and emission.
@@ -443,7 +443,7 @@ Since the settings cleanup (CHANGELOG, 0.2.0, *Changed*) the engine reads its en
 No `INKVEC_*` environment variable is specific to this module. The one module-specific
 override is `--no-repair`, a CLI flag (not an environment variable) that skips the call to
 `repair_ring_crossings` entirely (`args.rs:138`, `:269`, `:672`, checked at
-`pipeline.rs:896`). `repair_ring_crossings` itself does read environment, though only for
+`pipeline.rs:904`). `repair_ring_crossings` itself does read environment, though only for
 diagnostics: the generic timing switch `INKVEC_TIMING` — shared with other pipeline stages,
 e.g. `pipeline.rs:493` — gates six debug lines inside the function
 (`rings.rs:310,332,542,562,634,672`) that print per-round and per-phase timings, and how many

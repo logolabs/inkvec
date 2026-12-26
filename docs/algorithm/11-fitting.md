@@ -140,7 +140,7 @@ derivation, not a quotation — but every quantity in it is pinned to code: the 
 is `E = ½·χ² + λ·P` (`lib.rs:11-20`), applied identically to every candidate the dynamic
 program prices (the cost column of `candidates.rs:16-26`), at the merge pass's accept test
 (`merge.rs:431-437`, code at `:507-553`) and at the curve-or-primitive choice
-(`choice.rs:106-136`); and `chi2` is the sum of squared residuals each weighted by
+(`choice.rs:108-138`); and `chi2` is the sum of squared residuals each weighted by
 `1/sigma^2` (`lib.rs:178-190`, `chi2_line` at `lib.rs:254`). Given those two facts, the
 algebra below is exact, not speculative.
 
@@ -239,6 +239,13 @@ the experimental written-arcs prices for a cubic whose end directions turn more 
 (for the ellipse, the best candidate so far) already costs more than the curved model's
 parameter floor `λ·P` — "a proof, not a heuristic, that it could not otherwise win"
 (`multimodel/scan.rs:26-30`).
+
+A line is priced at its best, wherever its two ends turn out to be. Pricing it through the two
+vertices it is then drawn between looks more exact and was measured on the gate's icons at 128 px:
+147 of the 246 change, colour error falls on 83 and rises on 26, outlines come closer on 66 and
+end further off on 23, but the smoothness gets closer to the artist's on 21 and further from it on
+84. So it was left out. Where the ends are known beforehand, on the image frame, nothing is fitted
+(`frame_lines`, below).
 
 **Recurrence** (`multimodel/scan.rs:8-18`):
 
@@ -384,7 +391,7 @@ see `candidates::wobble_penalty_factor`) beats it on every axis (`multimodel.rs:
 
 `FittedPath::params()` (`lib.rs:859`) adds a further `2.0` for the path's own start point;
 `multimodel::path_cost` (`multimodel.rs:1493-1498`) does not, since the start point is
-shared with whatever precedes it. `choice::boundary_cost` (`choice.rs:106-136`) uses
+shared with whatever precedes it. `choice::boundary_cost` (`choice.rs:108-138`) uses
 `path.params()`, start point included.
 
 **Free-tangent cubics are in the alphabet but compiled only into research builds**
@@ -823,39 +830,46 @@ writer instead (`13-emit.md`).
 ### Curve or primitive: `inkvec_fit::choice`
 
 Every boundary gets two candidate descriptions (`choice.rs:4-16`): the **curve**, the
-dynamic program's path, scored by `boundary_cost` (`choice.rs:106-136`, `½χ² + λ·P` with
+dynamic program's path, scored by `boundary_cost` (`choice.rs:108-138`, `½χ² + λ·P` with
 `χ²` sampled every quarter pixel and `P = path.params()`; a ring's points are read from the
 one nearest the path's start, since `χ²` runs the two side by side); and the **primitive**, the
 cheapest whole-ring circle, ellipse or (rounded) rectangle, or a run of arcs
 (`fit_primitive_or_arcs`, `primitives.rs:720`), which prices itself. The primitive wins when
-its cost is strictly below the curve's (`choose`, `choice.rs:236-251`); a tie or a NaN keeps
-the curve. The CLI reaches the choice through `describe` (`choice.rs:268-297`), called from
-`fit_boundaries` (`crates/inkvec-cli/src/pipeline.rs:779`), which avoids work the choice
+its cost is strictly below the curve's (`choose`, `choice.rs:261-276`); a tie or a NaN keeps
+the curve. The CLI reaches the choice through `describe` (`choice.rs:293-322`), called from
+`fit_boundaries` (`crates/inkvec-cli/src/pipeline.rs:787`), which avoids work the choice
 discards:
 
 1. **The image frame.** When one face touches every border pixel (the background of 166 of
    the 246 screen icons), that boundary is a closed ring on the image rectangle
-   (`lies_on_frame`, `choice.rs:221-234`: every point on `x = −0.5`, `x = W − 0.5`,
+   (`lies_on_frame`, `choice.rs:223-236`: every point on `x = −0.5`, `x = W − 0.5`,
    `y = −0.5` or `y = H − 0.5`). Its dynamic program "ran both of its cuts over hundreds of
    points and was then thrown away: the rectangle won 166 times out of 166"
    (`choice.rs:20-26`). For the frame the primitive search runs first, and when its cost is
    below `cost_floor`, a lower bound on what *any* fitted path of the polyline can cost, the
    dynamic program is not run at all; otherwise the program runs and the choice is made as
    before.
+
+   When several faces touch the border, each has an open stretch of it. That one is written as
+   lines through the picture's corners it passes, with no program (`frame_lines`,
+   `choice.rs:238-259`). The program prices a line by its distance from the points at its best,
+   which may miss the two ends it is then drawn between, and it takes the frame's points for half
+   a pixel loose. At a high price of a number that cut corners off: `twemoji/1f470-1f3fc-200d-2640-fe0f`
+   as a JPEG has a veil that ended 5 px short of both lower corners of the picture.
 2. **Every other boundary.** The dynamic program and the primitive search run side by side
    under `rayon::join`: the program on the calling thread, the search offered to an idle one,
    so the boundary's wall time falls from the sum of the two towards the longer.
 
-`cost_floor` (`choice.rs:145-174`) is `min(6λ, (2 + c)λ, 4λ + ½·L)`, with `c` the cubic price
+`cost_floor` (`choice.rs:147-176`) is `min(6λ, (2 + c)λ, 4λ + ½·L)`, with `c` the cubic price
 in force and `L` a lower bound on the χ² of any single straight segment — Pearson's smallest
 eigenvalue of the points' weighted scatter matrix, halved and shrunk by an absolute
-`1e-9·(tr S + Σw·C²)` slack for rounding (`line_chi2_floor`, `choice.rs:176-219`): every
+`1e-9·(tr S + Σw·C²)` slack for rounding (`line_chi2_floor`, `choice.rs:178-221`): every
 segment costs at least two parameters and the start point two, so two or more segments cost
 at least `6λ`, one cubic `(2 + c)λ`, one arc at least `7λ`, and one line `4λ` plus its
 residual. Both steps are exact: step 2 computes the same two pure functions and compares
 them as before; step 1 skips the program only when the primitive provably wins, assuming
-only that the program's path has finite coordinates (`choice.rs:34-43`). Measured
-(`choice.rs:44-74`; 16 threads, under heavy load, `fit_dp` stage time against v0.2.4,
+only that the program's path has finite coordinates (`choice.rs:36-45`). Measured
+(`choice.rs:46-76`; 16 threads, under heavy load, `fit_dp` stage time against v0.2.4,
 including the merge search above): -40 % sum / -37 % median at 128 px (246 screen icons),
 -20 % / -22 % at 512 px (51 images), -10 % / -19 % on three transparent 2048 px images, and
 +10 % / +2 % on seven opaque 2048 px images, which the comment reads as noise: there hundreds
@@ -1002,7 +1016,7 @@ are marked **none**. Paths are under `crates/inkvec-fit/src/`.
 | `MAX_AXIS_DEV_SIGMA` (research) | `merge/snap.rs:22` | 3.0 | per-sample axis-snap deviation cap | none |
 | `PARAMS_SMOOTH_CUBIC` (research) | `merge/snap.rs:204` | 4.0 | `S`-shorthand cost | derived |
 | G1 pre-filter angle (research) | `merge/snap.rs:344` (inline) | 20° | when a smooth-join candidate is worth the refit | none |
-| cost-floor slack | `choice.rs:212` (inline) | `1e-9·(tr S + Σw·C²)` | absolute shrink of the single-line χ² floor | derived (dwarfs the rounding of the scatter and the sampled χ² below 2^20 points) |
+| cost-floor slack | `choice.rs:214` (inline) | `1e-9·(tr S + Σw·C²)` | absolute shrink of the single-line χ² floor | derived (dwarfs the rounding of the scatter and the sampled χ² below 2^20 points) |
 | `FLATTEN` | `simple.rs:63` | 16 | flattening resolution for the self-crossing test | motivated (below render-visibility floor); value none |
 | `EPS` (endpoint coincidence) | `simple.rs:67` | 1e-6 px | adjacency exemption tolerance | derived |
 

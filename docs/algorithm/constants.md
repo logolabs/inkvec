@@ -164,9 +164,9 @@ stage's own reference document — this table only summarizes. Paths are relativ
 | `QUANT_HALF_STEP` | 0.5/255 | `inkvec-trace/src/gradient.rs:109-129` | residual dead zone from 8-bit quantisation | derived |
 | `MIN_SHARED_BOUNDARY` | 3 | `inkvec-trace/src/gradient/bands.rs:26-27` | fewest seam pixel pairs before a union is considered | none |
 | `DISTINCT_FLATS` | 2.5/255 | `inkvec-trace/src/gradient/bands.rs:100` | two flat fills further apart are merged only if the union explains their own pixels as well as they do | motivated (`noto-emoji/emoji_u1f377`) |
-| `REGION_PARAMS` | 8 | `inkvec-trace/src/gradient/bands/recut.rs:59` | numbers a region or a layer of the re-cut is charged besides its fill's | motivated; measured (4 and 16: no difference) |
-| `MISFIT`, `FLAT_MISFIT` | 1.6/255, 1.01/255 | `inkvec-trace/src/gradient/bands/recut.rs:72` | how close a fill, or a flat, must come to a pixel to explain it | motivated (one level of rounding) |
-| `EDGE_REACH` | 2 px | `inkvec-trace/src/gradient/bands/recut.rs:84` | how far the two flats may be whose soft edge a pixel is | motivated (the evidence radius); measured (3: no difference) |
+| `REGION_PARAMS` | 8 | `inkvec-trace/src/gradient/bands/recut.rs:60` | numbers a region or a layer of the re-cut is charged besides its fill's | motivated; measured (4 and 16: no difference) |
+| `MISFIT`, `FLAT_MISFIT` | 1.6/255, 1.01/255 | `inkvec-trace/src/gradient/bands/recut.rs:73` | how close a fill, or a flat, must come to a pixel to explain it | motivated (one level of rounding) |
+| `EDGE_REACH` | 2 px | `inkvec-trace/src/gradient/bands/recut.rs:85` | how far the two flats may be whose soft edge a pixel is | motivated (the evidence radius); measured (3: no difference) |
 | `SHAPE_PRICE` | 0.01 nats/px | `inkvec-trace/src/gradient/bands/recut.rs` | what a region or a layer costs per pixel of the image, besides its numbers; also the least misfit of a smooth area worth painting again | motivated (one level over a 600th of the image pays for a shape) |
 | `FORGIVEN` | 1.5/255 | `inkvec-trace/src/gradient/bands/recut.rs` | difference from its pixels that costs a fill nothing | motivated (a level and the rounding) |
 | `SHARP`, `BLURRED` | 1 + 1 px, 4 + 2 px | `inkvec-trace/src/gradient/bands/recut.rs` | how long the step of a real edge takes and the colour needs to be level again; the second where a codec blurred it | motivated |
@@ -220,6 +220,7 @@ stage's own reference document — this table only summarizes. Paths are relativ
 | `CODEC_BAND` | 2 px | `inkvec-trace/src/gradient/carve.rs` | on a lossy intake, how far inside its region a pixel must lie to be carved | measured (`quality-web`, 1/2/3 px: 2 px is the one reach no gated axis reads worse at) |
 | `CARVED_GAP` | 4 px | `inkvec-trace/src/native.rs:831` | fewest see-through pixels for which a carved feature is cut into paint and gap | derived (the fewest a feature is minted from) |
 | `CARVED_PAINT_ALPHA` | 0.5 | `inkvec-trace/src/native.rs:691-700` | mean opacity at or above which a carved feature named by the clear ink is renamed to the nearest visible ink (native-alpha path, `name_carved_paint`) | measured (residue 0.14-0.36, painting it cost dE00 on 5 of 8 icons; paint 0.80-1.00) |
+| `SOLID_SHARE` | 0.9 | `inkvec-trace/src/native.rs` | share of the pixels well inside a face of a see-through ink that must be solid for it to get a solid ink | measured (38 of the 40 faces with any such pixel are solid throughout, the other two at 35 % and 0.1 %) |
 | `bic_lambda(n)` | 0.5 * ln(n) | `inkvec-trace/src/gradient.rs:405-412` | fill-selection lambda | derived (Bayesian information criterion) |
 | `IRLS_ROUNDS` | 2 | `inkvec-trace/src/gradient/stops.rs:71-72` | Huber reweighting rounds when a stop profile is fitted | none |
 | `MAX_SLIVER_MISFIT` | 4.0 | `inkvec-trace/src/gradient/stops.rs:74-76` (test at `inkvec-trace/src/gradient/stops.rs:499-549`) | rejects a new interior stop when the smaller side of its segment holds under 1/10 of the subsamples *and* its median residual exceeds 4x the other side's (floored at 1/255) | motivated; reachable from both the band merger and `fit_fill` via `fit_pixels` -> `fit_samples` -> `fit_mid_stops`; no stated derivation for 4.0 itself |
@@ -273,16 +274,19 @@ to the upstream saddle merge; the two sizes after it choose only speed, never th
 
 | name | value | file:line | controls | basis |
 |---|---|---|---|---|
-| `MAX_STEP` | 0.35 px | `inkvec-trace/src/boundary_opt.rs:112` | largest displacement of any point in one L-BFGS step | none |
-| `MAX_TOTAL` | 1.0 px | `inkvec-trace/src/boundary_opt.rs:116` | total leash from the point's starting position; also why the band never moves | motivated |
-| `K_KINK` | 0.05 | `inkvec-trace/src/boundary_opt.rs:123` | kink weight, fraction of the data term's initial value | motivated (scaling rule derived, value not swept) |
-| `K_ANCHOR` | 0.10 | `inkvec-trace/src/boundary_opt.rs:126` | anchor weight: a point 1 px from its start costs this fraction of the average point's share of the data term's initial value | motivated (scaling rule derived, value not swept) |
-| `JUNCTION_ANCHOR` | 4.0 | `inkvec-trace/src/boundary_opt.rs:128` | multiplier on `w_anchor` at a junction point | none (its doc comment gives the reason, `planar::refine_junctions` has already placed the point, but not why fourfold) |
-| `MIN_CONTRAST` | 2.0/255 | `inkvec-trace/src/boundary_opt.rs:130` | colour or opacity difference that counts as a boundary when choosing where alpha is a fourth channel | none |
-| `GRID_LIMIT` | 1e9 px | `inkvec-trace/src/boundary_opt.rs:224` | largest coordinate whose gridlines `crossings` walks; a segment beyond it contributes no crossings | motivated (far inside the range where `m += 1.0` is exact, far outside any image) |
-| `GRID_MAX_SPAN` | 2^20 gridlines | `inkvec-trace/src/boundary_opt.rs:228` | most gridlines `crossings` walks along one axis of one segment | motivated (a segment inside the image crosses at most its width or height) |
-| `EPS` (in `priors`) | 1e-4 | `inkvec-trace/src/boundary_opt.rs:442` | floor inside the kink term's square root | motivated |
-| fold-guard halving | ½ per round to 1/16, then 0 | `inkvec-trace/src/boundary_opt.rs:753-757` | how a boundary in a new self-crossing is backed off (only the boundaries in one) | none |
+| `MAX_STEP` | 0.35 px | `inkvec-trace/src/boundary_opt.rs:115` | largest displacement of any point in one L-BFGS step | none |
+| `MAX_TOTAL` | 1.0 px | `inkvec-trace/src/boundary_opt.rs:119` | total leash from the point's starting position; also why the band never moves | motivated |
+| `K_KINK` | 0.05 | `inkvec-trace/src/boundary_opt.rs:126` | kink weight, fraction of the data term's initial value | motivated (scaling rule derived, value not swept) |
+| `K_ANCHOR` | 0.10 | `inkvec-trace/src/boundary_opt.rs:129` | anchor weight: a point 1 px from its start costs this fraction of the average point's share of the data term's initial value | motivated (scaling rule derived, value not swept) |
+| `JUNCTION_ANCHOR` | 4.0 | `inkvec-trace/src/boundary_opt.rs:131` | multiplier on `w_anchor` at a junction point | none (its doc comment gives the reason, `planar::refine_junctions` has already placed the point, but not why fourfold) |
+| `MIN_CONTRAST` | 2.0/255 | `inkvec-trace/src/boundary_opt.rs:133` | colour or opacity difference that counts as a boundary when choosing where alpha is a fourth channel | none |
+| `GRID_LIMIT` | 1e9 px | `inkvec-trace/src/boundary_opt.rs:227` | largest coordinate whose gridlines `crossings` walks; a segment beyond it contributes no crossings | motivated (far inside the range where `m += 1.0` is exact, far outside any image) |
+| `GRID_MAX_SPAN` | 2^20 gridlines | `inkvec-trace/src/boundary_opt.rs:231` | most gridlines `crossings` walks along one axis of one segment | motivated (a segment inside the image crosses at most its width or height) |
+| `EPS` (in `priors`) | 1e-4 | `inkvec-trace/src/boundary_opt.rs:445` | floor inside the kink term's square root | motivated |
+| fold-guard halving | ½ per round to 1/16, then 0 | `inkvec-trace/src/boundary_opt.rs:757-761` | how a boundary in a new self-crossing is backed off (only the boundaries in one) | none |
+| `TURN` | 60° | `inkvec-trace/src/boundary_opt/teeth.rs` | least turn, left and right in turn, that makes a point part of a run of teeth | motivated (teeth turn by 95 to 135°); measured (45: level; 90: less smooth) |
+| `RUN` | 4 points | `inkvec-trace/src/boundary_opt/teeth.rs` | fewest such points in a row that are teeth and not a notch | motivated; measured (3: smoother, colour and outlines a little worse; 5: less smooth) |
+| `TINY_OUTLINE` | 32 points | `inkvec-trace/src/boundary_opt/teeth.rs` | closed outlines of fewer points keep their teeth | motivated (about 8 px across, where a star turns at every point); one unseen opening of 20 points had vanished without it |
 | `REACH` | 1 px | `inkvec-trace/src/boundary_opt/band.rs:71` | band width (Chebyshev) round the pixels the starting boundary crosses | derived (follows from `MAX_TOTAL`) |
 | `PARALLEL_CELLS` | 16384 band pixels | `inkvec-trace/src/boundary_opt/band.rs:149` | below it the band runs are evaluated on one thread (the result is the same either way) | none |
 | `TABLE_BUDGET_FLOOR` | 256 MiB | `inkvec-trace/src/boundary_opt/band/tables.rs:9` | floor of the band-table budget `max(TABLE_BUDGET_FLOOR, TABLE_BUDGET_PER_PIXEL · w · h)`; past the budget the boundary solve is skipped and the measured boundary kept | measured (11x the gate's largest band table, 22.2 MB on the 2048 px masthead; 2.4x the largest of 772 stress images, 106 MB; `INKVEC_DIAG`, 2026-10-02) |
@@ -369,7 +373,7 @@ half-integer lattice points (`inkvec-trace/src/symmetry.rs:19-21,176-186,220,243
 | `MAX_ARC_DEGREES` | 120.0 | `inkvec-fit/src/primitives.rs:60` | longest single-arc sweep | derived (conditioning argument) |
 | `MAX_REDUCED_CHI2` | 4.0 | `inkvec-fit/src/primitives.rs:416` | primitive acceptance gate | derived (tau^2 at default tau=2) |
 | `PARAMS_CIRCLE` / `PARAMS_ELLIPSE` / `PARAMS_ROUND_RECT` / `PARAMS_RECT` | 3.0 / 5.0 / 6.0 / 4.0 | `inkvec-fit/src/primitives.rs:42-49` | primitive parameter costs | derived |
-| cost-floor slack | `1e-9·(tr S + Σw·C²)` | `inkvec-fit/src/choice.rs:212` | absolute shrink of the single-line chi² floor that lets the image frame skip its dynamic program | derived (dwarfs the rounding of the scatter and of the sampled chi² below 2^20 points) |
+| cost-floor slack | `1e-9·(tr S + Σw·C²)` | `inkvec-fit/src/choice.rs:214` | absolute shrink of the single-line chi² floor that lets the image frame skip its dynamic program | derived (dwarfs the rounding of the scatter and of the sampled chi² below 2^20 points) |
 | `BREAK_PARAMS` | 2.0 | `inkvec-fit/src/merge.rs:95` | joins a free cubic no longer meets smoothly (`INKVEC_MERGE_BREAK` *removed*) | derived |
 | `MAX_SPAN` | 96 | `inkvec-fit/src/merge.rs:99` | longest merge run attempted, in measured points | motivated (bounds the pass at O(n · span)) |
 | `MAX_RUN` | 4 | `inkvec-fit/src/merge.rs:106` | segments a merge run may absorb | none (was overridable, never swept) |

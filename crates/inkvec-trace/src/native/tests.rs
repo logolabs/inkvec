@@ -1346,3 +1346,67 @@ fn a_carved_gap_is_not_painted_over() {
     assert!(labels[..13].iter().all(|&l| l == 0) && labels[13..].iter().all(|&l| l == 2));
     assert!(matches!(fills[2].model, FillModel::Flat(c) if c == hair));
 }
+
+/// A white sheet with black bars, and on it a pencil of orange and grey in a black outline that
+/// runs over the sheet's edge, as in `openmoji/1F4DD`. The rims of the bars are as grey as the
+/// grey part, so the palette takes its colour for a blend, and one half-clear pixel where the
+/// outline crosses the edge of the sheet used to become the ink of the whole part.
+#[test]
+fn a_solid_part_is_not_painted_with_the_half_clear_ink_beside_it() {
+    const GREY: [f32; 3] = [208.0 / 255.0, 207.0 / 255.0, 206.0 / 255.0];
+    const ORANGE: [f32; 3] = [244.0 / 255.0, 170.0 / 255.0, 65.0 / 255.0];
+    let (black, white) = ([0.0; 3], [1.0; 3]);
+    let paint = |x: f32, y: f32| -> Option<[f32; 3]> {
+        let bars = [(0.0, 1.13, 34.5), (11.7, 15.4, 32.0), (26.0, 28.0, 17.0)];
+        let (along, across) = (x + y - 53.0, y - x + 22.3);
+        if along.abs() < 2.4 || (along > 0.0 && across.abs() < 2.4) {
+            Some(black)
+        } else if along > 0.0 {
+            Some(if across > 0.0 { ORANGE } else { GREY })
+        } else if bars.iter().any(|b| y >= b.0 && y < b.1 && x < b.2) {
+            Some(black)
+        } else {
+            (x < 45.4).then_some(white)
+        }
+    };
+    // Each pixel is the mean of 8 by 8 points, in 8 bits, as a renderer writes it, with two
+    // clear pixels all round, as the program adds them.
+    let (width, height) = (51, 32);
+    let mut data = Vec::new();
+    for p in 0..width * height {
+        let (mut sum, mut cover) = ([0.0f32; 3], 0.0f32);
+        for q in 0..64 {
+            let at = |v: usize, sub: usize| v as f32 + (sub as f32 + 0.5) / 8.0;
+            let (x, y) = (at(p % width, q % 8) - 2.0, at(p / width, q / 8) - 2.0);
+            let inside = (0.0..47.0).contains(&x) && (0.0..28.0).contains(&y);
+            if let Some(c) = paint(x, y).filter(|_| inside) {
+                cover += 1.0;
+                (0..3).for_each(|k| sum[k] += c[k]);
+            }
+        }
+        let byte = |v: f32| (v * 255.0).round() / 255.0;
+        data.extend(sum.map(|v| byte(v / cover.max(1.0))));
+        data.push(byte(cover / 64.0));
+    }
+    let img = Rgba {
+        width,
+        height,
+        data,
+    };
+    let alpha: Vec<f32> = img.data.iter().skip(3).step_by(4).copied().collect();
+    // The program's own smallest region.
+    let opts = ColorOptions {
+        min_region: 2,
+        ..ColorOptions::default()
+    };
+    let tr = trace_color(&img, &opts, &alpha);
+    // Well inside the grey part.
+    let f = tr.labels[20 * width + 47] as usize;
+    let opacity = tr.palette.alpha[tr.face_color[f]];
+    assert!(opacity >= OPAQUE, "painted at {opacity}");
+    assert!(
+        matches!(tr.face_fill[f].model, FillModel::Flat(c) if close(c, GREY, 0.5 / 255.0)),
+        "{:?}",
+        tr.face_fill[f].model
+    );
+}

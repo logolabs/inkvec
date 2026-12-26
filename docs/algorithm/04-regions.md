@@ -15,7 +15,7 @@ This stage is four sub-stages, with stopwatch marks; the first two run before st
 | `split` | `lib.rs:699` | `split_components` (`regions.rs:210-242`) |
 | `saddles` | `lib.rs:1077` | `merge_saddle_faces` (`regions.rs:46-203`), compiled only in a `research` build; `planar::build`'s own corner logic acts on its result downstream |
 
-The module overview (`regions.rs:1-31`) lists the same order. The native-alpha path (`native.rs:885-896`, `native.rs:953`) runs `despeckle` and `split_components` unchanged and four-channel counterparts of the two blend passes; `trace_color_from_labels` runs `despeckle` (`lib.rs:874`) and `split_components` (`lib.rs:971`). Fast mode has its own face writer (see [14-fast-mode.md](14-fast-mode.md)).
+The module overview (`regions.rs:1-31`) lists the same order. The native-alpha path (`native.rs:885-896`, `native.rs:1050`) runs `despeckle` and `split_components` unchanged and four-channel counterparts of the two blend passes; `trace_color_from_labels` runs `despeckle` (`lib.rs:874`) and `split_components` (`lib.rs:971`). Fast mode has its own face writer (see [14-fast-mode.md](14-fast-mode.md)).
 
 ## What problem this solves
 

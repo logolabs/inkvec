@@ -25,10 +25,10 @@ fits the result with `fast::fit` (`crates/inkvec-cli/src/fast.rs:115-134`), whic
 `inkvec_trace::fast::fit_edges` (`fast/mod.rs:380-427`) with the map's width and height.
 **Pipeline position:** it replaces stages 03–05 (palette, regions, gradients) with its own
 front end; shares stages 01, 06, 07, 10 and 13; skips 08 (the boundary solve,
-`lib.rs:1141`, `boundary_opt::optimise_for` at `boundary_opt.rs:593-611`; balanced runs it,
+`lib.rs:1141`, `boundary_opt::optimise_for` at `boundary_opt.rs:596-614`; balanced runs it,
 capped at eight iterations, §8) and 09 (decode, `lib.rs:1152`); and replaces 11 (curve fitting) with its own
 fitter, without 12 (repair) or shape harmonization (`repair_fits`,
-`crates/inkvec-cli/src/pipeline.rs:911`; `emit_options`, `pipeline.rs:526-537`).
+`crates/inkvec-cli/src/pipeline.rs:919`; `emit_options`, `pipeline.rs:526-537`).
 
 ## What problem this solves
 
@@ -1047,12 +1047,12 @@ for 15 % more engine time than 4; 16 buys another 2 points of dE00 and 3 of turn
 24 %. The cap is 8 (`48b0d05`).
 
 **Plumbing.** The cap is a parameter at the solve's call boundary, so the solve itself is
-untouched: `boundary_opt::optimise_alpha_capped` (`crates/inkvec-trace/src/boundary_opt.rs:633-654`)
+untouched: `boundary_opt::optimise_alpha_capped` (`crates/inkvec-trace/src/boundary_opt.rs:636-657`)
 is `optimise_alpha` with `max_iters`, which `lbfgs::descend` clamps to its own ceiling and hands
 to the per-part loop (`boundary_opt/lbfgs.rs:156-171`, `:238`); `None` is `optimise_alpha` bit for
 bit (`boundary_opt/cap_tests.rs`). `ColorOptions::boundary_iters`
 (`crates/inkvec-trace/src/lib.rs:200-202`) carries it: `None` leaves Quality uncapped and Fast
-without a solve, `Some(n)` runs the solve in either mode (`boundary_opt::optimise_for`, `boundary_opt.rs:593-611`, called at
+without a solve, `Some(n)` runs the solve in either mode (`boundary_opt::optimise_for`, `boundary_opt.rs:596-614`, called at
 `crates/inkvec-trace/src/lib.rs:1166`). The command line
 sets it from `fast::solve_iters` and picks the fitter's tolerances with `fit_config`, both from
 the one test `fast::balanced` on the traced raster's size (`fast.rs:90-113`).
@@ -1156,7 +1156,7 @@ more per iteration (2.08× / 2.83× at cap 4).
   <https://ojs.aaai.org/aimagazine/index.php/aimagazine/article/view/1232>: anytime modules
   composed under a budget chosen from their measured performance profiles; here the budget is
   fixed per mode and counted in iterations, so the output does not depend on the machine
-  (`fast.rs:1-53`, `boundary_opt.rs:613-626`); "See also" M. Yang, H. Chao, C. Zhang, J. Guo,
+  (`fast.rs:1-53`, `boundary_opt.rs:616-629`); "See also" M. Yang, H. Chao, C. Zhang, J. Guo,
   L. Yuan, J. Sun (2016), "Effective clipart image vectorization through direct optimization
   of bezigons", IEEE TVCG 22(2), <https://arxiv.org/abs/1602.01913>, a crude partition refined
   by optimisation against the image, which is this mode's shape;

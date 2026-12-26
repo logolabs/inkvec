@@ -105,6 +105,25 @@ fn no_background_leaves_out_the_canvas() {
     assert!(shapes(&knocked) >= 1, "{knocked}");
 }
 
+/// A shape that runs into the picture's corner, a pixel up one side and forty along the
+/// other: its outline was one straight line from side to side, past the corner.
+#[test]
+fn a_shape_in_the_corner_of_the_picture_reaches_it() {
+    let inside = |x: f32, y: f32| x < 40.0 && y > 16.0 && x > (63.0 - y) * 16.0 / 47.0;
+    let img = image(96, 64, |x, y| {
+        let at = |k: usize| (k as f32 + 0.5) / 8.0;
+        let hits = (0..64)
+            .filter(|&k| inside(x as f32 + at(k % 8), y as f32 + at(k / 8)))
+            .count();
+        let c = 1.0 - (1.0 - 120.0 / 255.0) * hits as f32 / 64.0;
+        [c, c, c, 1.0]
+    });
+    let svg = traced_svg(img, &Args::default());
+    let shape = svg.split("<path").find(|p| p.contains("#787878"));
+    let shape = shape.unwrap_or_else(|| panic!("no grey shape in {svg}"));
+    assert!(shape.contains("-0.50,63.50"), "{shape}");
+}
+
 #[test]
 fn minify_is_smaller_and_keeps_the_geometry() {
     let plain = traced_svg(square(), &Args::default());

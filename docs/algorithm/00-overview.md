@@ -122,7 +122,7 @@ Fast mode (`--mode fast`) takes another route through the same table. Its front 
 its own `palette`, `slivers`, `despeckle`, `split` and `ramps`; it shares `build_map`,
 `refine_subpix`, `refine_junc` and `symmetry`, and skips `decode` (`lib.rs:1152`) and
 `boundary_opt`, which runs in Fast only when `--mode balanced` caps it by iterations
-(`boundary_opt.rs:605`). Under `fit_dp` it runs a Potrace-class fitter instead of the DP,
+(`boundary_opt.rs:608`). Under `fit_dp` it runs a Potrace-class fitter instead of the DP,
 and it skips `repair` and shape harmonization (`repair_fits` and `emit_options` in
 `crates/inkvec-cli/src/pipeline.rs`). [`14-fast-mode.md`](14-fast-mode.md) follows that
 route end to end.
@@ -166,7 +166,7 @@ edge to move.
 `Edge.sigma` is the per-point positional uncertainty from the coverage inversion, carried
 all the way to the curve fitter; `Edge.left` / `Edge.right` are face ids, `u16::MAX` when an
 edge has been merged into the interior of a layer and no longer belongs to any ring
-(`merge_map`, `crates/inkvec-cli/src/pipeline.rs:1127-1142`).
+(`merge_map`, `crates/inkvec-cli/src/pipeline.rs:1135-1150`).
 
 ## Reading order
 
@@ -220,9 +220,9 @@ disagreements are where the real design lives:
   circle, ellipse, rounded rectangle, a run of arcs — are a separate fit
   (`primitives::fit_primitive_or_arcs`), and `inkvec_fit::choice` keeps whichever of the two
   descriptions costs less under the shared MDL cost (`choice::choose`,
-  `crates/inkvec-fit/src/choice.rs:236-251`). That is model *selection between* two fits,
+  `crates/inkvec-fit/src/choice.rs:261-276`). That is model *selection between* two fits,
   not primitives as states inside one DP. `choice::describe` (called per boundary from
-  `fit_boundaries`, `crates/inkvec-cli/src/pipeline.rs:779`) also orders the work: for
+  `fit_boundaries`, `crates/inkvec-cli/src/pipeline.rs:787`) also orders the work: for
   the image frame it tries the rectangle first and skips the dynamic program when the
   rectangle is below a lower bound on any fitted path (`choice::cost_floor`); for every
   other boundary it runs the program and the primitive search side by side under
@@ -235,7 +235,7 @@ disagreements are where the real design lives:
 * **S5, structured refinement with topology not frozen.** DESIGN.md §S5 explicitly reverses
   an earlier decision to freeze topology during polish, arguing for a structured move set
   searched to convergence. The code has gone the other way again: `repair_fits`
-  (`crates/inkvec-cli/src/pipeline.rs:911-979`) records that both `polish` (per-cubic control-point refinement against the coverage
+  (`crates/inkvec-cli/src/pipeline.rs:919-987`) records that both `polish` (per-cubic control-point refinement against the coverage
   field) and the "adjudication" re-scoring stage were *removed*, with a measured result —
   "removing them takes the objective from 0.5477 to 0.4960 and dE00 from 0.2503 to 0.2146...
   Polish alone made 197 of 246 better by not running." The stated reason is that
@@ -252,7 +252,7 @@ disagreements are where the real design lives:
   geometry moves: it runs beside the sub-pixel refinement's measuring phase, which writes
   nothing to the map until detection has returned), and enforces it twice more downstream —
   once on the map (`symmetry::enforce`, `trace/lib.rs:1197`) and once on the fitted curves, by reflecting one boundary's fit onto
-  its mirror rather than re-solving both (`apply_mirrors`, `crates/inkvec-cli/src/pipeline.rs:1006`). That is "detect once,
+  its mirror rather than re-solving both (`apply_mirrors`, `crates/inkvec-cli/src/pipeline.rs:1014`). That is "detect once,
   then copy," which is cheaper and exact by construction, but it is a different design from
   "enforced as a constraint during re-optimisation."
 * **§0 governing directive ("best algorithm at every stage, even substantially slower").**
@@ -280,6 +280,6 @@ disagreements are where the real design lives:
   `crates/inkvec-fit/examples/primitives_demo.rs`, `crates/inkvec-fit/tests/multimodel.rs`,
   `crates/inkvec-fit/tests/primitives.rs` — that exercise the line-then-cubic fit directly.
   The CLI pipeline instead calls `multimodel::optimal_multimodel`
-  (`crates/inkvec-cli/src/pipeline.rs:788`, and `optimal_multimodel_without_structural` at
+  (`crates/inkvec-cli/src/pipeline.rs:796`, and `optimal_multimodel_without_structural` at
   `:766` for the research baseline) directly. `fit_path` exists for
   examples and tests, not as part of the shipped trace.

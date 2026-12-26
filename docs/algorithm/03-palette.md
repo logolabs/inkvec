@@ -517,7 +517,7 @@ is right for a real plateau and leaves two faces of one ink a level or two apart
 gold came out as `#b08a4a` and `#b18b4b`, and the r2-palette research counted 26 duplicate fills
 under 1 dE00 in 21 of 362 clean icons and 683 in 147 icons of their 2x Lanczos resample.
 `snap::snap_flat_fills` runs on both paths after the faces exist and before the boundary stages
-(`inkvec-trace/src/lib.rs:716-729`, `native.rs:980-993`), so sub-pixel refinement and the boundary
+(`inkvec-trace/src/lib.rs:716-729`, `native.rs:1077-1090`), so sub-pixel refinement and the boundary
 solve place the edges against the colour that is written:
 
 1. each ink's colour is the fill of its *representative face*: the flat face of that ink with the
@@ -547,6 +547,22 @@ distinctiveness term penalises adjacent regions with similar but not identical c
 palette colours come from patches, never from edge pixels. Here the same outcome is a post-fit
 choice between near-equal fitted colours, because the labels are already fixed. Fast mode writes
 every face in its ink by construction (`fast/palette.rs`).
+
+### A solid face gets a solid ink (`native.rs`)
+
+On an image with transparency an ink has an opacity, and a face is written at its ink's. The palette
+leaves out a colour that is mostly found in blends (less than `BLEND_INTERIOR_FRACTION` of its pixels
+inside an area of it), and a small grey area among black outlines fails that, since every outline has
+a rim of the same grey. Its pixels then go to the nearest ink there is, which can be a half-clear one:
+in `openmoji/1F4DD` at 128 px a single pixel of the pencil's rim became an ink by claiming the grey
+beside it, and the ferrule, solid `#d0cfce`, was written as `#cecdcc` at 52 % opacity.
+
+So once the faces are known, and before the fills are snapped, `give_solid_faces_solid_ink` looks well
+inside each flat face of a see-through ink. If the pixels there are solid (`SOLID_SHARE`), the face
+takes their median colour and an opaque ink of it, a new one if the palette has none. In 1,652
+pictures 40 such faces hold a solid pixel inside, and 38 are solid throughout. The colour error of
+those pictures falls by up to two thirds (`openmoji/1F4DD` 0.048 to 0.016), and none is written
+see-through any more.
 
 ## Measuring palette changes on resampled input (`bench/resampled_eval.py`)
 

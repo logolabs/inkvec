@@ -277,3 +277,25 @@ fn a_disc_keeps_its_flat() {
     assert!(prim.is_none(), "{prim:?}");
     assert_eq!(path.segments.len(), fit().segments.len());
 }
+
+/// A boundary along the frame is lines through the corners it passes, also when rounding has
+/// left the junction at its end beside the frame.
+#[test]
+fn a_boundary_along_the_frame_takes_its_corners() {
+    let (corner, end) = (Point::new(-0.5, 9.5), Point::new(2.25, 9.500000000000002));
+    let mut points: Vec<Point> = (6..9).map(|y| Point::new(-0.5, y as f64 + 0.5)).collect();
+    points.extend([corner, Point::new(0.5, 9.5), Point::new(1.5, 9.5), end]);
+    let run =
+        |points: Vec<Point>, closed| Polyline::new(points.clone(), vec![0.5; points.len()], closed);
+    let path = frame_lines(&run(points.clone(), false), 12, 10).expect("an open boundary");
+    assert_eq!(
+        (path.start.x, path.start.y, path.closed),
+        (-0.5, 6.5, false)
+    );
+    let lines = [Segment::Line(corner), Segment::Line(end)];
+    assert_eq!(format!("{:?}", path.segments), format!("{lines:?}"));
+    // Along one side it is one line, and a ring is the picture's rectangle: not this one's.
+    let side = frame_lines(&run(points[..3].to_vec(), false), 12, 10).expect("one side");
+    assert_eq!(side.segments.len(), 1);
+    assert!(frame_lines(&run(points, true), 12, 10).is_none());
+}

@@ -103,6 +103,17 @@ impl CostModel {
         cubic_max_turn_degrees: f64::INFINITY,
     };
 
+    /// What each segment adds to a file, for one who has only to make a file smaller: the six
+    /// numbers of a cubic, and of a circular arc its radius, its end and its two flags. The
+    /// standard prices say what an artist would have drawn, which is another question; with them
+    /// the minifier wrote 1.5 % of its corpus's bytes more.
+    pub const FILE_SIZE: CostModel = CostModel {
+        cubic_params: 6.0,
+        g1_break_degrees: 10.0,
+        arc_params: 5.0,
+        cubic_max_turn_degrees: f64::INFINITY,
+    };
+
     /// The process default, [`CostModel::STANDARD`].
     pub fn standard() -> Self {
         Self::STANDARD

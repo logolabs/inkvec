@@ -16,6 +16,7 @@ use crate::path::{parse_d, parse_d_written, Src, Subpath};
 use crate::write::{decimals_for, primitive_element, Writer, LOSSLESS_DECIMALS};
 use crate::{Options, Report};
 use inkvec_core::Point;
+use inkvec_fit::cost::{with_cost_model, CostModel};
 use inkvec_fit::curves::Segment;
 use inkvec_fit::primitives::PrimitiveKind;
 use inkvec_fit::FitConfig;
@@ -362,10 +363,15 @@ pub(crate) fn run(svg: &str, opts: &Options, fit: bool) -> Result<(String, Repor
         .collect();
 
     use rayon::prelude::*;
-    let outcomes: Vec<Outcome> = jobs
-        .par_iter()
-        .map(|job| rewrite_path(job, eps_units, ext, opts, fit))
-        .collect();
+    let rewrite = || -> Vec<Outcome> {
+        jobs.par_iter()
+            .map(|job| rewrite_path(job, eps_units, ext, opts, fit))
+            .collect()
+    };
+    let outcomes = match fit {
+        true => with_cost_model(CostModel::FILE_SIZE, rewrite),
+        false => rewrite(), // nothing is priced
+    };
 
     let mut edits: Vec<(Range<usize>, String)> = Vec::new();
     for o in outcomes {

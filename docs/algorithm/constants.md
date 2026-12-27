@@ -389,11 +389,11 @@ half-integer lattice points (`inkvec-trace/src/symmetry.rs:19-21,176-186,220,243
 | `CORNER_TURN_MIN` | pi/6 (30 deg) | `inkvec-fit/src/lib.rs:604` | when a vertex meeting is treated as a corner | none |
 | `CORNER_DEGREES` | 45.0 | `inkvec-fit/src/lib.rs:937` | corner-vs-smooth-join threshold of `fit_path` | none |
 | max-shift factor | 3.0x max(sigma), floor 0.25 | `inkvec-fit/src/multimodel.rs:991` | corner intersection displacement cap | motivated |
-| `PARAMS_CUBIC` | 6.0 | `inkvec-fit/src/multimodel.rs:139` | default cubic parameter cost (`--bezier-cost` reprices it per trace, `cost.rs`) | derived |
+| `PARAMS_CUBIC` | 3.0 | `inkvec-fit/src/multimodel.rs:139` | default cubic parameter cost (`--bezier-cost` reprices it per trace, `cost.rs`) | measured on artists' files |
 | `PRUNE_PATIENCE` | 8 | `inkvec-fit/src/multimodel.rs:160` | consecutive over-budget spans before the scan stops | measured, value not stated |
 | `DP_MAX_POINTS` | 768 | `inkvec-fit/src/multimodel.rs:165` | decimation threshold | none |
 | `DP_PAR_MIN_POINTS` | 128 | `inkvec-fit/src/multimodel/scan.rs:86` | shortest polyline whose scan is shared between threads | motivated (speed only) |
-| `G1_BREAK_DEGREES` | 10.0 | `inkvec-fit/src/tangents.rs:25` | tangent break below which a join is nearly free (`--corner-angle` overrides) | none; swept empirically |
+| `G1_BREAK_DEGREES` | 3.0 | `inkvec-fit/src/tangents.rs:25` | tangent break below which a join is nearly free (`--corner-angle` overrides) | measured on artists' files |
 | `TANGENT_WINDOW_MAX` | 16 | `inkvec-fit/src/tangents.rs:28` | widest one-sided tangent window | none |
 | `MAX_RESIDUAL_SAMPLES` | 32 | `inkvec-fit/src/candidates.rs:43` | cubic residual evaluation points (O(1) cap) | none |
 | `NEWTON_STEPS` | 3 | `inkvec-fit/src/candidates.rs:46` | Newton steps for point-to-cubic projection | none |
@@ -404,7 +404,7 @@ half-integer lattice points (`inkvec-trace/src/symmetry.rs:19-21,176-186,220,243
 | `MIN_POINTS` (ellipse) | 24 | `inkvec-fit/src/candidates.rs:1299` | minimum points to try an ellipse | none |
 | `LENGTH_STRIDE` | 16 | `inkvec-fit/src/candidates.rs:1321` | ellipse candidate-length sampling | motivated (keeps the O(n) fit to a sparse grid) |
 | bow-penalty factor | 4.0 | `inkvec-fit/src/candidates.rs:921` | arc-vs-line residual ratio that triggers the bow penalty | none |
-| `PARAMS_ARC` | 5.0 | `inkvec-fit/src/curves.rs:188` | circular arc cost (default prices) | derived |
+| `PARAMS_ARC` | 3.0 | `inkvec-fit/src/curves.rs:188` | circular arc cost (default prices) | the cubic's |
 | `PARAMS_ARC_WRITTEN` | 7.0 | `inkvec-fit/src/curves.rs:214` | circular arc cost under the written-arcs prices (`CostModel::with_written_arcs`, experimental, not exposed) | the numbers SVG writes |
 | `CAP_TURN_DEGREES` | 90.0 | `inkvec-fit/src/candidates/turn.rs:43` | turn past which one cubic is charged as two, under the written-arcs prices | derived (Goldapp 1991: a cubic's circle error grows as the sweep to the sixth); 90 not swept |
 | `PARAMS_ELLIPTICAL_ARC` | 7.0 | `inkvec-fit/src/curves.rs:221` | elliptical arc cost | derived |

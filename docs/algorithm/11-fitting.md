@@ -140,7 +140,8 @@ from 3 degrees of turn. A price is a code length, and the code to use is the one
 artists draw: over 1,202 of their files a curve takes 1.7 times the nats of a line after a smooth join
 and 2.0 times after a corner. Charged three times a line, for its six numbers, the artist's own outline
 was dearer than a chain of short lines on 81 of 110 silhouettes rendered at their own size: the rule
-itself preferred the wrong drawing. What a price can promise, and what noise can buy at a wrong one, is
+itself preferred the wrong drawing. The SVG minifier is asked something else, to make a file
+smaller, so it still charges the six numbers (`CostModel::FILE_SIZE`). What a price can promise, and what noise can buy at a wrong one, is
 proved in `formal/InkvecTheory/InkvecTheory/Fit/Price.lean`; the reasoning is in `cost.rs`'s header.
 The code reads the price through `params_cubic()` (`candidates.rs:54-58`).
 

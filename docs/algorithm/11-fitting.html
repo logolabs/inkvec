@@ -73,7 +73,7 @@
       <p>Every candidate description — a line here, a curve there, a break at this point or
         that one — is priced by one rule: how well it matches what was measured, plus a fixed
         charge for every number it takes to write down. A description that matches slightly
-        worse but needs six fewer numbers can still win, if the six numbers cost more than the
+        worse but needs six fewer numbers can still win, if six numbers cost more than the
         small mismatch is worth. A description that matches almost perfectly but needs twenty
         extra numbers to do it usually loses.</p>
       <p>This is the same idea as writing a good summary of a long report. A summary that
@@ -152,21 +152,17 @@
 
     <section>
       <h2>What the alphabet contains, and what each letter costs</h2>
-      <p>A straight line is the cheapest shape — two numbers, an endpoint. A smooth curve
-        costs six numbers — two control handles plus an endpoint — because it can bend in
-        ways a line cannot. A circular arc sits in between at five numbers, and it earns its
-        place honestly: many real logos and icons are drawn from actual circles, and an arc
-        describes that shape exactly, at less cost than the curve that would otherwise be
-        needed to approximate it.</p>
-      <p>Five is a judgement, not a count: the file itself spells an arc out in seven numbers
-        (two radii, a rotation, two yes-or-no flags and an endpoint), and the benchmark counts
-        seven. Charging the seven was tried. About half the arcs then become curves or lines,
-        and the test icons needed about 1.4 % fewer numbers at 512 px with the colour unchanged
-        on average, provided a single curve is not allowed to stand in for more than a quarter
-        of a circle (past that it visibly misses it) and each number is spent a little more
-        freely. But on a second, held-back set of icons the colour got worse, and a few corners
-        came back as spikes, so the tracer still charges five; the experiment is kept in the
-        code, switched off.</p>
+      <p>A straight line is the cheapest shape: two numbers, an endpoint. A smooth curve is
+        written with six, two control handles and an endpoint, and for a long time it was
+        charged six. That was the wrong price. A chain of short lines then beat the one curve
+        the artist had drawn: on 81 of 110 shapes the artist's own outline came out dearer than
+        our imitation of it.</p>
+      <p>A fair price says how surprising a piece is, and that can be counted. In 1,202
+        artists' files, once a curve's end is known its handles are mostly predictable, and a
+        curve is worth about one and a half to two lines, not three. So a curve is charged
+        three where a line is charged two, and an arc of a circle the same as a curve: between
+        those two only the measured points decide. The tool that shrinks finished SVG files is
+        asked another question, how to write less, and still counts six.</p>
       <p>Lines alone hit a wall no amount of clever placement can fix. Approximating a circle
         with straight chords needs dozens of short segments to stay accurate; four well-placed
         curves do the same job to a fraction of a percent of error. So the alphabet has to

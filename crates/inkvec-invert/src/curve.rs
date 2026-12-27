@@ -129,6 +129,21 @@ impl Poly {
         }
         out
     }
+
+    /// How the area swept up to `t` answers to the four control points of the cubic.
+    pub fn answers(&self, t: f64) -> [Vec2; 4] {
+        let f = self.flux(t);
+        let c = [
+            [1.0, -3.0, 3.0, -1.0],
+            [0.0, 3.0, -6.0, 3.0],
+            [0.0, 0.0, 3.0, -3.0],
+            [0.0, 0.0, 0.0, 1.0],
+        ];
+        c.map(|c| Vec2 {
+            x: c[0] * f[0].x + c[1] * f[1].x + c[2] * f[2].x + c[3] * f[3].x,
+            y: c[0] * f[0].y + c[1] * f[1].y + c[2] * f[2].y + c[3] * f[3].y,
+        })
+    }
 }
 
 /// The area swept up to `t`, of the coefficients [`Poly::swept`] gives.

@@ -185,6 +185,89 @@ fn on(cells: &Cells, cut: usize, place: f64) -> Point {
     Point::new(at.x + u.x * place, at.y + u.y * place)
 }
 
+/// A chain and its joints: joint `j` is before piece `j`, and one more is after the last. Those two
+/// are the same one if the outline is closed.
+struct Chained<'a> {
+    cells: &'a Cells,
+    found: &'a [Piece],
+    lay: &'a Lay,
+}
+
+impl Chained<'_> {
+    /// The pieces that meet in a joint, unless an open outline ends there.
+    fn meeting(&self, j: usize) -> Option<(usize, usize)> {
+        let n = self.found.len();
+        if j > 0 && j < n {
+            Some((j - 1, j))
+        } else if self.lay.closed {
+            Some((n - 1, 0))
+        } else {
+            None
+        }
+    }
+
+    fn is_smooth(&self, j: usize) -> bool {
+        if j == 0 || j == self.found.len() {
+            self.lay.closed && !self.lay.corner
+        } else {
+            self.found[j].joint.is_smooth()
+        }
+    }
+
+    /// Where the two pieces of a smooth joint join.
+    fn smooth(&self, runs: &[Run], j: usize, off: &impl Fn(usize, f64) -> f64) -> Option<Smooth> {
+        let (p, q) = self.meeting(j).filter(|_| self.is_smooth(j))?;
+        let next = &self.found[q];
+        let axis = (next.level && !next.kind.is_line()).then_some(next.axis);
+        let lap = if q == 0 { self.cells.n } else { 0 };
+        let cuts = (runs[p].b, runs[q].a + lap);
+        let (p, q) = (runs[p].fit.as_ref()?, runs[q].fit.as_ref()?);
+        let off = off(j, (p.to.bend - q.from.bend).abs());
+        Some(Smooth::new(self.cells, cuts, p, q, axis, off))
+    }
+
+    /// The place of a joint, between the two pieces as they now are.
+    fn place(&self, runs: &[Run], j: usize, joint: Option<&Smooth>) -> Point {
+        let Some((p, q)) = self.meeting(j) else {
+            return match self.lay.ends {
+                Some(e) => e[usize::from(j > 0)].at,
+                None if j == 0 => runs[0].shape[0],
+                None => runs[runs.len() - 1].shape[3],
+            };
+        };
+        let (e, s) = (runs[p].shape[3], runs[q].shape[0]);
+        let mid = |e: Point, s: Point| Point::new(0.5 * (e.x + s.x), 0.5 * (e.y + s.y));
+        let (d1, d2) = (runs[p].direction(true), runs[q].direction(false));
+        if let Some(x) = joint {
+            let on = |e: Point, d: Vec2, side: usize| {
+                let past = x.past[side];
+                let up = 0.5 * x.at[side].bend * past;
+                Point::new(e.x + past * (d.x - up * d.y), e.y + past * (d.y + up * d.x))
+            };
+            return mid(on(e, d1, 0), on(s, d2, 1));
+        }
+        let (gap, sin) = (s - e, d1.cross(d2));
+        if self.is_smooth(j) || sin.abs() < 0.05 {
+            return mid(e, s);
+        }
+        let far = (gap.cross(d2) / sin).clamp(-1.0, 1.0 + 2.0 * gap.norm());
+        let at = Point::new(e.x + d1.x * far, e.y + d1.y * far);
+        // A corner is in the pixels between the two.
+        let lap = if runs[q].a < runs[p].b {
+            self.cells.n
+        } else {
+            0
+        };
+        match self.cells.pixels(runs[p].b, runs[q].a + lap) {
+            Some(b) => {
+                let out = outside(&b, at);
+                Point::new(at.x - out.x, at.y - out.y)
+            }
+            None => at,
+        }
+    }
+}
+
 /// Make the pieces of a chain meet. `off` says of a joint at a cut how far from it that may be, if
 /// the pieces bend by so much more or less than each other. Returns the pieces, and where they
 /// pass each cut from `first` to `last`.
@@ -195,44 +278,17 @@ pub fn hang(
     lay: &Lay,
 ) -> (Vec<Piece>, Vec<Crossing>) {
     let n = found.len();
+    let chain = Chained { cells, found, lay };
     let mut runs: Vec<Run> = found.iter().map(|p| Run::new(cells, p)).collect();
-    // Joint `j` is before piece `j`; `n` is after the last.
-    let joined = |j: usize| -> Option<(usize, usize)> {
-        if j > 0 && j < n {
-            Some((j - 1, j))
-        } else if lay.closed {
-            Some((n - 1, 0))
-        } else {
-            None
-        }
-    };
-    let smooth = |j: usize| -> bool {
-        if j == 0 || j == n {
-            lay.closed && !lay.corner
-        } else {
-            found[j].joint.is_smooth()
-        }
-    };
-    let mut joints: Vec<Option<Smooth>> = (0..=n)
-        .map(|j| {
-            let (p, q) = joined(j).filter(|_| smooth(j))?;
-            let level = found[q].level && !found[q].kind.is_line();
-            let axis = level.then_some(found[q].axis);
-            let lap = if q == 0 { cells.n } else { 0 };
-            let cuts = (runs[p].b, runs[q].a + lap);
-            let (p, q) = (runs[p].fit.as_ref()?, runs[q].fit.as_ref()?);
-            let off = off(j, (p.to.bend - q.from.bend).abs());
-            Some(Smooth::new(cells, cuts, p, q, axis, off))
-        })
-        .collect();
+    let mut joints: Vec<Option<Smooth>> = (0..=n).map(|j| chain.smooth(&runs, j, &off)).collect();
     // Lines first: they have only their places to follow, and curves then follow them.
-    for k in 0..n {
-        if !runs[k].kind.is_line() || runs[k].fit.is_none() {
+    for (k, run) in runs.iter_mut().enumerate() {
+        if !run.kind.is_line() || run.fit.is_none() {
             continue;
         }
         let place = |j: usize, side: usize| joints[j].map(|s| s.at[side].place);
-        runs[k].shape = follow(cells, &runs[k], place(k, 1), place(k + 1, 0));
-        let d = runs[k].direction(true);
+        run.shape = follow(cells, run, place(k, 1), place(k + 1, 0));
+        let d = run.direction(true);
         for (j, side) in [(k, 1), (k + 1, 0)] {
             if let Some(s) = joints[j].as_mut() {
                 s.meet(side, d.y.det_atan2(d.x));
@@ -245,12 +301,12 @@ pub fn hang(
             joints[0] = joints[n];
         }
     }
-    for k in 0..n {
+    for (k, run) in runs.iter_mut().enumerate() {
         let at = |s: Smooth, side: usize| [s.at[side].place, s.at[side].angle];
         let want = [joints[k].map(|s| at(s, 1)), joints[k + 1].map(|s| at(s, 0))];
-        if let Some(c) = runs[k].cubic.as_mut() {
+        if let Some(c) = run.cubic.as_mut() {
             c.hold(cells, want);
-            runs[k].shape = c.shape();
+            run.shape = c.shape();
         }
     }
     for k in 0..n {
@@ -262,50 +318,14 @@ pub fn hang(
             }
         }
     }
-    let nodes: Vec<Point> = (0..=n)
-        .map(|j| match joined(j) {
-            None => match lay.ends {
-                Some(e) if j == 0 => e[0].at,
-                Some(e) => e[1].at,
-                None if j == 0 => runs[0].shape[0],
-                None => runs[n - 1].shape[3],
-            },
-            Some((p, q)) => {
-                let (e, s) = (runs[p].shape[3], runs[q].shape[0]);
-                let mid = |e: Point, s: Point| Point::new(0.5 * (e.x + s.x), 0.5 * (e.y + s.y));
-                let (d1, d2) = (runs[p].direction(true), runs[q].direction(false));
-                if let Some(x) = &joints[j] {
-                    let on = |e: Point, d: Vec2, side: usize| {
-                        let past = x.past[side];
-                        let up = 0.5 * x.at[side].bend * past;
-                        Point::new(e.x + past * (d.x - up * d.y), e.y + past * (d.y + up * d.x))
-                    };
-                    return mid(on(e, d1, 0), on(s, d2, 1));
-                }
-                let (gap, sin) = (s - e, d1.cross(d2));
-                if smooth(j) || sin.abs() < 0.05 {
-                    return mid(e, s);
-                }
-                let far = (gap.cross(d2) / sin).clamp(-1.0, 1.0 + 2.0 * gap.norm());
-                let at = Point::new(e.x + d1.x * far, e.y + d1.y * far);
-                // A corner is in the pixels between the two.
-                let lap = if runs[q].a < runs[p].b { cells.n } else { 0 };
-                match cells.pixels(runs[p].b, runs[q].a + lap) {
-                    Some(b) => {
-                        let out = outside(&b, at);
-                        Point::new(at.x - out.x, at.y - out.y)
-                    }
-                    None => at,
-                }
-            }
-        })
+    let places: Vec<Point> = (0..=n)
+        .map(|j| chain.place(&runs, j, joints[j].as_ref()))
         .collect();
     let mut out = found.to_vec();
     let mut spans = Vec::with_capacity(n);
     for (k, r) in runs.iter().enumerate() {
-        let (from, to) = (nodes[k], nodes[k + 1]);
         let span;
-        (out[k].shape, span) = reach(r, from, to);
+        (out[k].shape, span) = reach(r, places[k], places[k + 1]);
         spans.push(span);
     }
     (out, passes(cells, &runs, &spans, lay))

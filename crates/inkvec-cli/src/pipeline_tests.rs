@@ -1,3 +1,5 @@
+use super::fit::{path_cost, prefer_primitive, report_ring_times, scaled};
+use super::fit::{square_corners, structural_trial_improves};
 use super::*;
 
 #[test]

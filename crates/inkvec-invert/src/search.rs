@@ -1,7 +1,7 @@
 //! The cheapest chain of pieces along an outline.
 //!
 //! The outline is followed from cut to cut. Every way of getting to a cut that may still turn out
-//! cheapest is kept as an [`Arrival`]: what it has cost, and in which state it gets there (where
+//! cheapest is kept: what it has cost, and in which state it gets there (where
 //! it passes the cut, in which direction, how sure of both). Two pieces join in one of two ways:
 //!
 //! * **smoothly**, one running on into the other;
@@ -126,7 +126,7 @@ struct Live {
 enum Cubic {
     /// Not yet looked for: the arc from the same cut still pays next to nothing, and costs less.
     Waits,
-    Runs(CubicRun),
+    Runs(Box<CubicRun>),
     Over,
 }
 
@@ -170,12 +170,13 @@ impl Live {
                     (Cubic::Runs(c), _) => c.grow(cells),
                     (Cubic::Waits, Some(f)) if f.misfit < WAIT => return None,
                     (Cubic::Waits, Some(f)) => {
-                        self.cubic = Cubic::Runs(CubicRun::along(cells, self.a, b, &f.shape));
+                        let run = CubicRun::along(cells, self.a, b, &f.shape);
+                        self.cubic = Cubic::Runs(Box::new(run));
                     }
                     (Cubic::Waits, None) => {
                         let mut c = CubicRun::new(cells, self.a);
                         (self.a + 1..b).for_each(|_| c.grow(cells));
-                        self.cubic = Cubic::Runs(c);
+                        self.cubic = Cubic::Runs(Box::new(c));
                     }
                 }
                 if self.paid[kind as usize] > most {
@@ -302,35 +303,6 @@ pub fn cheapest(
         pieces.push(cap(cells, last, &p, &q)?);
     }
     Some(Chain { pieces, cost, end })
-}
-
-/// What [`cheapest`] would pay for exactly these pieces if it gave nothing up on the way: for each
-/// its misfit and what the chain has cost once it is joined, and at the end what closing costs.
-///
-/// No chain may be cheaper than what `cheapest` finds; that is what this is for.
-pub fn along(
-    cells: &Cells,
-    first: usize,
-    last: usize,
-    prices: &Prices,
-    close: Close,
-    parts: &[(Kind, usize, usize)],
-) -> Option<(Vec<(f64, f64)>, f64)> {
-    let mut search = Search::new(cells, first, last, prices, close);
-    let mut out = Vec::new();
-    for &(kind, a, b) in parts {
-        let mut run = Live::new(cells, a);
-        let mut fit = None;
-        for q in a + 1..=b {
-            fit = run.on(cells, kind, q, (f64::INFINITY, f64::INFINITY), None);
-        }
-        let fit = fit?;
-        let x = search.join(a, b, kind, &fit)?;
-        out.push((fit.misfit, x.cost));
-        search.at[b - first] = vec![x];
-    }
-    let x = search.ways(last).first()?;
-    Some((out, search.closing(last, x).cost))
 }
 
 /// A search under way.
@@ -647,13 +619,14 @@ impl<'a> Search<'a> {
                         }
                     }
                 }
-                let price = lean(false) + self.prices.joint(x.kind, kind, false);
+                let gentle = self.prices.gentle(x.at.end.angle, from.end.angle);
+                let price = lean(false) + self.prices.joint(x.kind, kind, false) + gentle;
                 if price < most {
                     let (once, twice) = corner(self.cells, j, &x.at, &from);
                     let more =
                         self.further(x, own_turn, &once) + self.hidden(j, &once, &x.at, &from);
                     take(price + once.cost + more, Joint::Corner, level, Some(once));
-                    let price = lean(false) + self.twice(x.kind, kind);
+                    let price = lean(false) + self.twice(x.kind, kind) + gentle;
                     most = take(price + twice, Joint::Capped, level, None);
                 }
             }
@@ -695,8 +668,19 @@ impl<'a> Search<'a> {
         };
         let (once, twice) = corner(self.cells, last, &x.at, &x.start);
         let price = |smooth: bool| self.prices.joint(x.kind, kind, smooth);
-        take(price(false) + more(&once), once.cost, Joint::Corner, None);
-        take(self.twice(x.kind, kind), twice, Joint::Capped, None);
+        let gentle = self.prices.gentle(x.at.end.angle, x.start.end.angle);
+        take(
+            price(false) + gentle + more(&once),
+            once.cost,
+            Joint::Corner,
+            None,
+        );
+        take(
+            self.twice(x.kind, kind) + gentle,
+            twice,
+            Joint::Capped,
+            None,
+        );
         let cell = (last, last + 1);
         let free = inside(self.cells, cell, &x.at, &x.start, &x.share);
         // The direction of a first line was priced as after a corner.
@@ -762,3 +746,7 @@ impl<'a> Search<'a> {
         Some(out)
     }
 }
+
+#[cfg(test)]
+#[path = "search_tests.rs"]
+mod tests;

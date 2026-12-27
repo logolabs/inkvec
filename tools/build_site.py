@@ -80,6 +80,7 @@ STAGES = [
     ("14-fast-mode", "Fast mode"),
     ("15-strokes", "Stroke detection"),
     ("16-refit", "Refit to the pixels"),
+    ("17-areas-to-curves", "From areas to curves"),
 ]
 
 # Site slug -> (markdown source, sidebar label). "" is the home page. The stage pages

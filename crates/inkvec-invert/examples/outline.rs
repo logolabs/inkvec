@@ -1,4 +1,5 @@
-//! Draw outlines from a text file: for each, a line `closed n`, then `n` lines `x y sigma`.
+//! Draw outlines from a text file: for each, a line `closed n`, then `n` lines `x y sigma`. Prints
+//! each drawing, what it costs, and what any drawing of the outline costs at least.
 use inkvec_core::Point;
 use inkvec_invert::{draw, Cells, Prices};
 
@@ -27,12 +28,13 @@ fn main() {
         }
         let t = std::time::Instant::now();
         let cells = Cells::new(&points, &sigma, &[], head[0] == 1);
-        let d = draw(cells, [[0.0; 2]; 2], &Prices::default()).map(|d| d.drawing);
+        let d = draw(cells, [[0.0; 2]; 2], &Prices::default());
         let ms = t.elapsed().as_secs_f64() * 1e3;
         match d {
             Some(d) => {
+                let (least, d) = (d.bound, d.drawing);
                 println!(
-                    "{} points, {} pieces, cost {:.1}, {ms:.2} ms",
+                    "{} points, {} pieces, cost {:.1} (least possible {least:.1}), {ms:.2} ms",
                     head[1],
                     d.segments.len(),
                     d.cost

@@ -1,5 +1,6 @@
 //! The finished drawing against the image it was traced from (Quality).
 
+use super::fit::scaled;
 use super::*;
 use crate::rings::nesting;
 

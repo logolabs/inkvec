@@ -89,6 +89,12 @@ pub(crate) fn content_scale(img: &inkvec_trace::Rgba, args: &Args) -> f64 {
 /// ([`in_content_units`]), the optimum is the one a raster at one pixel per unit of detail
 /// would reach -- from better points. With `--content-units` off, `s = 1` and this is
 /// `FitConfig::from_precision(extent, precision, tau)` unchanged.
+///
+/// That price says how many numbers there are to choose from, not how far a drawing may be from
+/// what was measured, and it falls as the precision asked for gets coarser: on its own it makes a
+/// coarser drawing the more detailed one (24 icons at `--precision 0.02` had 5,642 numbers in
+/// release 0.3.6, at 0.5 they had 6,001). So lambda is also multiplied by the square of
+/// [`leeway`], which is what a measurement doubted that many times as much comes to.
 pub(crate) fn fit_config(img: &inkvec_trace::Rgba, args: &Args) -> FitConfig {
     fit_config_sized(img, args, img.width.max(img.height))
 }
@@ -100,8 +106,19 @@ pub(crate) fn fit_config_sized(img: &inkvec_trace::Rgba, args: &Args, extent: us
     let extent = extent as f64;
     let s = content_scale(img, args);
     let mut cfg = FitConfig::from_precision(extent, args.precision * s, args.tau);
-    cfg.lambda *= s;
+    cfg.lambda *= s * leeway(args).powi(2);
     cfg
+}
+
+/// How far the drawing may stray from what was measured, as a share of how far it may at the
+/// default precision.
+pub(crate) fn leeway(args: &Args) -> f64 {
+    let asked = args.precision / args.enlarged / Args::PRECISION;
+    if asked.is_finite() {
+        asked.clamp(0.01, 100.0)
+    } else {
+        1.0
+    }
 }
 
 /// A polyline's sigma restated in content units: every per-point sigma (px) multiplied by

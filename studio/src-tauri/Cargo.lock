@@ -2159,6 +2159,7 @@ version = "0.3.6"
 dependencies = [
  "inkvec-core",
  "inkvec-fit",
+ "inkvec-invert",
  "inkvec-restore",
  "inkvec-sr",
  "inkvec-svgmin",
@@ -2196,6 +2197,13 @@ dependencies = [
  "inkvec-core",
  "kurbo",
  "rayon",
+]
+
+[[package]]
+name = "inkvec-invert"
+version = "0.3.6"
+dependencies = [
+ "inkvec-core",
 ]
 
 [[package]]

@@ -20,12 +20,14 @@ pub mod arc;
 pub mod cells;
 pub mod curve;
 pub mod hang;
+mod linear;
 mod meet;
 pub mod noise;
 pub mod piece;
 pub mod price;
 pub mod search;
 pub mod solve;
+mod whole;
 
 pub use cells::{Cells, Reading};
 use hang::{hang, Crossing, Held, Lay};
@@ -35,8 +37,8 @@ use meet::{axis, turn as turn_by};
 use price::Kind;
 pub use price::Prices;
 use search::{cheapest, Chain, Close};
-use solve::Whole;
 pub use solve::{Hold, Loose};
+use whole::Whole;
 
 /// One piece of a drawing, from where the last one ends.
 #[derive(Clone, Copy, Debug)]

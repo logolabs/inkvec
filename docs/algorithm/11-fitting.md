@@ -13,6 +13,12 @@ post-fit passes), `choice.rs` (curve or primitive), `simple.rs` (self-crossing t
 for every boundary of the colour path from `fit_boundaries`
 (`crates/inkvec-cli/src/pipeline.rs:718`) through `inkvec_fit::choice::describe`
 (`pipeline.rs:720-744`), and for strokes from `crates/inkvec-cli/src/strokes.rs:263`.
+**When it runs:** since [stage 17](17-areas-to-curves.md) draws the boundaries from their areas,
+this program draws what that one has no areas for: Fast mode's outlines, those of a lossy file that
+could not be repaired, those that stage 12 has to draw again because they crossed another, those that
+stage 17 finds no drawing for, the windows in which stage 16 tries other pieces, and strokes. With
+`INKVEC_AREAS=0` it draws everything, as it did before. The choice between a curve and a whole-boundary
+primitive described here is made for both.
 **Pipeline position:** after decode and symmetry enforcement (stages 9–10), before repair
 (stage 12). Stage mark `"fit_dp"` (`crates/inkvec-cli/src/pipeline.rs:525`, in
 `fit_and_repair`).
@@ -127,11 +133,16 @@ At a 512 px intake with defaults: `lambda = ln(5120) ≈ 8.541`. At 2048 px: `ln
 9.927`. Note how little `lambda` moves for a 4x change in image size — this is the first
 sign of the fact below.
 
-What a cubic costs is no longer a fixed 6 for every caller: `cost.rs` holds a `CostModel`
-that a caller sets for one trace (`--bezier-cost`, `--corner-angle` on the command line);
-the defaults are 6 parameters per cubic and a 10-degree corner, and a trace that asks for
-nothing is unchanged (`cost.rs:1-21`). The code reads the price through
-`params_cubic()` (`candidates.rs:54-58`).
+**A curve costs 3, not the 6 numbers it is written with.** `cost.rs` holds a `CostModel`
+that a caller sets for one trace (`--bezier-cost`, `--corner-angle` on the command line); the
+defaults are 3 parameters for a cubic and for a circular arc, against 2 for a line, and a full corner
+from 3 degrees of turn. A price is a code length, and the code to use is the one that fits what
+artists draw: over 1,202 of their files a curve takes 1.7 times the nats of a line after a smooth join
+and 2.0 times after a corner. Charged three times a line, for its six numbers, the artist's own outline
+was dearer than a chain of short lines on 81 of 110 silhouettes rendered at their own size: the rule
+itself preferred the wrong drawing. What a price can promise, and what noise can buy at a wrong one, is
+proved in `formal/InkvecTheory/InkvecTheory/Fit/Price.lean`; the reasoning is in `cost.rs`'s header.
+The code reads the price through `params_cubic()` (`candidates.rs:54-58`).
 
 ### The effective geometric tolerance — and why the square root matters
 
@@ -227,12 +238,12 @@ candidate models of `candidates.rs:16-26` are priced:
 | model | fitter | cost |
 |---|---|---|
 | line | total least squares (`scatter_min_eigen`) | `½χ² + 2λ + breaks` (`line_cost_terms`) |
-| G1 cubic | area and moment matching, Levien's quartic (`best_cubic`) | `½χ² + 6λ + wobble + over-turn` |
-| free cubic (research) | linear least squares, ends pinned (`try_free_cubic`) | `½χ² + 6λ + wobble + breaks + over-turn` |
-| circular arc | Kåsa algebraic circle (`CirclePrefix`, `try_arc`) | `½χ² + 5λ + breaks` (7λ under the written-arcs prices) |
+| G1 cubic | area and moment matching, Levien's quartic (`best_cubic`) | `½χ² + 3λ + wobble + over-turn` |
+| free cubic (research) | linear least squares, ends pinned (`try_free_cubic`) | `½χ² + 3λ + wobble + breaks + over-turn` |
+| circular arc | Kåsa algebraic circle (`CirclePrefix`, `try_arc`) | `½χ² + 3λ + breaks` (7λ under the written-arcs prices) |
 | elliptical arc | algebraic ellipse, Sampson distance (`try_ellipse`) | `½χ² + 7λ + breaks` |
 
-"6" is the cubic price in force (`params_cubic`), "5" the arc price in force
+The "3"s are the prices in force of a cubic (`params_cubic`) and of an arc
 (`cost::arc_params`, `cost.rs:182`). "over-turn" is 0 at the default prices and `6λ` under
 the experimental written-arcs prices for a cubic whose end directions turn more than 90°
 (`over_turn_params`, `candidates/turn.rs:54`; see "Arcs as written" below). A curved model is fitted only when the line
@@ -290,6 +301,14 @@ segmentation; that is a test on those loops, not a proof for every ring.
 Nominally O(n²) in the number of measured points, times a constant per candidate span.
 These bounds keep it tractable:
 
+0. **Coarse, then fine** (`solve_open`, "Coarse, then fine"). An outline of more than `COARSE_FROM`
+   (64) points is solved twice in normal fitting: first with breaks at every `COARSE`rd (3rd) point
+   and at corners only, about a ninth of the spans, then with breaks at any point near one the first
+   solution has. Both weigh every point, and the second is never the costlier. It need not be the
+   optimum over all breaks: of 625 outlines of 59 icons 70 % got it, and one in 200 cost more than
+   three numbers too much, 0.7 % in all. It takes 14 % off a Quality trace at 128 px and 24 % at
+   512 px. These are the first two steps of C. Raphael (2001), "Coarse-to-fine dynamic programming",
+   *IEEE TPAMI* 23(12):1379–1390, doi:10.1109/34.977562.
 1. **The scan cut-off.** The scan from a start `i` stops after `PRUNE_PATIENCE`
    consecutive spans whose line and cubic fidelity terms both exceed
    `PRUNE_SLACK·λ·PARAMS_LINE·(j − i)` (`multimodel/scan.rs:24-26`). `PRUNE_SLACK = 4.0`
@@ -354,7 +373,8 @@ idle threads; this "decides only where spans are evaluated, never what is chosen
 >   lambda the polygon proposes 18% of the points and contains only 65% of the breaks this
 >   program chooses.
 > - **Coarsen where a break may fall.** [...] costs dE00 0.1497 -> 0.2207 at almost
->   unchanged parameter count. Half the resolution, half again the error."
+>   unchanged parameter count. Half the resolution, half again the error. (As the last word.
+>   As the first it is another matter: see the end of this comment.)"
 
 The same comment then follows its own conclusion — a local model with free tangents and a
 noise model that knows boundary error is correlated — and records that it was built and is
@@ -369,9 +389,9 @@ see `candidates::wobble_penalty_factor`) beats it on every axis (`multimodel.rs:
 |---|---|---|---|
 | Line | 2 | `PARAMS_LINE` (`lib.rs:119`) | "its endpoint (x, y). The start point is shared with the previous segment, so it is not charged twice." |
 | Axis-constrained line (research) | 1 | `PARAMS_AXIS_LINE` (`merge/snap.rs:17`) | "A line the drawing constrains to an axis costs one number, not two: the artist writes `h16`, not `L 16,0`." |
-| G1 / free cubic | 6 by default | `PARAMS_CUBIC` (`multimodel.rs:131`); the price in force is `params_cubic()` (`candidates.rs:54-58`, `cost.rs`) | "two control points and an endpoint" |
+| G1 / free cubic | 3 by default | `PARAMS_CUBIC` (`multimodel.rs:131`); the price in force is `params_cubic()` (`candidates.rs:54-58`, `cost.rs`) | half the six numbers it is written with, "because its control points are mostly predictable from its end" |
 | Smooth (`S`) cubic (research) | 4 | `PARAMS_SMOOTH_CUBIC` (`merge/snap.rs:204`) | the reflection is implied |
-| Circular arc | 5 | `PARAMS_ARC` (`curves.rs:194`) | one radius + two flags charged as full parameters + endpoint; see below |
+| Circular arc | 3 | `PARAMS_ARC` (`curves.rs:194`) | what a cubic is charged, "so between the two the measured points decide and nothing else" |
 | Circular arc, written-arcs prices (experimental) | 7 | `PARAMS_ARC_WRITTEN` (`curves.rs:220`) | the seven numbers the emitter writes and the benchmark counts; see "Arcs as written" |
 | Elliptical arc | 7 | `PARAMS_ELLIPTICAL_ARC` (`curves.rs:227`) | "One more than a cubic, so an ellipse has to be a materially better description of its span, not merely an equal one." |
 | `<circle>` | 3 | `PARAMS_CIRCLE` (`primitives.rs:42`) | `cx cy r` |
@@ -379,15 +399,8 @@ see `candidates::wobble_penalty_factor`) beats it on every axis (`multimodel.rs:
 | `<rect>` rounded | 6 | `PARAMS_ROUND_RECT` (`primitives.rs:47`) | "charged as six even though we force `ry = rx`, because the emitted element carries both" |
 | `<rect>` plain | 4 | `PARAMS_RECT` (`primitives.rs:49`) | corner radius collapsed to zero |
 
-`PARAMS_ARC`'s derivation (`curves.rs:182-194`) explains a deliberate over-charge:
-
-> "SVG writes seven numbers (`rx ry rotation large-arc sweep x y`), but for a *circular* arc
-> `rx == ry` and the rotation is meaningless, so the document carries one radius, two one-bit
-> flags and an endpoint. We charge the flags a full parameter each — they are a choice the
-> designer has to make when editing — which gives 1 + 2 + 2 = 5. It is deliberately not 3
-> (radius + endpoint): a description length that ignored the flags would let an arc undercut
-> a cubic on every short run where the two are indistinguishable, which is not the
-> compactness the objective is meant to reward."
+Until December 2026 a cubic cost 6 and an arc 5 (its flags charged as numbers), so that an arc
+undercut a cubic wherever the two could not be told apart, and a line undercut both.
 
 `FittedPath::params()` (`lib.rs:859`) adds a further `2.0` for the path's own start point;
 `multimodel::path_cost` (`multimodel.rs:1493-1498`) does not, since the start point is
@@ -419,14 +432,15 @@ rebuilds from it."
 
 ### Arcs as written (an experiment, not exposed)
 
-At five numbers an arc undercuts a six-number cubic on every span where both fit, but the
-document writes it as seven (`A rx,ry rot large,sweep x,y`) and the benchmark counts seven
+When an arc was charged five numbers and a cubic six, the arc undercut the cubic on every span where
+both fit, but the document writes it as seven (`A rx,ry rot large,sweep x,y`) and the benchmark counts seven
 (`bench/inkvec_bench/svgmodel.py`). On the 246-icon screen set arcs are 35 % of the segments
 the tracer writes and 5.6 % of the artists' (r2-compact). `CostModel::with_written_arcs`
 (`cost.rs:114`) charges what the document carries. It was measured as an option
 (`--arcs-as-written`, with two companions found necessary) and **withdrawn before release**
 (2026-10-04, held_a below): no flag or option selects it, and the default prices are
-unchanged. The cost model is kept so the experiment can be rerun:
+unchanged. The cost model is kept so the experiment can be rerun (it brings the cubic's old price of
+six with it):
 
 1. **The arc at seven** (`PARAMS_ARC_WRITTEN`, `curves.rs:196-220`), read wherever the arc
    price is read (`cost::arc_params`): `Segment::params`, `try_arc`, the scan's arc floor and
@@ -938,10 +952,13 @@ continuous-parameter pass, run once the discrete decisions are fixed:
 > "1. line–line corners move to the intersection of their fitted lines
 > ([`adjust_vertices_at`], as in [`crate::fit_path`]);
 > 2. each cubic's arms are polished against the full residual ([`polish_arms`]);
-> 3. at joins the program left smooth (break below [`G1_BREAK_DEGREES`]) the shared
+> 3. at joins that turn by less than [`SMOOTH_TRIED_DEGREES`] the shared
 > tangent is re-estimated symmetrically, or set to the adjacent line's direction, so the
 > emitted path is exactly G1 there; accepted only when it does not cost more residual than
 > the break it removes."
+
+`SMOOTH_TRIED_DEGREES` (45) only bounds what is tried; the measured points settle which joins
+become smooth.
 
 ## Constants and thresholds
 
@@ -957,11 +974,13 @@ are marked **none**. Paths are under `crates/inkvec-fit/src/`.
 | `CORNER_TURN_MIN` | `lib.rs:588` | π/6 (30°) | when a vertex meeting is treated as a corner | none |
 | `CORNER_DEGREES` | `lib.rs:921` | 45.0 | corner-vs-smooth-join threshold of `fit_path` | none |
 | max-shift factor | `multimodel.rs:991` (inline) | 3 × max(σ), floor 0.25 | corner intersection displacement cap | motivated; 3 and 0.25 none |
-| `PARAMS_CUBIC` | `multimodel.rs:131` | 6.0 | default cubic parameter cost (`--bezier-cost` overrides per trace) | derived |
+| `PARAMS_CUBIC` | `multimodel.rs:131` | 3.0 | default cubic parameter cost (`--bezier-cost` overrides per trace) | measured (counted on artists' files; 3, 3.5, 4 and 5 tried) |
+| `SMOOTH_TRIED_DEGREES` | `multimodel.rs:144` | 45.0 | widest turn at which a join with a curve is offered as a smooth one | motivated (only bounds what is tried) |
+| `COARSE_FROM`, `COARSE` | `multimodel.rs:168`, `:171` | 64, 3 | from how many points on an outline is solved coarsely first, and how coarsely | measured (time and cost against the full program) |
 | `PRUNE_PATIENCE` | `multimodel.rs:147` | 8 | consecutive over-budget spans before the scan stops | empirical; value none |
 | `DP_MAX_POINTS` | `multimodel.rs:152` | 768 | decimation threshold | none |
 | `DP_PAR_MIN_POINTS` | `multimodel/scan.rs:78` | 128 | shortest polyline whose scan is shared between threads | motivated |
-| `G1_BREAK_DEGREES` | `tangents.rs:23` | 10.0 | tangent break below which a join is nearly free (`--corner-angle` overrides) | none; swept empirically |
+| `G1_BREAK_DEGREES` | `tangents.rs:23` | 3.0 | tangent break below which a join is nearly free (`--corner-angle` overrides) | measured (three quarters of the artists' joins between curves turn by less than half a degree) |
 | `TANGENT_WINDOW_MAX` | `tangents.rs:26` | 16 | widest one-sided tangent window | none |
 | `MAX_RESIDUAL_SAMPLES` | `candidates.rs:42` | 32 | cubic residual evaluation points (O(1) cap) | none |
 | `NEWTON_STEPS` | `candidates.rs:45` | 3 | Newton steps for point-to-cubic projection | none |
@@ -972,7 +991,7 @@ are marked **none**. Paths are under `crates/inkvec-fit/src/`.
 | `MIN_POINTS` (ellipse) | `candidates.rs:1299` | 24 | minimum points to try an ellipse | none |
 | `LENGTH_STRIDE` | `candidates.rs:1300` | 16 | ellipse candidate-length sampling | motivated (keeps the O(n) fit to a sparse grid) |
 | bow-penalty factor | `candidates.rs:921` (inline) | 4.0 | arc-vs-line residual ratio that triggers the bow penalty | none |
-| `PARAMS_ARC` | `curves.rs:194` | 5.0 | circular arc cost (default prices) | derived |
+| `PARAMS_ARC` | `curves.rs:194` | 3.0 | circular arc cost (default prices) | the cubic's |
 | `PARAMS_ARC_WRITTEN` | `curves.rs:220` | 7.0 | circular arc cost under the written-arcs prices (experimental, not exposed) | the numbers SVG writes |
 | `CAP_TURN_DEGREES` | `candidates/turn.rs:43` | 90.0 | turn past which one cubic is charged as two, under the written-arcs prices | derived (cubic circle error ∝ sweep⁶, Goldapp 1991); the 90 not swept |
 | `PARAMS_ELLIPTICAL_ARC` | `curves.rs:227` | 7.0 | elliptical arc cost | derived |
@@ -1046,6 +1065,7 @@ Since the settings cleanup (CHANGELOG, 0.2.0, *Changed*) the engine reads its en
 
 | variable | effect | default when unset |
 |---|---|---|
+| `INKVEC_AREAS` | `0` hands every boundary to this program instead of [stage 17](17-areas-to-curves.md) | on |
 | `INKVEC_AXIS` (*research build*) | enables `snap_axis_aligned` | off |
 | `INKVEC_G1` (*research build*) | enables `snap_smooth_joins` | off |
 | `INKVEC_FREE_CUBIC` (*research build*) | enables the free-tangent cubic candidate in the DP | off |
@@ -1054,7 +1074,7 @@ Since the settings cleanup (CHANGELOG, 0.2.0, *Changed*) the engine reads its en
 | `INKVEC_DPDBG` | prints the dynamic program's decisions (`multimodel.rs:133-136`) | off |
 | `INKVEC_NO_ARCS` (*removed*) | disabled per-span arcs | arcs on |
 | `INKVEC_MERGE_BREAK` (*removed*) | overrode `BREAK_PARAMS` | `2.0` |
-| `INKVEC_PARAMS_CUBIC`, `INKVEC_G1_BREAK` (*removed*) | the cubic price and the corner angle, now `--bezier-cost` and `--corner-angle` (`cost.rs:15-21`) | 6, 10° |
+| `INKVEC_PARAMS_CUBIC`, `INKVEC_G1_BREAK` (*removed*) | the cubic price and the corner angle, now `--bezier-cost` and `--corner-angle` (`cost.rs:15-21`) | 3, 3° |
 
 `--precision` and `--tau` (`crates/inkvec-cli/src/args.rs`) set `FitConfig` via
 `from_precision`; see the objective section above.

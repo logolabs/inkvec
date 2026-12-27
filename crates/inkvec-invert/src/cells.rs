@@ -189,8 +189,10 @@ const SHARED: f64 = 0.1;
 /// doubts of the cells beside it, and at least this many px.
 const CALM: (f64, f64) = (3.0, 0.003);
 
-/// How much the outline may turn over the cells around a cut that is given up, radians.
-const EVEN: f64 = 0.35;
+/// How much the outline may turn over the cells around a cut that is given up: so many radians,
+/// or so many times what the doubts of those cells turn it by, if that is more. Without the second
+/// a very noisy outline stays in cells of a pixel, and the search takes fifty times as long.
+const EVEN: (f64, f64) = (0.35, 2.0);
 
 /// How many times over cells are joined two by two.
 const LEVELS: usize = 8;
@@ -313,6 +315,17 @@ impl Cells {
             sum += raised[(i - 1) % self.n] * (was[i] - was[i - 1]);
             self.doubt2.push(sum);
         }
+        self.weigh();
+        self
+    }
+
+    /// The same areas, their squares doubted `by` times as much: a drawing may then stray from
+    /// them the further to be the simpler. The same as if every price were `by` times as high.
+    pub fn looser(mut self, by: f64) -> Self {
+        if by == 1.0 {
+            return self;
+        }
+        self.doubt2.iter_mut().for_each(|d| *d *= by);
         self.weigh();
         self
     }
@@ -519,7 +532,14 @@ impl Cells {
             let off = along.cross(to).abs() / along.norm().max(1e-9);
             let (u, v) = (q[1] - q[0], q[3] - q[2]);
             let turn = u.cross(v).det_atan2(u.dot(v)).abs();
-            drop[j] = turn < EVEN && off < self.even(kept[j] - 1..kept[j] + 1);
+            // An area that is off by `d` over a length `l` moves the ends of a cell by `d / l`,
+            // and turns it by as much over `l` again; so for the cells on both sides.
+            let (a, b) = (kept[near(1)], kept[near(3)]);
+            let b = if b < a { b + self.n } else { b };
+            let d2 = 0.5 * (self.doubt2[b] - self.doubt2[a]);
+            let chance = 2.0 * d2.sqrt() / (0.5 * (l1 + l2)).powi(2).max(1e-9);
+            let most = EVEN.0.max(EVEN.1 * chance);
+            drop[j] = turn < most && off < self.even(kept[j] - 1..kept[j] + 1);
         }
         drop
     }
@@ -634,7 +654,7 @@ impl Cells {
             if long.powi(3) * bend <= 6.0 * doubt {
                 long
             } else {
-                (6.0 * doubt / bend).cbrt()
+                (6.0 * doubt / bend).det_cbrt()
             }
         };
         let before = if i > 0 { side(i - 1) } else { 0.0 };
@@ -919,25 +939,22 @@ mod tests {
             let (all, noise) = measured(&[shape], false, (0.03, 0.03), seed as u64);
             let few = all.only(&all.merged());
             assert!(2 * few.n < all.n, "{} of {}", few.n, all.n);
-            let pays = |cells: &Cells| {
-                let misfit = match shape.0 {
-                    Kind::Line => {
-                        let mut run = LineRun::new(0);
-                        (0..cells.n).for_each(|_| _ = run.grow(cells));
-                        run.fit(cells).misfit
-                    }
-                    Kind::Round => {
-                        ArcRun::along(cells, 0, cells.last())
-                            .fit(cells)
-                            .unwrap()
-                            .misfit
-                    }
-                    Kind::Cubic => {
-                        let mut run = CubicRun::along(cells, 0, cells.last(), &shape.3);
-                        run.fit(cells, 1e3).unwrap().misfit
-                    }
-                };
-                misfit
+            let pays = |cells: &Cells| match shape.0 {
+                Kind::Line => {
+                    let mut run = LineRun::new(0);
+                    (0..cells.n).for_each(|_| _ = run.grow(cells));
+                    run.fit(cells).misfit
+                }
+                Kind::Round => {
+                    ArcRun::along(cells, 0, cells.last())
+                        .fit(cells)
+                        .unwrap()
+                        .misfit
+                }
+                Kind::Cubic => {
+                    let mut run = CubicRun::along(cells, 0, cells.last(), &shape.3);
+                    run.fit(cells, 1e3).unwrap().misfit
+                }
             };
             let (whole, part) = (pays(&all), pays(&few));
             assert!(

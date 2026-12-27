@@ -527,9 +527,14 @@ fn price_in_raster_units(img: &inkvec_trace::Rgba, args: &Args) -> Args {
         a.precision *= oversample;
         a.min_area *= floor_scale;
         a.lambda_scale *= redundancy_lambda;
+        (a.enlarged, a.surplus) = (oversample, redundancy_lambda);
         a
     } else {
-        args.clone()
+        Args {
+            enlarged: 1.0,
+            surplus: 1.0,
+            ..args.clone()
+        }
     }
 }
 

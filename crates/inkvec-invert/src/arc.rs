@@ -9,6 +9,7 @@
 //! stays good as the arc becomes straight, where a centre would run off to infinity.
 
 use crate::cells::{cross, Calm, Cells, Cut};
+use crate::linear::gauss;
 use crate::piece::{End, Fit, ANY_PLACE, ASTRAY};
 use inkvec_core::math::DetMath;
 use inkvec_core::{Point, Vec2};
@@ -229,26 +230,14 @@ pub(crate) fn calm(cells: &Cells, a: usize, b: usize) -> Option<Calm> {
 
 /// The least a merged cell can cost.
 fn least(c: &Calm) -> f64 {
-    // Gauss's method; a trace more on the diagonal keeps it from dividing by nothing.
+    // A trace more on the diagonal keeps it from dividing by nothing.
     let mut m = [[0.0; 5]; 4];
-    for i in 0..4 {
-        m[i][..4].copy_from_slice(&c.curve[i]);
-        m[i][i] += 1e-9 * c.curve[i][i] + 1e-30;
-        m[i][4] = -c.slope[i];
+    for (i, row) in m.iter_mut().enumerate() {
+        row[..4].copy_from_slice(&c.curve[i]);
+        row[i] += 1e-9 * c.curve[i][i] + 1e-30;
+        row[4] = -c.slope[i];
     }
-    for i in 0..4 {
-        for k in i + 1..4 {
-            let f = m[k][i] / m[i][i];
-            for j in i..5 {
-                m[k][j] -= f * m[i][j];
-            }
-        }
-    }
-    let mut d = [0.0; 4];
-    for i in (0..4).rev() {
-        let sum: f64 = (i + 1..4).map(|j| m[i][j] * d[j]).sum();
-        d[i] = (m[i][4] - sum) / m[i][i];
-    }
+    let d = gauss(&mut m, 4).unwrap_or([0.0; 4]);
     let gain: f64 = (0..4).map(|i| c.slope[i] * d[i]).sum();
     (c.own + 0.5 * gain).max(0.0)
 }
@@ -356,13 +345,13 @@ impl ArcRun {
         None
     }
 
-    /// What it pays where it stands, and the equations for the way it should move.
-    fn look(&mut self, cells: &Cells) -> Option<Look> {
-        let (a, b, circle) = (self.a, self.b, self.circle);
-        // Where it passes the cuts, one after the other, and how long it is.
+    /// Where it passes the cuts, one after the other. Returns how long it is, or nothing if it
+    /// passes one far off or turns back.
+    fn pass(&mut self, cells: &Cells) -> Option<f64> {
+        let circle = self.circle;
         self.at.clear();
         let mut long = 0.0;
-        for i in a..=b {
+        for i in self.a..=self.b {
             let cut = &cells.cuts[i];
             let s = circle.meet(cut).filter(|s| s.abs() < ASTRAY)?;
             let u = cut.across();
@@ -377,6 +366,13 @@ impl ArcRun {
             }
             self.at.push((s, p));
         }
+        Some(long)
+    }
+
+    /// What it pays where it stands, and the equations for the way it should move.
+    fn look(&mut self, cells: &Cells) -> Option<Look> {
+        let (a, b, circle) = (self.a, self.b, self.circle);
+        let long = self.pass(cells)?;
         let total = circle.bend * long;
         if total.abs() > MOST {
             return None;

@@ -90,22 +90,28 @@ the most probable description (MAP). Taking logarithms:
   person.
 
 That is the minimum description length principle (Rissanen 1978), and it is the objective
-inkvec already optimises, with two differences that matter:
+inkvec optimises. Two differences used to matter most, and the curve core of Quality mode
+(`crates/inkvec-invert`) removes the first and half of the second:
 
-1. **inkvec measures `χ²` on boundary points**, extracted from the pixels first, not on the
-   pixels themselves. Where extraction is exact (smooth edges between two fills, the
-   column-sum theorem) nothing is lost. Where it is not (corners, junctions, strokes under
-   two pixels, three colours in one pixel) the two-step estimate is a worse estimator than
-   the pixels allow.
-2. **inkvec's prior is flat:** `CodeLength = λ · (number of parameters)`, every parameter
-   priced the same, `λ = ln(extent / precision)`. That price is not arbitrary. It is the
-   Laplace approximation of the code length of a real number known to within `precision`
-   in a range `extent` (Rissanen's optimal precision), so it is the right price for a
-   coordinate a person picks uniformly at random. People do not: they put points on a grid,
-   draw lines at 0°, 45° and 90°, reuse coordinates, repeat radii, mirror halves. A prior
-   that knows this charges a point on the design grid `log(grid points)` instead of
-   `log(extent / precision)`, a horizontal line one number instead of two, a repeated
-   radius almost nothing. Under such a prior the MAP *is* the canonical form (§5).
+1. **`χ²` was measured on boundary points**, extracted from the pixels first, and still is in
+   Fast mode. Where extraction is exact (smooth edges between two fills, the column-sum
+   theorem) nothing is lost. Where it is not (corners, junctions, strokes under two pixels,
+   three colours in one pixel) the two-step estimate is a worse estimator than the pixels
+   allow. It is measured on pixel areas now, each with the doubt its own pixel shows, which
+   needs no point, no normal and no list of places for the joints
+   ([README §3.6](README.md)).
+2. **The prior was flat:** `CodeLength = λ · (number of parameters)`, every parameter priced the
+   same, `λ = ln(extent / precision)`. That price is not arbitrary. It is the Laplace
+   approximation of the code length of a real number known to within `precision` in a range
+   `extent` (Rissanen's optimal precision), so it is the right price for a coordinate a person
+   picks uniformly at random. People do not. The prices are now minus the logarithm of how
+   often the artists of 1,202 files drew such a piece after such another: a smooth joint after
+   a curve, a line on an axis, a quarter of a circle cost less, a line that goes on in nearly
+   the same direction, a curve that turns both ways cost more (`price.rs`). What is still flat
+   is everything that takes a whole drawing to see: the design grid, coordinates that
+   repeat, radii used twice. A prior that knew those would charge a point on the design grid
+   `log(grid points)` and a repeated radius almost nothing. Under such a prior the MAP *is* the
+   canonical form (§5).
 
 ## 3. What is known
 
@@ -135,7 +141,7 @@ merges), against the artist's own files:
 |---|---|---|---|
 | Palette, regions | The fewest flat colours (or gradients) that explain every pixel as a mixture of at most two (three at a junction) | Palette walk, unmixing, gradient fits | Small: interior fill colour is exact for most families; gradients (noto-emoji) are the main interior error (`bench/theory/attribution.py`) |
 | Boundary points | The best unbiased estimate from the pixels | Column sums where two fills meet (unbiased, variance `k·σ²`); probes elsewhere | At the floor on smooth edges: equivalent displacement about 0.025 source px at 512 px, the 8×8 supersampling floor. Not at corners, junctions, thin strokes |
-| Curves per edge | MAP segmentation under the human prior | Exact dynamic program under the flat prior; arcs at most 120° | The prior, and the 120° cap |
+| Curves per edge | MAP segmentation under the human prior | Dynamic program over pixel areas, with prices from 1,202 artists' files, solved on all areas; each drawing comes with the least any drawing can cost | What a drawing costs above that least; the parts of the prior that span outlines (grid, repetition) |
 | Structure | MAP over strokes vs fills, layering, primitives, symmetry, repetition | Greedy moves verified by description length: strokes, merges, primitives, mirrors, harmonisation | Greedy search, and moves it does not have (amodal completion, continuation through a junction, shared coordinates) |
 | Emission | The canonical form of the MAP | Fixed decimals, faces in paint order | No canonicalisation |
 
@@ -265,15 +271,14 @@ Ranked by expected gain against cost:
 1. **The search/model diagnostic** (§6), now measured: at 512 px the gap is mostly search.
    Run it on every change that claims a structural gain.
 2. **A grid-, axis- and repetition-aware code length, with snapping.** The prior of §5,
-   hand-written. Expected: naturalness and editability directly; fidelity where a snapped
+   hand-written. The axis half is done, with prices counted from the artists' files. Expected: naturalness and editability directly; fidelity where a snapped
    value is the artist's exact one; fewer parameters where a shared value replaces a free
    one.
 3. **Amodal completion.** A face cut by faces painted over it is offered as the simplest
    shape continuing behind them, and kept when the description length falls. The largest
    remaining parameter cost in opaque logos and emoji (the flag: 54 → about 20).
-4. **Merges for filled outlines.** The stroke solve's merges (this round) applied to
-   outlines: arcs beyond 120°, collinear lines, straight cubics; 1.5-5 % of the
-   parameters in the filled families, where the naturality count finds them.
+4. **Merges for filled outlines.** *Done* by the curve core: arcs may turn by more than half a
+   circle, and a chain is compared with every shorter one rather than merged afterwards.
 5. **Search beyond greedy.** Keep a few hypotheses at each structural choice (stroke or
    fill, layer order, which merge first) instead of one: a beam. Split and merge moves are
    already the moves of reversible-jump MCMC (Green 1995) taken at zero temperature; a beam

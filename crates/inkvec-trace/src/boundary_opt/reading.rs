@@ -85,6 +85,38 @@ struct Passage {
     free: f64,
 }
 
+/// Finds which side of an edge's polygon runs between two unknowns.
+struct Sides<'a> {
+    vars: &'a Vars,
+    /// Which of its edge's points each unknown is, but for junctions.
+    index: Vec<u32>,
+}
+
+impl<'a> Sides<'a> {
+    fn new(vars: &'a Vars, unknowns: usize) -> Self {
+        let mut index = vec![u32::MAX; unknowns];
+        for ids in &vars.var {
+            for (i, &v) in ids.iter().enumerate() {
+                if !vars.junction[v as usize] {
+                    index[v as usize] = i as u32;
+                }
+            }
+        }
+        Self { vars, index }
+    }
+
+    fn of(&self, edge: usize, (a, b): (u32, u32)) -> Option<usize> {
+        let ids = &self.vars.var[edge];
+        let n = ids.len();
+        let is = |i: usize| ids[i] == a && ids[(i + 1) % n] == b;
+        let known = [(self.index[a as usize], 0), (self.index[b as usize], n - 1)];
+        match known.into_iter().find(|k| k.0 != u32::MAX) {
+            Some((i, back)) => Some((i as usize + back) % n).filter(|&i| is(i)),
+            None => (0..n).find(|&i| is(i)),
+        }
+    }
+}
+
 /// Every edge's readings (after [`Problem::bucket_band`] at `pos`). `scatter` is the colour that
 /// the scatter of the points stands for, squared.
 pub(super) fn read(
@@ -96,28 +128,7 @@ pub(super) fn read(
     codec: Option<&CodecNoise>,
 ) -> Vec<Vec<Reading>> {
     let mut out = vec![Vec::new(); vars.var.len()];
-    // Which of its edge's points each unknown is, but for junctions.
-    let mut index = vec![u32::MAX; pos.len()];
-    for ids in &vars.var {
-        for (i, &v) in ids.iter().enumerate() {
-            index[v as usize] = if vars.junction[v as usize] {
-                u32::MAX
-            } else {
-                i as u32
-            };
-        }
-    }
-    let side_of = |edge: usize, (a, b): (u32, u32)| -> Option<usize> {
-        let ids = &vars.var[edge];
-        let n = ids.len();
-        let is = |i: usize| ids[i] == a && ids[(i + 1) % n] == b;
-        let known = [(index[a as usize], 0), (index[b as usize], n - 1)];
-        let known = known.into_iter().find(|k| k.0 != u32::MAX);
-        match known {
-            Some((i, back)) => Some((i as usize + back) % n).filter(|&i| is(i)),
-            None => (0..n).find(|&i| is(i)),
-        }
-    };
+    let sides = Sides::new(vars, pos.len());
     let least = LEAST * (prob.w.min(prob.h) as f64 / 128.0).max(1.0);
     let (noise, near) = noise(prob, band, scatter);
     let of = |f: u16| {
@@ -143,7 +154,7 @@ pub(super) fn read(
             }
             e2 = e2.max(of(pc.l)).max(of(pc.r));
             let edge = pc.edge as usize;
-            let Some(side) = side_of(edge, ends(pc)) else {
+            let Some(side) = sides.of(edge, ends(pc)) else {
                 continue;
             };
             here.push(Passage {
@@ -189,7 +200,7 @@ pub(super) fn read(
         }
         let found = tip(prob, pixel, face, off, colour, noise);
         if let Some((edge, over, at, area, doubt)) = found {
-            if let Some(side) = side_of(edge, over) {
+            if let Some(side) = sides.of(edge, over) {
                 out[edge].push(Reading {
                     side: (side, along(vars, pos, edge, side, at)),
                     pixel: (pixel.0 as i64, pixel.1 as i64),

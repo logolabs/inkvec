@@ -122,14 +122,6 @@ pub(crate) struct ColorDoc<'a> {
     pub evidence: Option<harmonize::Evidence<'a>>,
 }
 
-impl<'a> ColorDoc<'a> {
-    /// The same document with `ribbons` as the faces written as strokes
-    /// ([`crate::ribbons`]).
-    pub(crate) fn with_ribbons(self, ribbons: &'a crate::ribbons::Ribbons) -> ColorDoc<'a> {
-        ColorDoc { ribbons, ..self }
-    }
-}
-
 /// How the colour document is written: the output flags that change it.
 #[derive(Clone, Copy)]
 pub(crate) struct EmitOptions {

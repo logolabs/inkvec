@@ -1,7 +1,10 @@
 //! The boundaries drawn from their areas: the bridge to `inkvec_invert`.
 
+use crate::args::Args;
+use crate::units::leeway;
 use inkvec_core::math::DetMath;
 use inkvec_core::{Point, Polyline};
+use inkvec_fit::cost::CostModel;
 use inkvec_fit::curves::Segment;
 use inkvec_fit::FittedPath;
 use inkvec_invert::{draw, noise, Cells, Drawing, Drawn, Hold, Prices};
@@ -28,6 +31,58 @@ const APEX: f64 = 0.5;
 /// How near two places are the same, px.
 const SAME: f64 = 1e-6;
 
+/// What the settings ask of the drawing.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Asked {
+    /// How many times the pixels' word is doubted ([`Cells::looser`]).
+    looser: f64,
+    /// How many times a curve costs what it usually does.
+    curves: f64,
+    /// The turn below which a corner is to be drawn round, radians.
+    round_below: f64,
+}
+
+impl Asked {
+    /// What `args` ask for, where a detail takes `content` pixels (`--content-units`).
+    ///
+    /// A price `f` times as high for every number (`--lambda-scale`), and a drawing that may stray
+    /// `f` times as far (`--precision`), come to the same as squared doubts `f` and `f²` times as
+    /// large. Where one pixel of a drawing was spread over `s` of them, its error comes back `s`
+    /// times in a row, and `s` pixels say as much as one: squared doubts `s` times as large. With
+    /// `--content-units` the errors are taken to be `s` times as long too, as for the points of
+    /// the curve program: `s³`.
+    pub(crate) fn new(args: &Args, content: f64) -> Self {
+        let usual = CostModel::standard();
+        let spread = if content > 1.0 {
+            content.powi(3)
+        } else {
+            args.enlarged
+        };
+        let model = CostModel::with_overrides(args.bezier_cost, args.corner_angle);
+        // The usual angle is not one that was asked for: which corners there are is a matter of
+        // what they cost.
+        let angle = model.g1_break_degrees;
+        Self {
+            looser: args.lambda_scale / args.surplus * leeway(args).powi(2) * spread,
+            curves: model.cubic_params / usual.cubic_params,
+            round_below: if angle > usual.g1_break_degrees {
+                angle.to_radians()
+            } else {
+                0.0
+            },
+        }
+    }
+
+    /// What a drawing costs in a picture whose shorter side is `side` px.
+    fn prices(&self, side: f64) -> Prices {
+        let mut prices = Prices::at(side).rounder(self.round_below);
+        if self.curves != 1.0 {
+            prices = prices.with_curves(self.curves);
+        }
+        prices
+    }
+}
+
 /// The boundaries of a map, to be drawn from their areas.
 ///
 /// Boundaries that meet are first drawn each on its own, and each says where it would end and how
@@ -37,6 +92,8 @@ pub(crate) struct Areas<'a> {
     solved: &'a [Solved],
     /// What a drawing costs in a picture of this size.
     prices: Prices,
+    /// How many times the pixels' word is doubted because the settings say so.
+    looser: f64,
     /// How noisy the picture's areas are, as a share of what they are doubted by.
     noise: f64,
     /// The junctions.
@@ -44,6 +101,9 @@ pub(crate) struct Areas<'a> {
     /// The boundaries as they are drawn, but for those that no drawing meets and those that are
     /// their own mirror image.
     drawn: Vec<Option<FittedPath>>,
+    /// How many boundaries have a drawing, what those cost together before their ends are held,
+    /// and what any drawings of them cost at least, nats.
+    paid: (usize, f64, f64),
 }
 
 /// Where boundaries meet, and which two of them run on into one another there.
@@ -293,15 +353,18 @@ impl<'a> Areas<'a> {
         map: &'a PlanarMap,
         solved: &'a [Solved],
         symmetry: &Symmetry,
+        asked: &Asked,
         skip: impl Fn(usize) -> bool + Sync,
     ) -> Self {
         let mut out = Self {
             map,
             solved,
-            prices: Prices::at(map.width.min(map.height) as f64),
+            prices: asked.prices(map.width.min(map.height) as f64),
+            looser: asked.looser,
             noise: 1.0,
             nodes: HashMap::new(),
             drawn: Vec::new(),
+            paid: (0, 0.0, 0.0),
         };
         let read: Vec<Option<Cells>> = (map.edges.par_iter().zip(solved).enumerate())
             .map(|(k, (e, s))| {
@@ -317,9 +380,14 @@ impl<'a> Areas<'a> {
                 } else {
                     ends_of(s).map(|p| out.free(p))
                 };
-                draw(cells?.noisier(out.noise), ends, &out.prices)
+                draw(out.doubted(cells?), ends, &out.prices)
             })
             .collect();
+        for d in first.iter().flatten() {
+            out.paid.0 += 1;
+            out.paid.1 += d.drawing.cost;
+            out.paid.2 += d.bound;
+        }
         out.nodes = out.meet(&first, symmetry);
         out.drawn = (first.into_par_iter().enumerate())
             .map(|(k, d)| {
@@ -331,6 +399,17 @@ impl<'a> Areas<'a> {
             })
             .collect();
         out
+    }
+
+    /// Cells that are doubted as much as the picture is noisy and the settings say.
+    fn doubted(&self, cells: Cells) -> Cells {
+        cells.noisier(self.noise).looser(self.looser)
+    }
+
+    /// The stage's report line.
+    pub(crate) fn report(&self) -> String {
+        let (n, cost, least) = self.paid;
+        format!("areas         {n} boundaries drawn at {cost:.1} nats, least possible {least:.1}")
     }
 
     /// Boundary `k`, or nothing when no drawing meets it.
@@ -383,7 +462,7 @@ impl<'a> Areas<'a> {
             free
         };
         let at = [p.points[0], p.points[p.points.len() - 1]];
-        let cells = cells(&p.points, &p.sigma, &readings, p.closed).noisier(self.noise);
+        let cells = self.doubted(cells(&p.points, &p.sigma, &readings, p.closed));
         let mut d = draw(cells, at.map(doubt), &self.prices)?;
         // The way boundary `k` runs through the junctions.
         let mut holds = [Hold::default(); 2];

@@ -535,6 +535,28 @@ pub(crate) fn outside(b: &[f64; 4], p: Point) -> Vec2 {
     }
 }
 
+/// How far a corner is from where its cell allows it, px, and in which direction: `out` of the
+/// pixels, or behind the end of the first piece (`far` before it) or the start of the second.
+fn astray(g: &Gap, out: Vec2, far: f64, back: f64) -> (f64, Vec2) {
+    let l = out.norm();
+    if l >= (-far).max(-back) {
+        let s = 1.0 / l.max(1e-12);
+        let way = Vec2 {
+            x: out.x * s,
+            y: out.y * s,
+        };
+        (l, way)
+    } else if -far > -back {
+        let way = Vec2 {
+            x: -g.d1.x,
+            y: -g.d1.y,
+        };
+        (-far, way)
+    } else {
+        (-back, g.d2)
+    }
+}
+
 /// What it costs to let two pieces meet inside cell `j`, in one corner or joined by a short line
 /// between two: whether they reach each other there, and whether that leaves the area the cell
 /// holds.
@@ -573,28 +595,7 @@ pub(crate) fn corner(cells: &Cells, j: usize, x: &State, from: &State) -> (Meeti
             0.0,
         )
     } else {
-        let out = outside(&cells.boxes[j], m);
-        let l = out.norm();
-        let (by, w) = if l >= (-far).max(-back) {
-            let s = 1.0 / l.max(1e-12);
-            (
-                l,
-                Vec2 {
-                    x: out.x * s,
-                    y: out.y * s,
-                },
-            )
-        } else if -far > -back {
-            (
-                -far,
-                Vec2 {
-                    x: -g.d1.x,
-                    y: -g.d1.y,
-                },
-            )
-        } else {
-            (-back, g.d2)
-        };
+        let (by, w) = astray(&g, outside(&cells.boxes[j], m), far, back);
         // Shifted by `a` and `b` to their left, two lines meet by (a d₂ − b d₁) / sin further. All
         // of it times the sine, so that it stays finite as they become parallel.
         if by > 0.0 {

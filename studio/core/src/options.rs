@@ -614,7 +614,7 @@ pub const CONTROLS: &[Control] = &[
             Stop { at: 0.35, label: "default" },
             Stop { at: 1.0, label: "coarse" },
         ],
-        help: "Sets the description-length cost of a coordinate, in pixels: lambda = ln(extent / precision). Smaller values buy more detail with more coordinates. It does not set the digits written; coordinates are always written at 2 decimals.",
+        help: "How far the drawing may stray from the measured edges for the sake of fewer coordinates, in pixels. At the default, 0.1, as far as the measurements themselves are in doubt; 0.05 follows them twice as closely with more coordinates, 0.2 half as closely with fewer. It does not set the digits written; coordinates are always written at 2 decimals.",
         modes: Modes::QualityOnly,
     },
     Control {
@@ -880,7 +880,7 @@ pub const CONTROLS: &[Control] = &[
             Stop { at: 0.1, label: "default" },
             Stop { at: 1.0, label: "more lines" },
         ],
-        help: "What one Bézier curve costs the fit, in parameters; a straight line costs 2. The default, 3, is what the files of 1,202 hand-drawn icons say a curve is worth. Raise it and the tracer draws more straight lines and fewer curves.",
+        help: "What one Bézier curve costs the fit, in parameters; a straight line costs 2. The default, 3, is what the files of 1,202 hand-drawn icons say a curve is worth. Raise it and the tracer draws more straight lines and fewer curves; lower it for the reverse.",
         modes: Modes::QualityOnly,
     },
     Control {
@@ -897,7 +897,7 @@ pub const CONTROLS: &[Control] = &[
             Stop { at: 0.03, label: "default" },
             Stop { at: 1.0, label: "smoother" },
         ],
-        help: "The turn, in degrees, at a join that is charged as a full corner; below it the charge ramps up gradually. Raising it lets gentler bends stay smooth, which tends to give more curves and a little more detail, at a somewhat larger file. The default is 3°.",
+        help: "Corners that turn by less than this many degrees are drawn round wherever the picture allows it. Raise it for softer outlines with fewer corners. The default, 3°, leaves every corner that the picture shows.",
         modes: Modes::QualityOnly,
     },
     // ----------------------------------------------------------------- Output ---

@@ -106,7 +106,10 @@ fn test_write_ribbons_and_color_doc() {
         h: 10,
         evidence: None,
     };
-    let doc2 = doc.with_ribbons(&ribbons);
+    let doc2 = ColorDoc {
+        ribbons: &ribbons,
+        ..doc
+    };
     assert_eq!(doc2.w, 10);
     let mut body = String::new();
     let mut painted = Vec::new();

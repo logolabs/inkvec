@@ -24,9 +24,10 @@ namespace LogoLabs.Inkvec
     public sealed class InkvecOptions
     {
         /// <summary>
-        /// Sets the description-length cost of a coordinate, in pixels: lambda = ln(extent /
-        /// precision). Smaller values buy more detail with more coordinates. It does not set the digits
-        /// written; coordinates are always written at 2 decimals.
+        /// How far the drawing may stray from the measured edges for the sake of fewer coordinates, in
+        /// pixels. At the default, 0.1, as far as the measurements themselves are in doubt; 0.05
+        /// follows them twice as closely with more coordinates, 0.2 half as closely with fewer. It does
+        /// not set the digits written; coordinates are always written at 2 decimals.
         /// Range: &gt; 0.
         /// The tracer's default is 0.1; leave this null to use it.
         /// </summary>

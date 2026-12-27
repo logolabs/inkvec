@@ -20,6 +20,11 @@ fn voice(of: usize, by: (f64, f64), angle: f64, aside: f64, turn: f64) -> Voice 
     }
 }
 
+/// Nothing asked for.
+fn usual() -> Asked {
+    Asked::new(&Args::default(), 1.0)
+}
+
 /// How sure the solve is of its place.
 fn solve() -> [f64; 2] {
     [1.0 / (JUNCTION * JUNCTION); 2]
@@ -136,7 +141,9 @@ fn pie(cuts: [f64; 3]) -> Rgba {
 fn all_that_is_drawn_ends_at_the_settled_junctions() {
     let trace = trace_color_full(&pie([25.0, 140.0, 265.0]), &ColorOptions::default());
     let map = &trace.map;
-    let areas = Areas::new(map, &trace.solved, &Symmetry::default(), |_| false);
+    let areas = Areas::new(map, &trace.solved, &Symmetry::default(), &usual(), |_| {
+        false
+    });
     let mut polys: Vec<Polyline> = map.edges.iter().map(|e| e.as_polyline()).collect();
     areas.move_ends(&mut polys);
     let mut met = 0;
@@ -164,7 +171,9 @@ fn all_that_is_drawn_ends_at_the_settled_junctions() {
 fn handles_that_all_but_agree_across_a_junction_are_made_to() {
     let trace = trace_color_full(&pie([25.0, 120.0, 205.0]), &ColorOptions::default());
     let map = &trace.map;
-    let areas = Areas::new(map, &trace.solved, &Symmetry::default(), |_| false);
+    let areas = Areas::new(map, &trace.solved, &Symmetry::default(), &usual(), |_| {
+        false
+    });
     let node = areas.nodes.values().find(|j| j.at.dist(MIDDLE) < 0.02);
     let (pair, out) = node.unwrap().through.expect("two boundaries on one line");
     assert!(turn(out, 25f64.to_radians()).sin().abs() < 1e-3, "{out}");

@@ -673,6 +673,14 @@ pub(crate) fn optimise_for(
     solve(map, rgb, face, budget, alpha, cap, !opts.fast)
 }
 
+/// A picture and what fills its faces: every pixel's colour, every face's paint, and the alpha of
+/// both, if there is any.
+pub(crate) type Picture<'a> = (
+    &'a [[f32; 3]],
+    &'a [FillModel],
+    Option<(&'a [f32], &'a [f32])>,
+);
+
 /// Quality's last word on the solved boundary, once no stage moves its points any more: take
 /// back the overhang a polygon with the right areas has at every bend, and replace each point's
 /// sigma by how far off it may really be ([`doubt`]). A symmetry is confirmed against the
@@ -684,7 +692,7 @@ pub(crate) fn optimise_for(
 pub(crate) fn settle(
     map: &mut PlanarMap,
     solved: Option<&mut Report>,
-    (rgb, face, alpha): (&[[f32; 3]], &[FillModel], Option<(&[f32], &[f32])>),
+    (rgb, face, alpha): Picture,
     codec: Option<&crate::CodecNoise>,
 ) -> Vec<Solved> {
     let Some(seen) = solved.and_then(|r| r.seen.take()) else {

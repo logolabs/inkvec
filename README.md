@@ -208,8 +208,8 @@ inkvec <input> [-o <output.svg>] [OPTIONS]
 | `--margin <f>` | 0 | Transparent margin around the output, as a fraction of the larger side; the viewBox grows, the geometry does not move. |
 | `--uncertainty <file>` | off | Also write each boundary's confidence band, k sigma either side (`--uncertainty-k`, default 2), as an SVG that overlays the trace. |
 | `--editability` | off | Post-fit passes for editing by hand: smooth joins, axis-aligned handles, nodes sharing coordinates, exact mirrors, each held to the fit's tolerance. |
-| `--bezier-cost <f>` | 6 | What one Bézier segment costs the fit, in parameters (a line costs 2), 2 to 12. Lower draws more curves and fewer straight segments. |
-| `--corner-angle <deg>` | 10 | The turn at a join charged as a full corner, 1 to 60. Higher keeps gentler bends smooth. |
+| `--bezier-cost <f>` | 3 | What one Bézier segment costs the fit, in parameters (a line costs 2), 2 to 12. Lower draws more curves and fewer straight segments. |
+| `--corner-angle <deg>` | 3 | Corners that turn by less than this are drawn round wherever the picture allows it, 1 to 60. Higher gives softer outlines. |
 | `--simplify-faint` | off | Fewer coordinates where the two inks at a boundary are close in colour, since a position error there is barely visible. |
 | `--content-units` | off | Scale the fit tolerances with the raster, so a large image gets a small one's parameter count. Trades fidelity for parsimony. |
 | `--intake-scale` | off | Resample an oversampled input (upscaled, blurred, photographed) to one pixel per unit of detail before tracing. Much faster on such input; costs structure. |

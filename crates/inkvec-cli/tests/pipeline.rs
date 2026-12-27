@@ -925,3 +925,67 @@ fn pipeline_without_harmonize() {
     let t = trace_image(pie3(), &args).expect("trace succeeds");
     assert!(!t.svg.is_empty());
 }
+
+/// A dark, round shape on white with waves along its edge, large and small.
+fn wavy() -> Rgba {
+    const K: usize = 16;
+    image(96, 96, |x, y| {
+        let mut ink = 0usize;
+        for j in 0..K * K {
+            let at = |c: usize, i: usize| c as f64 - 47.6 + (i as f64 + 0.5) / K as f64;
+            let (u, v) = (at(x, j % K), at(y, j / K));
+            let a = v.atan2(u);
+            let edge =
+                33.0 + 0.7 * (5.0 * a).sin() + 0.12 * (17.0 * a).sin() + 0.04 * (31.0 * a).sin();
+            ink += usize::from(u.hypot(v) < edge);
+        }
+        let v = 1.0 - 0.9 * ink as f32 / (K * K) as f32;
+        [v, v, v, 1.0]
+    })
+}
+
+/// The settings that say how simple a drawing should be do what their descriptions promise, in
+/// whichever program the outlines are drawn. (`--precision` did the opposite until 0.3.6: the
+/// finer it was asked to be, the fewer numbers there were.)
+#[test]
+fn a_simpler_drawing_is_had_by_asking_for_one() {
+    /// How many numbers and how many curves the paths of a drawing are written with.
+    fn written(args: Args) -> (usize, usize) {
+        let svg = traced_svg(wavy(), &args);
+        let paths: Vec<&str> = (svg.split(" d=\"").skip(1))
+            .filter_map(|d| d.split('"').next())
+            .collect();
+        let number = |c: char| c.is_ascii_digit() || c == '.';
+        let numbers = |d: &&str| d.split(|c| !number(c)).filter(|n| !n.is_empty()).count();
+        let curves = |d: &&str| d.matches(['C', 'c', 'A', 'a', 'S', 's']).count();
+        (
+            paths.iter().map(numbers).sum(),
+            paths.iter().map(curves).sum(),
+        )
+    }
+    let usual = Args::default;
+    let numbers = [0.02, 0.1, 0.5].map(|precision| {
+        let args = Args {
+            precision,
+            ..usual()
+        };
+        written(args).0
+    });
+    assert!(numbers.is_sorted_by(|a, b| a > b), "precision: {numbers:?}");
+    let numbers = [0.1, 1.0, 10.0].map(|lambda_scale| {
+        let args = Args {
+            lambda_scale,
+            ..usual()
+        };
+        written(args).0
+    });
+    assert!(numbers.is_sorted_by(|a, b| a > b), "lambda: {numbers:?}");
+    let curves = [2.0, 12.0].map(|cost| {
+        let args = Args {
+            bezier_cost: Some(cost),
+            ..usual()
+        };
+        written(args).1
+    });
+    assert!(curves[0] > curves[1], "curve cost: {curves:?}");
+}

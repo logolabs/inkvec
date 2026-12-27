@@ -6,8 +6,9 @@
 //! (`formal/InkvecTheory`, `Invert/Search.lean`). What the neighbours need to know is where the
 //! piece starts and ends, in which direction, and how sure that is: [`Fit`].
 
-use crate::cells::{cross, Cells, Straight};
+use crate::cells::{cross, Calm, Cells, Cut, Straight};
 use crate::curve::{up_to, Poly};
+use crate::linear::{backward, cholesky, dot, forward, gauss, solve, Six};
 use crate::meet::turn;
 use inkvec_core::math::DetMath;
 use inkvec_core::{Point, Vec2};
@@ -133,7 +134,7 @@ impl LineRun {
         let angle = d.y.det_atan2(d.x);
         // Where it crosses the borders of its two ends, and how that answers to a shift across
         // the line and to a turn about its middle.
-        let meet = |c: &crate::cells::Cut| {
+        let meet = |c: &Cut| {
             let u = c.across();
             let den = d.x * u.y - d.y * u.x;
             let den = if den.abs() < 0.2 {
@@ -199,8 +200,6 @@ pub struct CubicRun {
     /// The factor of the normal equations of the last fit.
     l: [Six; 6],
 }
-
-type Six = [f64; 6];
 
 /// How far a control point may move at one step for the linear reckoning to be taken at its word,
 /// px.
@@ -312,7 +311,7 @@ impl CubicRun {
                 s[i][i] += 1e-12;
                 s[i][m] = have[i].1;
             }
-            let Some(push) = small(&mut s, m) else { return };
+            let Some(push) = gauss(&mut s, m) else { return };
             let mut sum = [0.0; 6];
             for (h, p) in half.iter().zip(push) {
                 for (o, x) in sum.iter_mut().zip(h) {
@@ -425,7 +424,7 @@ impl CubicRun {
     fn improve(&mut self, cells: &Cells, enough: f64) -> Option<Fit> {
         let mut last = f64::INFINITY;
         for round in 0..8 {
-            let (cost, n, g) = self.look(cells)?;
+            let Sums { cost, n, g } = self.look(cells)?;
             let l = cholesky(&n)?;
             let step = solve(&l, &g);
             let gain = 0.5 * dot(&step, &g);
@@ -464,61 +463,14 @@ impl CubicRun {
     }
 
     /// The cost where it stands, and the normal equations there.
-    fn look(&mut self, cells: &Cells) -> Option<(f64, [Six; 6], Six)> {
+    fn look(&mut self, cells: &Cells) -> Option<Sums> {
         let poly = Poly::cubic(&self.p);
         let w = poly.swept();
-        let (u, v) = (cells.cuts[self.a].across(), cells.cuts[self.b].across());
-        let mut n = [[0.0; 6]; 6];
-        let mut g = [0.0; 6];
-        let mut cost = 0.0;
+        let mut sums = Sums::default();
         let mut before = (
             0.5 * cross(self.p[0], cells.cuts[self.a].at) - cells.swept[self.a],
             [0.0; 6],
         );
-        // How the six numbers move the point at `t`, or with the weights of the velocity the
-        // direction there, across a direction.
-        let moves = |w: [f64; 4], n: Vec2| {
-            [
-                w[0] * u.dot(n),
-                w[1] * n.x,
-                w[1] * n.y,
-                w[2] * n.x,
-                w[2] * n.y,
-                w[3] * v.dot(n),
-            ]
-        };
-        // Where it passes a cut and in which direction, and how both answer.
-        let passes = |i: usize, t: f64| {
-            let (cut, d) = (&cells.cuts[i], poly.velocity(t));
-            let (long, x) = (d.dot(d).max(1e-12), 1.0 - t);
-            let n = Vec2 { x: -d.y, y: d.x };
-            let by = cut.across().dot(n).max(0.3 * long.sqrt());
-            let place = moves(
-                [x * x * x, 3.0 * x * x * t, 3.0 * x * t * t, t * t * t],
-                Vec2 {
-                    x: n.x / by,
-                    y: n.y / by,
-                },
-            );
-            let turns = moves(
-                [
-                    -3.0 * x * x,
-                    3.0 * x * (x - 2.0 * t),
-                    3.0 * t * (2.0 * x - t),
-                    3.0 * t * t,
-                ],
-                Vec2 {
-                    x: n.x / long,
-                    y: n.y / long,
-                },
-            );
-            (
-                (poly.at(t) - cut.at).dot(cut.across()),
-                d.y.det_atan2(d.x),
-                place,
-                turns,
-            )
-        };
         let mut there = None;
         let count = self.b - self.a;
         for k in 1..=count {
@@ -537,70 +489,98 @@ impl CubicRun {
                 t
             };
             let area = up_to(&poly, &w, cut, t) - cells.swept[i];
-            let f = poly.flux(t);
-            let c = [
-                [1.0, -3.0, 3.0, -1.0],
-                [0.0, 3.0, -6.0, 3.0],
-                [0.0, 0.0, 3.0, -3.0],
-                [0.0, 0.0, 0.0, 1.0],
-            ];
-            let at = |j: usize| Vec2 {
-                x: c[j][0] * f[0].x + c[j][1] * f[1].x + c[j][2] * f[2].x + c[j][3] * f[3].x,
-                y: c[j][0] * f[0].y + c[j][1] * f[1].y + c[j][2] * f[2].y + c[j][3] * f[3].y,
-            };
-            let (d0, d1, d2, d3) = (at(0), at(1), at(2), at(3));
-            let j = [d0.dot(u), d1.x, d1.y, d2.x, d2.y, d3.dot(v)];
+            let j = self.answers(&poly, t);
             let r = area - before.0;
             let mut row = [0.0; 6];
             for (o, (a, b)) in row.iter_mut().zip(j.iter().zip(&before.1)) {
                 *o = a - b;
             }
             if let Some(calm) = cells.calm(i - 1) {
-                let from = there.take().unwrap_or_else(|| passes(i - 1, self.t[k - 1]));
-                let to = passes(i, t);
-                // Off at either end, on average, and by how much more it bends on one side.
-                let (far, half) = (-1.0 / calm.long, 0.5 * calm.long);
-                let more = half * (turn(calm.along[0], from.1) + turn(calm.along[1], to.1));
-                let d = [from.0, to.0, far * r, more - to.0 + from.0];
-                let mut by = [from.2, to.2, row, row];
-                for x in 0..6 {
-                    by[2][x] *= far;
-                    by[3][x] = half * (from.3[x] + to.3[x]) - to.2[x] + from.2[x];
-                }
-                let (pays, slope) = calm.pays(&d);
-                cost += pays;
-                for p in 0..4 {
-                    let mut to = [0.0; 6];
-                    for q in 0..4 {
-                        for x in 0..6 {
-                            to[x] += calm.curve[p][q] * by[q][x];
-                        }
-                    }
-                    for x in 0..6 {
-                        g[x] += by[p][x] * slope[p];
-                        for y in 0..=x {
-                            n[x][y] += by[p][x] * to[y];
-                        }
-                    }
-                }
+                let from = (there.take())
+                    .unwrap_or_else(|| self.passing(&cells.cuts[i - 1], &poly, self.t[k - 1]));
+                let to = self.passing(cut, &poly, t);
+                sums.merged(calm, &from, &to, r, &row);
                 there = Some(to);
             } else {
                 let weight = 1.0 / (cells.doubt2[i] - cells.doubt2[i - 1]);
-                add(&mut n, &mut g, &row, r, weight);
-                cost += 0.5 * weight * r * r;
+                sums.add(&row, r, weight);
                 there = None;
             }
             before = (area, j);
         }
-        // What is expected of a piece where the cells do not say: to cross its first and last
-        // border where the polygon does, not to turn more than most, and to have the handles of a
-        // round arc, whose ends lie on the parabola |h| + h·c = 2/3 of the chord.
+        self.expected(cells, &mut sums);
+        Some(sums)
+    }
+
+    /// How the area it sweeps from its start to `t` answers to its six numbers.
+    fn answers(&self, poly: &Poly, t: f64) -> Six {
+        let [p0, p1, p2, p3] = poly.answers(t);
+        [
+            p0.dot(self.ends.0),
+            p1.x,
+            p1.y,
+            p2.x,
+            p2.y,
+            p3.dot(self.ends.1),
+        ]
+    }
+
+    /// How it passes a cut, at `t`.
+    fn passing(&self, cut: &Cut, poly: &Poly, t: f64) -> Passing {
+        let (u, v) = self.ends;
+        // How the six numbers move the point at `t`, or with the weights of the velocity the
+        // direction there, across a direction.
+        let moves = |w: [f64; 4], n: Vec2| {
+            [
+                w[0] * u.dot(n),
+                w[1] * n.x,
+                w[1] * n.y,
+                w[2] * n.x,
+                w[2] * n.y,
+                w[3] * v.dot(n),
+            ]
+        };
+        let d = poly.velocity(t);
+        let (long, x) = (d.dot(d).max(1e-12), 1.0 - t);
+        let n = Vec2 { x: -d.y, y: d.x };
+        let by = cut.across().dot(n).max(0.3 * long.sqrt());
+        let by_place = moves(
+            [x * x * x, 3.0 * x * x * t, 3.0 * x * t * t, t * t * t],
+            Vec2 {
+                x: n.x / by,
+                y: n.y / by,
+            },
+        );
+        let by_angle = moves(
+            [
+                -3.0 * x * x,
+                3.0 * x * (x - 2.0 * t),
+                3.0 * t * (2.0 * x - t),
+                3.0 * t * t,
+            ],
+            Vec2 {
+                x: n.x / long,
+                y: n.y / long,
+            },
+        );
+        Passing {
+            place: (poly.at(t) - cut.at).dot(cut.across()),
+            angle: d.y.det_atan2(d.x),
+            by_place,
+            by_angle,
+        }
+    }
+
+    /// What is expected of a piece where the cells do not say: to cross its first and last border
+    /// where the polygon does, not to turn more than most, and to have the handles of a round arc,
+    /// whose ends lie on the parabola |h| + h·c = 2/3 of the chord.
+    fn expected(&self, cells: &Cells, sums: &mut Sums) {
+        let (u, v) = self.ends;
         let (ca, cb) = (cells.cuts[self.a].at, cells.cuts[self.b].at);
         let soft = 1.0 / (ANY_PLACE * ANY_PLACE);
         let (r0, r5) = ((self.p[0] - ca).dot(u), (self.p[3] - cb).dot(v));
-        add(&mut n, &mut g, &[1.0, 0.0, 0.0, 0.0, 0.0, 0.0], r0, soft);
-        add(&mut n, &mut g, &[0.0, 0.0, 0.0, 0.0, 0.0, 1.0], r5, soft);
-        cost += 0.5 * soft * (r0 * r0 + r5 * r5);
+        sums.add(&[1.0, 0.0, 0.0, 0.0, 0.0, 0.0], r0, soft);
+        sums.add(&[0.0, 0.0, 0.0, 0.0, 0.0, 1.0], r5, soft);
         let chord = self.p[3] - self.p[0];
         let c = chord.norm().max(1e-6);
         let e = Vec2 {
@@ -626,11 +606,9 @@ impl CubicRun {
                 } else {
                     [0.0, 0.0, 0.0, -d.x, -d.y, d.dot(v)]
                 };
-                add(&mut n, &mut g, &row, r, 1.0);
-                cost += 0.5 * r * r;
+                sums.add(&row, r, 1.0);
             }
         }
-        Some((cost, n, g))
     }
 
     /// What it does at its two ends, and how the three numbers of each answer to its six.
@@ -738,88 +716,64 @@ pub(crate) fn turns(p: &[Point; 4]) -> f64 {
     by(p[1] - p[0], c) + by(c, p[3] - p[2])
 }
 
-/// Solve up to four equations, given with their right side as the last column.
-fn small(s: &mut [[f64; 5]; 4], m: usize) -> Option<[f64; 4]> {
-    for i in 0..m {
-        let best = (i..m).max_by(|&a, &b| s[a][i].abs().total_cmp(&s[b][i].abs()))?;
-        s.swap(i, best);
-        if s[i][i].abs() < 1e-300 {
-            return None;
-        }
-        for k in i + 1..m {
-            let f = s[k][i] / s[i][i];
-            for j in i..=m {
-                s[k][j] -= f * s[i][j];
+/// How a cubic passes a cut: how far along its border, px, in which direction, radians, and how
+/// the two answer to the cubic's six numbers.
+struct Passing {
+    place: f64,
+    angle: f64,
+    by_place: Six,
+    by_angle: Six,
+}
+
+/// What a cubic pays, and its normal equations, as they add up.
+#[derive(Default)]
+struct Sums {
+    cost: f64,
+    n: [Six; 6],
+    g: Six,
+}
+
+impl Sums {
+    /// One number that is off by `r`, and answers to the six like this.
+    fn add(&mut self, row: &Six, r: f64, weight: f64) {
+        self.cost += 0.5 * weight * r * r;
+        for (i, x) in row.iter().enumerate() {
+            let wi = weight * x;
+            self.g[i] += wi * r;
+            for (o, y) in self.n[i].iter_mut().zip(&row[..=i]) {
+                *o += wi * y;
             }
         }
     }
-    let mut out = [0.0; 4];
-    for i in (0..m).rev() {
-        let sum: f64 = (i + 1..m).map(|j| s[i][j] * out[j]).sum();
-        out[i] = (s[i][m] - sum) / s[i][i];
-    }
-    Some(out)
-}
 
-fn add(n: &mut [Six; 6], g: &mut Six, row: &Six, r: f64, weight: f64) {
-    for i in 0..6 {
-        let wi = weight * row[i];
-        g[i] += wi * r;
-        for j in 0..=i {
-            n[i][j] += wi * row[j];
+    /// A merged cell between two cuts, whose area is off by `r` and answers like `row`.
+    fn merged(&mut self, calm: &Calm, from: &Passing, to: &Passing, r: f64, row: &Six) {
+        // Off at either end, on average, and by how much more it bends on one side.
+        let (far, half) = (-1.0 / calm.long, 0.5 * calm.long);
+        let more = half * (turn(calm.along[0], from.angle) + turn(calm.along[1], to.angle));
+        let d = [from.place, to.place, far * r, more - to.place + from.place];
+        let mut by = [from.by_place, to.by_place, *row, *row];
+        by[2].iter_mut().for_each(|b| *b *= far);
+        for (x, b) in by[3].iter_mut().enumerate() {
+            *b = half * (from.by_angle[x] + to.by_angle[x]) - to.by_place[x] + from.by_place[x];
         }
-    }
-}
-
-fn dot(a: &Six, b: &Six) -> f64 {
-    a.iter().zip(b).map(|(a, b)| a * b).sum()
-}
-
-fn cholesky(n: &[Six; 6]) -> Option<[Six; 6]> {
-    let mut l = [[0.0; 6]; 6];
-    for i in 0..6 {
-        for j in 0..=i {
-            let mut s = n[i][j];
-            for k in 0..j {
-                s -= l[i][k] * l[j][k];
-            }
-            if i == j {
-                if s <= 1e-12 * n[i][i] {
-                    return None;
+        let (pays, slope) = calm.pays(&d);
+        self.cost += pays;
+        for ((row, curve), slope) in by.iter().zip(&calm.curve).zip(slope) {
+            let mut to = [0.0; 6];
+            for (c, by) in curve.iter().zip(&by) {
+                for (o, b) in to.iter_mut().zip(by) {
+                    *o += c * b;
                 }
-                l[i][i] = s.sqrt();
-            } else {
-                l[i][j] = s / l[j][j];
+            }
+            for (x, b) in row.iter().enumerate() {
+                self.g[x] += b * slope;
+                for (o, t) in self.n[x].iter_mut().zip(&to[..=x]) {
+                    *o += b * t;
+                }
             }
         }
     }
-    Some(l)
-}
-
-fn forward(l: &[Six; 6], b: &Six) -> Six {
-    let mut y = *b;
-    for i in 0..6 {
-        for k in 0..i {
-            y[i] -= l[i][k] * y[k];
-        }
-        y[i] /= l[i][i];
-    }
-    y
-}
-
-fn backward(l: &[Six; 6], b: &Six) -> Six {
-    let mut y = *b;
-    for i in (0..6).rev() {
-        for k in i + 1..6 {
-            y[i] -= l[k][i] * y[k];
-        }
-        y[i] /= l[i][i];
-    }
-    y
-}
-
-fn solve(l: &[Six; 6], b: &Six) -> Six {
-    backward(l, &forward(l, b))
 }
 
 #[cfg(test)]

@@ -114,7 +114,7 @@ const PIXELS_PER_UNKNOWN: usize = 4;
 pub(crate) const MAX_BBOX_PIXELS: usize = 20_000;
 /// The stage's slice of wall-clock time when the caller set a time budget. Without one the
 /// stage has no clock at all; see [`decode_faces`].
-pub(crate) const BUDGETED_MS: f64 = 600.0;
+const BUDGETED_MS: f64 = 600.0;
 /// Levenberg schedule.
 const GN_ITERS: usize = 14;
 const FD_STEP: f64 = 0.01;
@@ -554,6 +554,21 @@ impl Problem {
 // ---------------------------------------------------------------------------------------
 // The stage
 // ---------------------------------------------------------------------------------------
+
+/// [`decode_faces`] where `INKVEC_DECODE` asks for it, in every mode but Fast.
+pub(crate) fn where_asked(
+    map: &mut PlanarMap,
+    rgb: &[[f32; 3]],
+    faces: &mut crate::Faces,
+    opts: &crate::ColorOptions,
+) -> Option<Report> {
+    if opts.fast || !inkvec_core::env::flag("INKVEC_DECODE") {
+        return None;
+    }
+    let lambda = crate::gradient::bic_lambda(map.width * map.height);
+    let budget = opts.deadline.map(|_| BUDGETED_MS);
+    decode_faces(map, rgb, &faces.labels, &mut faces.fill, lambda, budget)
+}
 
 /// Run the order-first decode over every face with no fully covered pixel, or whose ink
 /// mass leaks past `LEAK_GATE`. See the module docs. Returns `None` when nothing changed.

@@ -76,10 +76,11 @@ pub struct Args {
     pub output: Option<PathBuf>,
     /// Chord tolerance, in standard deviations of the measurement uncertainty.
     pub tau: f64,
-    /// The positional precision, in pixels, that a coordinate is priced at: it sets the MDL
-    /// cost of one coordinate as `lambda = ln(extent / precision)` nats, with `extent` the
-    /// traced raster's longer side in px. It does not set the digits the emitter writes,
-    /// which are fixed at two decimals (`EMIT_DECIMALS`).
+    /// How far the drawing may stray from the measured edges for the sake of fewer numbers, in
+    /// pixels. At [`Args::PRECISION`], the default, as far as the measurements themselves are in
+    /// doubt; at half of it half as far, for more numbers; at twice, twice as far
+    /// (`units::leeway`). It does not set the digits the emitter writes, which are fixed at two
+    /// decimals (`EMIT_DECIMALS`).
     pub precision: f64,
     /// Discard features below this area, in px².
     pub min_area: f64,
@@ -172,6 +173,13 @@ pub struct Args {
     /// Set by [`crate::undo`], never on the command line: the pixels are what a renderer
     /// makes, or were put back to that (see `inkvec_trace::ColorOptions::exact_pixels`).
     pub exact_pixels: bool,
+    /// Set by the intake, never on the command line: how many pixels of the raster, to a side,
+    /// one pixel of the drawing was spread over, in a picture that was enlarged and is traced as
+    /// it is. `precision` was multiplied by it.
+    pub enlarged: f64,
+    /// Set by the intake, never on the command line: what `lambda_scale` was multiplied by, how
+    /// many more pixels to a side the raster has than its drawing needs.
+    pub surplus: f64,
     /// Set by [`crate::undo`], never on the command line: this trace is only to see what was
     /// done to the picture, and the drawing it gives is not kept.
     pub draft: bool,
@@ -260,6 +268,9 @@ pub struct Args {
 }
 
 impl Args {
+    /// What `precision` is unless asked for, px.
+    pub const PRECISION: f64 = 0.1;
+
     /// The restorer pre-pass's mode: `restore` when it was given, else the mode's default,
     /// `Auto` in Quality mode when this build can restore (a network compiled in, or a
     /// `restore_command`) and `Off` otherwise. Fast and balanced keep `Off` unless asked: a
@@ -290,7 +301,7 @@ impl Default for Args {
             input: PathBuf::new(),
             output: None,
             tau: 2.0,
-            precision: 0.1,
+            precision: Self::PRECISION,
             min_area: 2.0,
             margin: 0.0,
             content_units: false,
@@ -322,6 +333,8 @@ impl Default for Args {
             undone: false,
             codec_noise: None,
             exact_pixels: false,
+            enlarged: 1.0,
+            surplus: 1.0,
             draft: false,
             sr: inkvec_sr::Mode::Off,
             sr_threshold: inkvec_sr::detect::DEGRADED_RESIDUAL,
@@ -398,10 +411,13 @@ OPTIONS:
                                      Inputs over 1024 px on the longer side trace
                                      as fast, where the extra steps buy little.
                                      Ignores the same options as fast
-        --tau <f>           Chord tolerance in standard deviations   [default: 2.0]
-        --precision <f>     Sets the MDL cost of a coordinate: lambda = ln(extent/precision).
-                            It does not set the digits the emitter writes; output
-                            coordinates are fixed at 2 decimals        [default: 0.1]
+        --tau <f>           Chord tolerance in standard deviations, for outlines drawn
+                            through their points (INKVEC_AREAS=0)     [default: 2.0]
+        --precision <f>     How far the drawing may stray from the measured edges for the
+                            sake of fewer coordinates, in pixels. 0.1 is as far as the
+                            measurements are in doubt; 0.05 follows them twice as
+                            closely, 0.2 half as closely. It does not set the digits
+                            written; those are fixed at 2 decimals     [default: 0.1]
         --min-area <f>      Discard features below this area, in px^2  [default: 2.0]
         --margin <f>        Transparent margin around the output, as a fraction of the
                             larger side; the viewBox grows, the geometry does not move
@@ -545,8 +561,8 @@ OPTIONS:
         --bezier-cost <f>   What one Bézier segment costs the MDL objective, in parameters
                             (a line costs 2). Lower draws more curves and fewer straight
                             segments. 2 to 12                         [default: 3]
-        --corner-angle <f>  The turn at a join, in degrees, charged as a full corner.
-                            Lower counts gentler bends as corners. 1 to 60 [default: 3]
+        --corner-angle <f>  Corners that turn by less than this many degrees are drawn
+                            round wherever the picture allows it. 1 to 60 [default: 3]
         --no-harmonize      Disable repeating shape harmonization (on by default)
         --harmonize         Explicitly enable repeating shape harmonization
         --harmonize-threshold <f> Shape equivalence IoU threshold     [default: 0.92]

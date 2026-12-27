@@ -2,8 +2,11 @@
 
 use crate::arc::round;
 use crate::curve::Poly;
+use crate::hang::{Crossing, Lay};
 use crate::meet::straight;
 use crate::price::Kind;
+use crate::search::{Joint, Piece};
+use crate::whole::Whole;
 use crate::{draw, Cells, Drawn, Prices, Reading, Segment};
 use inkvec_core::math::DetMath;
 use inkvec_core::Point;
@@ -14,18 +17,67 @@ use std::f64::consts::{FRAC_PI_2, TAU};
 pub(crate) type Shape = (Kind, bool, bool, [Point; 4]);
 
 /// Numbers that are normally distributed, the same ones every time.
-struct Normal(u64);
+pub(crate) struct Normal(pub(crate) u64);
 
 impl Normal {
-    fn uniform(&mut self) -> f64 {
+    pub(crate) fn uniform(&mut self) -> f64 {
         self.0 = (self.0.wrapping_mul(6_364_136_223_846_793_005))
             .wrapping_add(1_442_695_040_888_963_407);
         (self.0 >> 11) as f64 / (1u64 << 53) as f64
     }
 
-    fn next(&mut self) -> f64 {
+    pub(crate) fn next(&mut self) -> f64 {
         (0..12).map(|_| self.uniform()).sum::<f64>() - 6.0
     }
+}
+
+/// A closed drawing that is given, its pieces as [`Whole::shapes`] has them, how it lies on the
+/// cells of an outline, and where it passes each cut.
+pub(crate) fn given(pieces: &[Shape], cells: &Cells) -> (Whole, Lay, Vec<Crossing>) {
+    let found: Vec<Piece> = pieces
+        .iter()
+        .map(|&(kind, smooth, level, shape)| {
+            let out = shape[1] - shape[0];
+            let quarter = FRAC_PI_2;
+            Piece {
+                kind,
+                joint: if smooth { Joint::Smooth } else { Joint::Corner },
+                level,
+                axis: (out.y.det_atan2(out.x) / quarter).round() * quarter,
+                paid: [0.0; 2],
+                a: 0,
+                b: 0,
+                shape,
+            }
+        })
+        .collect();
+    let lay = Lay {
+        first: 0,
+        last: cells.n,
+        closed: true,
+        corner: !pieces[0].1,
+        ends: None,
+    };
+    let near: Vec<(Crossing, Point)> = pieces
+        .iter()
+        .enumerate()
+        .flat_map(|(k, x)| {
+            let poly = Poly::cubic(&x.3);
+            let steps = 64 + (12.0 * x.3[0].dist(x.3[3])) as usize;
+            (0..=steps).map(move |i| {
+                let t = i as f64 / steps as f64;
+                ((k, t), poly.at(t))
+            })
+        })
+        .collect();
+    let crossings = (0..=cells.n)
+        .filter_map(|i| {
+            let far = |x: &(Crossing, Point)| x.1.dist(cells.cuts[i].at);
+            near.iter().min_by(|a, b| far(a).total_cmp(&far(b)))
+        })
+        .map(|x| x.0)
+        .collect();
+    (Whole::new(&found, cells, &lay), lay, crossings)
 }
 
 /// The areas of a drawing as a picture has them that is off by `noise` px² a pixel, and known to be
@@ -113,9 +165,9 @@ fn rounded(corners: &[(f64, f64, f64)]) -> Vec<Shape> {
         (to(u, -far), to(v, far), half)
     };
     let mut out = Vec::new();
-    for i in 0..n {
+    for (i, corner) in corners.iter().enumerate() {
         let ((from, to, half), next) = (cut(i), cut(i + 1));
-        let sharp = corners[i].2 == 0.0;
+        let sharp = corner.2 == 0.0;
         if !sharp {
             out.push((Kind::Round, true, false, round(from, to, half)));
         }
@@ -300,4 +352,57 @@ fn a_narrow_tip_has_no_spike() {
             assert!(inside, "{tip} {half}: {q:?} of {d:?}");
         }
     }
+}
+
+/// A round outline with waves on it, large and small.
+fn wavy() -> Vec<Shape> {
+    let points: Vec<(f64, f64)> = (0..600)
+        .map(|i| {
+            let a = TAU * f64::from(i) / 600.0;
+            let wave = |n: f64, high: f64| high * (n * a).det_sin();
+            let r = 22.0 + wave(5.0, 0.6) + wave(13.0, 0.1) + wave(23.0, 0.03);
+            (32.3 + r * a.det_cos(), 31.8 + r * a.det_sin())
+        })
+        .collect();
+    polygon(&points)
+}
+
+/// What the settings of a trace ask of the core: to follow the areas less closely, to draw lines
+/// sooner than curves, and to draw gentle corners round.
+#[test]
+fn what_is_asked_for_is_what_is_drawn() {
+    let ask = |outline: &[Shape], looser: f64, prices: Prices| {
+        let cells = exact(outline).looser(looser);
+        draw(cells, [[0.0; 2]; 2], &prices)
+            .expect("a drawing")
+            .whole
+            .shapes()
+    };
+    let wavy = wavy();
+    let pieces = [0.05, 1.0, 20.0, 400.0].map(|f| ask(&wavy, f, Prices::default()).len());
+    assert!(pieces.is_sorted_by(|a, b| a > b), "{pieces:?}");
+
+    let curves = [0.7, 1.0, 4.0].map(|f| {
+        let s = ask(&wavy, 1.0, Prices::default().with_curves(f));
+        s.iter().filter(|s| !s.0.is_line()).count()
+    });
+    assert!(
+        curves[0] >= curves[1] && curves[1] > curves[2],
+        "{curves:?}"
+    );
+
+    // Fourteen corners of 26 degrees each.
+    let round: Vec<(f64, f64)> = (0..14)
+        .map(|i| {
+            let (s, c) = (TAU * (f64::from(i) + 0.3) / 14.0).det_sin_cos();
+            (32.3 + 24.0 * c, 31.8 + 24.0 * s)
+        })
+        .collect();
+    let corners = [0.0, 10.0, 60.0].map(|angle: f64| {
+        let prices = Prices::default().rounder(angle.to_radians());
+        let s = ask(&polygon(&round), 1.0, prices);
+        s.iter().filter(|s| !s.1).count()
+    });
+    assert_eq!(corners[..2], [14, 14], "{corners:?}");
+    assert!(corners[2] < 3, "{corners:?}");
 }

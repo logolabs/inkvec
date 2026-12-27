@@ -739,8 +739,13 @@ pub(crate) fn finish_color_trace_alpha(
     let exact = opts.exact_pixels && !opts.fast && !soft_intake;
     let (mut map, sym) = first_map(size, exact, (rgb, source_alpha), &mut faces, &mut pal);
     sw.mark("build_map");
-    let (n_edges, n_faces) = (map.edges.len(), map.n_labels);
-    progress::note(|| format!("{n_edges} boundaries between {n_faces} faces"));
+    progress::note(|| {
+        format!(
+            "{} boundaries between {} faces",
+            map.edges.len(),
+            map.n_labels
+        )
+    });
     let face_model: Vec<gradient::FillModel> = faces.fill.iter().map(|f| f.model.clone()).collect();
     let alpha_pair = source_alpha.zip(faces.alpha.as_deref());
     sw.mark("symmetry_detect");
@@ -781,18 +786,7 @@ pub(crate) fn finish_color_trace_alpha(
     // image: the palette saw only blends. Its boundary was then fitted against that
     // biased colour. Fix the model order first and solve the two together. Research only.
     #[cfg(feature = "research")]
-    let decode = if !opts.fast && inkvec_core::env::flag("INKVEC_DECODE") {
-        decode::decode_faces(
-            &mut map,
-            rgb,
-            &faces.labels,
-            &mut faces.fill,
-            gradient::bic_lambda(img.width * img.height),
-            opts.deadline.map(|_| decode::BUDGETED_MS),
-        )
-    } else {
-        None
-    };
+    let decode = decode::where_asked(&mut map, rgb, &mut faces, opts);
     sw.mark("decode");
     let face_rgb: Vec<[f32; 3]> = (faces.fill.iter())
         .map(|f| f.model.representative())

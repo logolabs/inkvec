@@ -84,7 +84,13 @@ pub struct Prices {
     pub slack: f64,
     /// The 128th part of the picture's shorter side, px.
     pub unit: f64,
+    /// The turn below which corners were asked to be drawn round ([`Prices::rounder`]), radians.
+    round_below: f64,
 }
+
+/// What a corner costs more that turns by next to nothing, where gentle ones were asked to be
+/// round, nats: three times what it takes to put a small arc in its place.
+const GENTLE: f64 = 40.0;
 
 impl Default for Prices {
     fn default() -> Self {
@@ -126,7 +132,38 @@ impl Prices {
             ],
             slack: 2.0,
             unit,
+            round_below: 0.0,
         }
+    }
+
+    /// The same where a curve costs `by` times as much, and lines are drawn instead the sooner.
+    pub fn with_curves(mut self, by: f64) -> Self {
+        for row in self.smooth.iter_mut().chain(&mut self.corner) {
+            row[Kind::Round as usize] *= by;
+            row[Kind::Cubic as usize] *= by;
+        }
+        self
+    }
+
+    /// The same where a corner that turns by less than `angle` radians costs more, the gentler it
+    /// is, so that it is drawn round wherever the areas allow it.
+    pub fn rounder(self, angle: f64) -> Self {
+        Self {
+            round_below: angle,
+            ..self
+        }
+    }
+
+    /// What a corner between two directions costs more for being a gentle one.
+    #[inline]
+    pub fn gentle(&self, from: f64, to: f64) -> f64 {
+        if self.round_below <= 0.0 {
+            return 0.0;
+        }
+        let whole = 2.0 * std::f64::consts::PI;
+        let turn = to - from;
+        let turn = (turn - whole * (turn / whole).round()).abs();
+        GENTLE * (1.0 - turn / self.round_below).max(0.0)
     }
 }
 
@@ -309,7 +346,14 @@ impl Prices {
                 let lean = self
                     .lean(before, *kind, smooth)
                     .map_or(0.0, |l| l[usize::from(!level)]);
-                self.joint(before, *kind, smooth) + lean + self.bent(*kind, shape)
+                let gentle = if smooth || k == 0 && !closed {
+                    0.0
+                } else {
+                    let p = &pieces[(k + n - 1) % n].3;
+                    let way = |v: Vec2| v.y.det_atan2(v.x);
+                    self.gentle(way(p[3] - p[2]), way(shape[1] - shape[0]))
+                };
+                self.joint(before, *kind, smooth) + lean + gentle + self.bent(*kind, shape)
             })
             .sum()
     }

@@ -155,6 +155,20 @@ pub fn trace_bilevel(img: &Rgba, opts: &TraceOptions) -> (Vec<Polyline>, Coverag
     (polys, field)
 }
 
+/// Whether each pixel of a picture is the average of what it covers, which is what a renderer
+/// makes, and no filter or codec has touched it since.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Exact {
+    /// It is not, or nobody looked.
+    #[default]
+    No,
+    /// It cannot be told. On a small, dense picture the drawing that would tell is itself wrong
+    /// wherever a pixel shows two colours, unless it is read as if they were averages.
+    Perhaps,
+    /// It is.
+    Yes,
+}
+
 /// Scores the sixteen sub-squares (four to a side, row by row) of some pixels for one ink, the
 /// highest for where it most likely lies. It is given the picture's size, the ink's share of
 /// every pixel, how far every pixel is from the ink's colour (premultiplied red, green, blue
@@ -207,10 +221,9 @@ pub struct ColorOptions {
     pub undone: bool,
     /// Where they were, how far off its colours may still be.
     pub codec_noise: Option<std::sync::Arc<CodecNoise>>,
-    /// Each pixel is known to be the average of what it covers, which is what a renderer
-    /// makes, and no filter or codec has touched it since. Then Quality also looks for shapes
+    /// Whether each pixel is the average of what it covers. Then Quality also looks for shapes
     /// finer than a pixel ([`fine`]); of anything else it would take the marks for shapes.
-    pub exact_pixels: bool,
+    pub exact_pixels: Exact,
     /// Says where inside a pixel each ink lies when shapes finer than a pixel are looked for;
     /// `None` is the plain enlargement.
     pub subpixel: Option<Subpixel>,
@@ -249,7 +262,7 @@ impl Default for ColorOptions {
             restored: false,
             undone: false,
             codec_noise: None,
-            exact_pixels: false,
+            exact_pixels: Exact::No,
             subpixel: None,
             min_region: 4,
             fast: false,
@@ -632,7 +645,7 @@ pub fn trace_color_from_labels(
 /// With transparency, a face without an opacity of its own is given its ink's.
 fn first_map(
     (w, h): (usize, usize),
-    (exact, subpixel): (bool, Option<Subpixel>),
+    (exact, subpixel): (Exact, Option<Subpixel>),
     (rgb, alpha): (&[[f32; 3]], Option<&[f32]>),
     faces: &mut Faces,
     pal: &mut Palette,
@@ -641,8 +654,9 @@ fn first_map(
         let opacity = |&c: &usize| pal.alpha.get(c).copied().unwrap_or(1.0);
         faces.alpha = Some(faces.color.iter().map(opacity).collect());
     }
-    if exact {
-        if let Some((map, sym)) = fine::shapes((w, h), (rgb, alpha), faces, pal, subpixel) {
+    if let Some(speck) = fine::speck(exact) {
+        if let Some((map, sym)) = fine::shapes((w, h), (rgb, alpha), faces, pal, (speck, subpixel))
+        {
             return (map, Some(sym));
         }
     }
@@ -746,7 +760,11 @@ pub(crate) fn finish_color_trace_alpha(
     progress::begin("build_map");
 
     let size = (img.width, img.height);
-    let exact = opts.exact_pixels && !opts.fast && !soft_intake;
+    let exact = if opts.fast || soft_intake {
+        Exact::No
+    } else {
+        opts.exact_pixels
+    };
     let exact = (exact, opts.subpixel);
     let (mut map, sym) = first_map(size, exact, (rgb, source_alpha), &mut faces, &mut pal);
     sw.mark("build_map");

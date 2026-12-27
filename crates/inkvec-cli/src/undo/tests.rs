@@ -240,7 +240,10 @@ fn a_resized_drawing_comes_back() {
             [TraceMode::Fast, TraceMode::Quality],
             "{name}"
         );
-        assert!(args.exact_pixels && !args.undone, "that is for a JPEG");
+        assert!(
+            args.exact_pixels == Exact::Yes && !args.undone,
+            "that is for a JPEG"
+        );
         let (was, is) = (apart(&img, &exact), apart(&back, &exact));
         assert!(is < 0.25 * was && is < 0.3, "{name}: {was} to {is} levels");
     }
@@ -254,7 +257,7 @@ fn what_was_not_done_is_not_undone() {
     let none = |_: Rgba, _: &Args| -> Result<String, ()> { panic!("traced") };
     let args = Args::default();
     let out = undone(&exact, &args, |_, a| a, none, |s| s);
-    assert!(matches!(out, Ok(Outcome::AsItCame { exact: true })));
+    assert!(matches!(out, Ok(Outcome::AsItCame { exact: Exact::Yes })));
     assert!(matches!(look(&exact, DRAWING, None), Look::Exact));
 
     // A page without the drawing: every pixel of the picture disagrees with it.
@@ -263,9 +266,24 @@ fn what_was_not_done_is_not_undone() {
     assert!(matches!(look(&img, page, None), Look::Unclear));
     let blank = |_: Rgba, _: &Args| Ok::<_, ()>(page.to_string());
     let out = undone(&img, &args, |_, a| a, blank, |s| s).unwrap();
+    let perhaps = Exact::Perhaps;
+    assert!(
+        matches!(out, Outcome::AsItCame { exact } if exact == perhaps),
+        "a small picture is read once more, for shapes finer than a pixel"
+    );
+    let row = |r: &[[f32; 4]]| [r, r].concat();
+    let rows: Vec<_> = (img.data.as_chunks::<4>().0.chunks(SIDE))
+        .flat_map(row)
+        .collect();
+    let four = Rgba {
+        width: 2 * SIDE,
+        height: 2 * SIDE,
+        data: [&rows[..], &rows[..]].concat().into_flattened(),
+    };
+    let out = undone(&four, &args, |_, a| a, blank, |s| s).unwrap();
     assert!(
         matches!(out, Outcome::Traced(_)),
-        "the full trace is used, not made again"
+        "a larger one is not: the full trace is used, not made again"
     );
 }
 
@@ -294,7 +312,7 @@ fn edges_are_as_wide_as_the_filter() {
     );
     let trace = |_: Rgba, _: &Args| Ok::<_, ()>(DRAWING.to_string());
     let out = undone(&jagged, &Args::default(), |_, a| a, trace, |s| s).unwrap();
-    assert!(matches!(out, Outcome::AsItCame { exact: false }));
+    assert!(matches!(out, Outcome::AsItCame { exact: Exact::No }));
 }
 
 /// The solver of small systems finds the best point of the triangle: no point of a fine grid

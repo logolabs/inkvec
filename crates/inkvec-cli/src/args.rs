@@ -173,9 +173,9 @@ pub struct Args {
     /// Set by [`crate::undo`], never on the command line: how far off the colours of a picture
     /// may still be that was a JPEG (see `inkvec_trace::ColorOptions::codec_noise`).
     pub codec_noise: Option<std::sync::Arc<inkvec_trace::CodecNoise>>,
-    /// Set by [`crate::undo`], never on the command line: the pixels are what a renderer
+    /// Set by [`crate::undo`], never on the command line: whether the pixels are what a renderer
     /// makes, or were put back to that (see `inkvec_trace::ColorOptions::exact_pixels`).
-    pub exact_pixels: bool,
+    pub exact_pixels: inkvec_trace::Exact,
     /// Set by the intake, never on the command line: how many pixels of the raster, to a side,
     /// one pixel of the drawing was spread over, in a picture that was enlarged and is traced as
     /// it is. `precision` was multiplied by it.
@@ -336,7 +336,7 @@ impl Default for Args {
             restored: false,
             undone: false,
             codec_noise: None,
-            exact_pixels: false,
+            exact_pixels: inkvec_trace::Exact::No,
             enlarged: 1.0,
             surplus: 1.0,
             draft: false,

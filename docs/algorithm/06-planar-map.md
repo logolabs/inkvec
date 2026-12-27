@@ -292,6 +292,15 @@ holds a visible share of a colour the labels have nowhere around it, the map is 
 
 Nothing can be made up: a pixel keeps exactly the amount of every ink it shows.
 
+A shape found this way must be worth a pixel, or it goes to its neighbour. Smaller ones are not shapes
+but dithering: crumbs that only average to the right colour. On about one small picture in six (64 px
+and less) nobody can tell whether a filter has run over the pixels (`Exact::Perhaps`). The map is built
+this way there too, but a shape must be worth two pixels, because the marks of a filter are laid out as
+crumbs. On the 43 of 186 icons at 48 px where that happened after a bicubic filter, visible flaws went
+from 3,143 to 2,126 and the typical error fell by 26 % (22 icons closer to the artist's file, 2 further).
+In every other one of them, patches smaller than four pixels of a 128 px picture went from 100 to 62; the
+artists drew 47.
+
 **`--subpixel-net`** (off by default) has a small network rank the sub-squares in step 2
 (`crates/inkvec-subpixel`: seven residual convolutions, 35,872 weights, 37 kB, built in, plain
 arithmetic in a fixed order). How many sub-squares an ink gets is still what the pixel shows. On icons

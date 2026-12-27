@@ -51,11 +51,23 @@ fn picture(inks: &[Rgb], colour_at: impl Fn(f64, f64) -> Rgb) -> (Vec<Rgb>, Face
 }
 
 /// The faces after the search, their map and its symmetry.
-fn found(
+fn found(made: (Vec<Rgb>, Faces, Palette)) -> (PlanarMap, Symmetry, Faces, Palette) {
+    found_from(CELLS, made)
+}
+
+/// As [`found`], with shapes of at least `least` sub-squares.
+fn found_from(
+    least: usize,
     (rgb, mut faces, mut pal): (Vec<Rgb>, Faces, Palette),
 ) -> (PlanarMap, Symmetry, Faces, Palette) {
-    let (map, sym) = shapes((SIDE, SIDE), (&rgb, None), &mut faces, &mut pal, None)
-        .expect("something is missing");
+    let (map, sym) = shapes(
+        (SIDE, SIDE),
+        (&rgb, None),
+        &mut faces,
+        &mut pal,
+        (least, None),
+    )
+    .expect("something is missing");
     assert_eq!(map.n_labels, faces.color.len());
     (map, sym, faces, pal)
 }
@@ -138,7 +150,14 @@ fn what_the_labels_tell_in_full_is_left_alone() {
     };
     let (rgb, mut faces, mut pal) = picture(&[PAGE, SKIN], whole);
     let was = faces.labels.clone();
-    assert!(shapes((SIDE, SIDE), (&rgb, None), &mut faces, &mut pal, None).is_none());
+    assert!(shapes(
+        (SIDE, SIDE),
+        (&rgb, None),
+        &mut faces,
+        &mut pal,
+        (CELLS, None)
+    )
+    .is_none());
     assert_eq!(
         (faces.labels, faces.color.len(), pal.rgb.len()),
         (was, 2, 2)
@@ -313,4 +332,30 @@ fn a_bad_adviser_changes_no_amounts() {
         moved += (0..CELLS).filter(|&c| a.ink(c) != b.ink(c)).count();
     }
     assert!(moved > 100, "it was asked: {moved}");
+}
+
+/// Where the pixels may carry marks of a filter, a crumb of a pixel's worth is not a shape: many of
+/// them would only average to the right colour, as dithering does. A gap between two fingers is
+/// one still.
+#[test]
+fn crumbs_are_no_shapes_where_the_pixels_may_be_filtered() {
+    let drawn = |x: f64, y: f64| {
+        let crumb = (x - 18.0).abs() < 0.56 && (y - 5.5).abs() < 0.56;
+        let gap = (x - 10.5).abs() < 0.25 && y > 9.0 && y < 19.0;
+        let hand = (4.0..16.0).contains(&x) && (9.0..19.0).contains(&y);
+        if crumb || (hand && !gap) {
+            SKIN
+        } else {
+            PAGE
+        }
+    };
+    let faces = |exact: Exact| {
+        let made = picture(&[PAGE, SKIN], drawn);
+        found_from(speck(exact).expect("looked at"), made).2.color
+    };
+    let (yes, perhaps) = (faces(Exact::Yes), faces(Exact::Perhaps));
+    let skins = |of: &[usize]| of.iter().filter(|&&k| k == 1).count();
+    assert_eq!(skins(&yes), 3, "two fingers and the crumb: {yes:?}");
+    assert_eq!(skins(&perhaps), 2, "two fingers: {perhaps:?}");
+    assert!(speck(Exact::No).is_none());
 }

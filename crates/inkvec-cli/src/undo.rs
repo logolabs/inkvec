@@ -38,7 +38,7 @@ mod render;
 
 use crate::args::{Args, TraceMode};
 use inkvec_sr::Mode;
-use inkvec_trace::{CodecNoise, Rgba};
+use inkvec_trace::{CodecNoise, Exact, Rgba};
 use jpeg::{brightness, Codec};
 use render::{Px, Sampled, FILTERS};
 use std::sync::Arc;
@@ -70,6 +70,10 @@ const ROUNDED: f64 = 1.5;
 /// And a repaired picture is exact if this part of them is.
 const MENDED: f64 = 0.6;
 
+/// The most pixels of a picture that is traced in full a second time because the first could not
+/// tell. Larger ones are seldom so dense, and it would double their time.
+const AGAIN: usize = 128 * 128;
+
 /// How much of each filter a picture went through.
 type Amounts = [f64; FILTERS];
 
@@ -87,7 +91,7 @@ enum Look {
 /// What became of a picture that something may have been done to.
 pub(crate) enum Outcome<T> {
     /// Nothing was done to it that is known here; and if it is `exact`, nothing at all.
-    AsItCame { exact: bool },
+    AsItCame { exact: Exact },
     /// Something may have been done to it, but nothing that is known here, and to find out it
     /// was traced already.
     Traced(T),
@@ -107,7 +111,9 @@ pub(crate) enum Outcome<T> {
 /// picture as it came is asked instead: were nothing found, it would be needed anyway.
 ///
 /// A picture that nothing was done to is one in which shapes finer than a pixel can be looked
-/// for (`inkvec_trace::ColorOptions::exact_pixels`).
+/// for (`inkvec_trace::ColorOptions::exact_pixels`). They are looked for too, with more care, where
+/// neither the quick nor the full trace can tell: those are small and dense pictures, and it is
+/// the thin shapes the traces lack that make them unfit to tell.
 pub(crate) fn undone<T, E>(
     img: &Rgba,
     args: &Args,
@@ -123,21 +129,21 @@ pub(crate) fn undone<T, E>(
     match codec {
         Some(_) => wide = 1.0,
         // Damage of a kind that is not known here.
-        None if args.lossy == Mode::On => return Ok(Outcome::AsItCame { exact: false }),
+        None if args.lossy == Mode::On => return Ok(Outcome::AsItCame { exact: Exact::No }),
         None => {}
     }
-    let as_it_came = |exact: bool| Outcome::AsItCame {
-        exact: exact && bare <= BARE,
+    let as_it_came = |exact: Exact| Outcome::AsItCame {
+        exact: if bare <= BARE { exact } else { Exact::No },
     };
     if wide <= WIDE {
-        return Ok(as_it_came(true));
+        return Ok(as_it_came(Exact::Yes));
     }
     let mut sw = inkvec_trace::Stopwatch::start();
     let repaired = |img: Rgba, exact_pixels: bool, noise: Option<CodecNoise>| {
         let args = Args {
             undone: codec.is_some(),
             codec_noise: noise.map(Arc::new),
-            exact_pixels,
+            exact_pixels: if exact_pixels { Exact::Yes } else { Exact::No },
             ..args.clone()
         };
         let what = if codec.is_some() {
@@ -167,8 +173,8 @@ pub(crate) fn undone<T, E>(
             sw.mark("undo");
             Ok(match second {
                 Look::Damaged(second, exact, _) => repaired(second, exact, None),
-                Look::Exact => as_it_came(true),
-                Look::Unclear => as_it_came(false),
+                Look::Exact => as_it_came(Exact::Yes),
+                Look::Unclear => as_it_came(Exact::Perhaps),
             })
         }
         Look::Unclear if codec.is_none() && wide > SURELY_WIDE => {
@@ -177,11 +183,17 @@ pub(crate) fn undone<T, E>(
             sw.mark("undo");
             Ok(match first {
                 Look::Damaged(first, exact, _) => repaired(first, exact, None),
-                Look::Exact if bare <= BARE => as_it_came(true),
+                // Traced already, but not as what it is, or may be.
+                Look::Exact if bare <= BARE => as_it_came(Exact::Yes),
+                Look::Unclear if bare <= BARE && img.width * img.height <= AGAIN => {
+                    as_it_came(Exact::Perhaps)
+                }
                 _ => Outcome::Traced(drawing),
             })
         }
-        Look::Exact | Look::Unclear => Ok(as_it_came(codec.is_none())),
+        _ if codec.is_some() => Ok(as_it_came(Exact::No)),
+        Look::Exact => Ok(as_it_came(Exact::Yes)),
+        Look::Unclear => Ok(as_it_came(Exact::Perhaps)),
     }
 }
 

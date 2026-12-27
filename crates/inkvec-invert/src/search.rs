@@ -101,18 +101,33 @@ struct Arrival {
 }
 
 /// How many ways of getting to one cut are kept.
-const KEEP: usize = 8;
+const KEEP: usize = 4;
 
-/// How much dearer than the cheapest a way may be and still be kept, nats: more than any joint
-/// can make up for.
-const HOPE: f64 = 16.0;
+/// How much dearer than the cheapest a way may be and still be kept, nats: more than joints make
+/// up for.
+const HOPE: f64 = 8.0;
+
+/// What an arc has to pay before a cubic from the same cut is looked for, nats: a cubic pays less,
+/// but costs that much more at least.
+const WAIT: f64 = 3.0;
 
 /// The pieces still being run on from a cut.
 struct Live {
     a: usize,
     line: Option<LineRun>,
     round: Option<ArcRun>,
-    cubic: Option<CubicRun>,
+    cubic: Cubic,
+    /// What a line, an arc and a cubic from there paid when last looked at. More cells only add to
+    /// that.
+    paid: [f64; 3],
+}
+
+/// The cubic that starts at a cut.
+enum Cubic {
+    /// Not yet looked for: the arc from the same cut still pays next to nothing, and costs less.
+    Waits,
+    Runs(CubicRun),
+    Over,
 }
 
 impl Live {
@@ -121,13 +136,22 @@ impl Live {
             a,
             line: Some(LineRun::new(a)),
             round: Some(ArcRun::new(cells, a)),
-            cubic: Some(CubicRun::new(cells, a)),
+            cubic: Cubic::Waits,
+            paid: [0.0; 3],
         }
     }
 
-    /// Run a piece on to cut `b`. It need not be exact if it would cost more than `enough`, and is
-    /// given up if it does.
-    fn on(&mut self, cells: &Cells, kind: Kind, b: usize, enough: f64) -> Option<Fit> {
+    /// Run a piece on to cut `b`. It need not be exact if it would pay more than `enough`, and is
+    /// given up if it does; one that pays more than `most` is of no use at this cut. `round` is the
+    /// arc from the same cut.
+    fn on(
+        &mut self,
+        cells: &Cells,
+        kind: Kind,
+        b: usize,
+        (enough, most): (f64, f64),
+        round: Option<&Fit>,
+    ) -> Option<Fit> {
         let fit = match kind {
             Kind::Line => {
                 let l = self.line.as_mut()?;
@@ -141,13 +165,31 @@ impl Live {
                 c.fit(cells)
             }
             Kind::Cubic => {
-                let c = self.cubic.as_mut()?;
-                if b > self.a + 1 {
-                    c.grow(cells);
+                match (&mut self.cubic, round) {
+                    (Cubic::Over, _) => return None,
+                    (Cubic::Runs(c), _) => c.grow(cells),
+                    (Cubic::Waits, Some(f)) if f.misfit < WAIT => return None,
+                    (Cubic::Waits, Some(f)) => {
+                        self.cubic = Cubic::Runs(CubicRun::along(cells, self.a, b, &f.shape));
+                    }
+                    (Cubic::Waits, None) => {
+                        let mut c = CubicRun::new(cells, self.a);
+                        (self.a + 1..b).for_each(|_| c.grow(cells));
+                        self.cubic = Cubic::Runs(c);
+                    }
                 }
+                if self.paid[kind as usize] > most {
+                    return None;
+                }
+                let Cubic::Runs(c) = &mut self.cubic else {
+                    return None;
+                };
                 c.fit(cells, enough)
             }
         };
+        if let Some(f) = &fit {
+            self.paid[kind as usize] = f.misfit;
+        }
         let dead = match &fit {
             Some(f) => f.misfit > enough,
             // A curve that cannot be held to its cells is no better on more of them.
@@ -157,7 +199,7 @@ impl Live {
             match kind {
                 Kind::Line => self.line = None,
                 Kind::Round => self.round = None,
-                Kind::Cubic => self.cubic = None,
+                Kind::Cubic => self.cubic = Cubic::Over,
             }
             return None;
         }
@@ -165,7 +207,7 @@ impl Live {
     }
 
     fn over(&self) -> bool {
-        self.line.is_none() && self.round.is_none() && self.cubic.is_none()
+        self.line.is_none() && self.round.is_none() && matches!(self.cubic, Cubic::Over)
     }
 }
 
@@ -211,14 +253,19 @@ pub fn cheapest(
         let afresh = search.least(a) + cells.least(a) + prices.slack;
         let mut found: Vec<Arrival> = Vec::new();
         for run in &mut live {
+            let mut round = None;
             for kind in Kind::ALL {
                 let before = search.before(run.a, kind);
                 // As soon as this much is paid, a corner and a fresh piece would have done.
                 let enough = afresh + prices.range(kind, false).1 - before;
-                let Some(fit) = run.on(cells, kind, b, enough) else {
+                let least = found.iter().map(|x| x.cost).fold(f64::INFINITY, f64::min);
+                let pays = (enough, least + HOPE - before);
+                let Some(fit) = run.on(cells, kind, b, pays, round.as_ref()) else {
                     continue;
                 };
-                let least = found.iter().map(|x| x.cost).fold(f64::INFINITY, f64::min);
+                if kind == Kind::Round {
+                    round = Some(fit);
+                }
                 if before + fit.misfit > least + HOPE {
                     continue;
                 }
@@ -275,7 +322,7 @@ pub fn along(
         let mut run = Live::new(cells, a);
         let mut fit = None;
         for q in a + 1..=b {
-            fit = run.on(cells, kind, q, f64::INFINITY);
+            fit = run.on(cells, kind, q, (f64::INFINITY, f64::INFINITY), None);
         }
         let fit = fit?;
         let x = search.join(a, b, kind, &fit)?;

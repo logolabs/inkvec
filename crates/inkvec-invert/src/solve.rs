@@ -119,6 +119,14 @@ pub struct Whole {
 /// The length below which an arc or a cubic has shrunk to nothing, px.
 const GONE: f64 = 0.1;
 
+/// The most a piece that has shrunk to nothing may turn for its neighbours to run on into each
+/// other without it, radians.
+const ASIDE: f64 = 0.2;
+
+/// The turn between two pieces that shows their joint cannot be kept smooth, radians: five times
+/// what it is doubted by when that is asked.
+const BENT: f64 = 0.05;
+
 /// How a point or a direction answers to the unknowns: which, and by how much.
 type Lever = Vec<(usize, Vec2)>;
 
@@ -315,7 +323,10 @@ impl Whole {
         }
         let (before, after) = ((k + n - 1) % n, (k + 1) % n);
         let (p, q) = (self.nodes[k], self.nodes[self.next(k)]);
-        let smooth = p.smooth && q.smooth && !(self.is_line(before) && self.is_line(after));
+        // Where it turned, its neighbours meet in a corner.
+        let turned = turns(&self.shapes()[k].3).abs() > ASIDE;
+        let lines = self.is_line(before) && self.is_line(after);
+        let smooth = p.smooth && q.smooth && !turned && !lines;
         let mut at = Point::new(0.5 * (p.at.x + q.at.x), 0.5 * (p.at.y + q.at.y));
         // A line along an axis keeps its height.
         for (mut node, beside) in [(p, before), (q, after)] {
@@ -325,14 +336,9 @@ impl Whole {
         }
         let ((s1, c1), (s2, c2)) = (p.angle.det_sin_cos(), q.angle.det_sin_cos());
         let mut out = self.clone();
-        for (piece, side, sign) in [(before, 1, -1.0), (after, 0, 1.0)] {
-            if let Body::Cubic(h) = &mut out.pieces[piece] {
-                if let (Handle::Along(_), false) = (h[side], smooth) {
-                    let shape = self.parts(piece, &self.places())[0].0;
-                    let (tip, end) = [(shape[1], shape[0]), (shape[2], shape[3])][side];
-                    h[side] = Handle::Free(scale(tip - end, sign));
-                }
-            }
+        if !smooth {
+            out.pieces[before] = self.freed(before, 1);
+            out.pieces[after] = self.freed(after, 0);
         }
         out.nodes[self.next(k)] = Node {
             at,
@@ -371,6 +377,46 @@ impl Whole {
             _ => (firsts[k] - 1, 1.0),
         };
         Some((out, crossings.iter().map(moved).collect()))
+    }
+
+    /// A piece whose handle at that end is no longer held to the direction of a joint.
+    fn freed(&self, piece: usize, side: usize) -> Body {
+        let mut body = self.pieces[piece];
+        if let Body::Cubic(h) = &mut body {
+            if let Handle::Along(_) = h[side] {
+                let p = self.parts(piece, &self.places())[0].0;
+                h[side] = Handle::Free([p[1] - p[0], p[3] - p[2]][side]);
+            }
+        }
+        body
+    }
+
+    /// Let the smooth joints be corners at which an arc runs off by more than `by` from its
+    /// neighbour, radians. Returns whether there were any.
+    fn let_go(&mut self, by: f64) -> bool {
+        let places = self.places();
+        let ends = |k: usize| [(k, false), (self.next(k), true)].map(|(j, end)| (k, j, end));
+        let mut bent: Vec<usize> = (0..self.pieces.len())
+            .filter(|&k| matches!(self.pieces[k], Body::Round(..)))
+            .flat_map(ends)
+            .filter(|&(k, j, end)| {
+                self.nodes[j].smooth && self.leader(j) != Some((k, end)) && {
+                    let (d, v) = (self.direction(j, &places).0, self.runs(k, end, &places).0);
+                    turn(d.y.det_atan2(d.x), v.y.det_atan2(v.x)).abs() > by
+                }
+            })
+            .map(|x| x.1)
+            .collect();
+        bent.dedup();
+        for &j in &bent {
+            for (k, side) in [(self.piece_before(j), 1), (self.piece_after(j), 0)] {
+                if let Some(k) = k {
+                    self.pieces[k] = self.freed(k, side);
+                }
+            }
+            (self.nodes[j].smooth, self.nodes[j].level) = (false, false);
+        }
+        !bent.is_empty()
     }
 
     /// The shortest arc or cubic, if it is no longer than `long`.
@@ -789,6 +835,9 @@ pub fn settle(whole: &mut Whole, cells: &Cells, lay: &Lay, crossings: &[Crossing
     {
         *whole = less;
         crossings = descend(whole, cells, all, there, &GRIPS[1])?.crossings;
+    }
+    if whole.let_go(BENT) {
+        crossings = descend(whole, cells, all, crossings, &GRIPS[1])?.crossings;
     }
     descend(whole, cells, all, crossings, &GRIPS[2])
 }

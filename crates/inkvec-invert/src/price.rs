@@ -124,7 +124,7 @@ impl Prices {
                 [-1.70 - more, 3.46],
                 [-1.22 - more, 0.96],
             ],
-            slack: 6.0,
+            slack: 2.0,
             unit,
         }
     }

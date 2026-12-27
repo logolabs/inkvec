@@ -206,6 +206,9 @@ type Six = [f64; 6];
 /// px.
 const TRUST: f64 = 0.03;
 
+/// How much a step may still gain for it to be the last, nats: next to a price that is nothing.
+const SETTLED: f64 = 0.3;
+
 impl CubicRun {
     /// A run of one cell, from cut `a`.
     pub fn new(cells: &Cells, a: usize) -> Self {
@@ -427,7 +430,7 @@ impl CubicRun {
             let step = solve(&l, &g);
             let gain = 0.5 * dot(&step, &g);
             let far = step.iter().fold(0.0f64, |m, s| m.max(s.abs()));
-            let done = far < TRUST || gain < 0.02 || round == 7;
+            let done = far < TRUST || gain < SETTLED || round == 7;
             self.l = l;
             if done && cost <= last + 1.0 {
                 let left = (cost - gain).max(0.0);

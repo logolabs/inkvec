@@ -178,6 +178,10 @@ const STEEP: f64 = 0.42;
 /// of a tip.
 const TIP: usize = 6;
 
+/// How far apart the two sides of a tip are at most where they lie in neighbouring pixels, px, and
+/// how far round the tip it is from the one to the other.
+const NARROW: (f64, f64) = (1.2, 4.0);
+
 /// The doubt of a passage whose pixel holds another one too, where that was not read, px².
 const SHARED: f64 = 0.1;
 
@@ -808,6 +812,22 @@ fn share(way: &Way, sigma: &[f64], all: &mut [Crossing]) {
                     let other = if all[p].read { q } else { p };
                     all[other].doubt2 = 0.0;
                 }
+            }
+        }
+    }
+    // The two sides may also lie in pixels side by side.
+    for p in 0..if count > 4 * TIP { count } else { 0 } {
+        for q in p + 2..=p + TIP {
+            if q >= count && !way.closed {
+                break;
+            }
+            let (from, to) = (&all[p], &all[q % count]);
+            if (to.along - from.along).rem_euclid(total) > NARROW.1 {
+                break;
+            }
+            let back = from.cut.along.dot(to.cut.along) < -0.8;
+            if back && from.cut.at.dist(to.cut.at) < NARROW.0 {
+                (p + 1..q).for_each(|c| all[c % count].keep = false);
             }
         }
     }

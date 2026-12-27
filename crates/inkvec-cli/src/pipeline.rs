@@ -765,7 +765,7 @@ fn fit_boundaries(
 ) -> Fits {
     let structural = cfg!(feature = "research") && inkvec_core::env::flag("INKVEC_STRUCTURAL");
     let need_polys = !fast || args.editability || structural;
-    let polys: Vec<inkvec_core::Polyline> = if need_polys {
+    let mut polys: Vec<inkvec_core::Polyline> = if need_polys {
         let s_content = content_scale(img, args);
         map.edges
             .iter()
@@ -803,6 +803,9 @@ fn fit_boundaries(
         areas::Areas::new(map, solved, symmetry, known)
     });
     let areas = areas.as_ref();
+    if let Some(a) = areas {
+        a.move_ends(&mut polys);
+    }
     let results: Vec<(FittedPath, Option<PrimitiveFit>)> = if fast {
         fast::fit(args, map, face_fill)
     } else {

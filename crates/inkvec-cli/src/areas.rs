@@ -96,6 +96,34 @@ impl Voice {
         }
         w
     }
+
+    /// The certainty of the place alone, but for what `own` says of it.
+    fn place(&self, own: [f64; 2]) -> [[f64; 3]; 3] {
+        let e = STEADY * STEADY;
+        let s = &self.spread;
+        let (a, b, c) = (s[0][0] + e, s[0][1], s[1][1] + e);
+        let det = a * c - b * b;
+        [
+            [(c / det - own[0]).max(0.0), -b / det, 0.0],
+            [-b / det, (a / det - own[1]).max(0.0), 0.0],
+            [0.0; 3],
+        ]
+    }
+
+    /// [`Voice::sure`] and [`Voice::place`], if the outlines miss each other by `apart2` px²,
+    /// squared.
+    fn loosened(&self, own: [f64; 2], apart2: f64) -> [[[f64; 3]; 3]; 2] {
+        [self.sure(own), self.place(own)].map(|w| {
+            // (W⁻¹ + T)⁻¹ = (1 + W·T)⁻¹·W, as nothing may be known along the outline.
+            let mut m = [[0.0; 3]; 3];
+            for i in 0..3 {
+                m[i][i] = 1.0;
+                (0..2).for_each(|j| m[i][j] += apart2 * w[i][j]);
+            }
+            let m = inverse3(&m);
+            [0, 1, 2].map(|i| [0, 1, 2].map(|j| (0..3).map(|k| m[i][k] * w[k][j]).sum()))
+        })
+    }
 }
 
 /// The least doubt that is reckoned with, px and radians.
@@ -107,6 +135,13 @@ const STEADY: f64 = 1e-5;
 /// angle. Two that bend by `d ± s` radians are taken to run on when `d²/2s²` is less than
 /// `ln(RUNS_ON / s)`.
 const RUNS_ON: f64 = 5.0;
+
+/// The least that outlines which do not meet in one point are apart, px.
+const CLOSE: f64 = 0.01;
+
+/// What each voice at a junction may disagree by before they are taken not to meet in one point,
+/// nats: √8 = 2.8 times its doubt.
+const QUARREL: f64 = 4.0;
 
 /// How much likelier a direction along an axis is where two curves run on into one another, nats.
 const AXIS: f64 = 2.2;
@@ -142,18 +177,6 @@ impl Said {
     }
 }
 
-/// The certainty of the place alone.
-fn of_place(spread: &[[f64; 3]; 3], own: [f64; 2]) -> [[f64; 3]; 3] {
-    let e = STEADY * STEADY;
-    let (a, b, c) = (spread[0][0] + e, spread[0][1], spread[1][1] + e);
-    let det = a * c - b * b;
-    [
-        [(c / det - own[0]).max(0.0), -b / det, 0.0],
-        [-b / det, (a / det - own[1]).max(0.0), 0.0],
-        [0.0; 3],
-    ]
-}
-
 /// The inverse of a symmetric matrix with a positive diagonal.
 fn inverse3(m: &[[f64; 3]; 3]) -> [[f64; 3]; 3] {
     let co = |i: usize, j: usize| {
@@ -174,16 +197,33 @@ fn turn(a: f64, b: f64) -> f64 {
 /// How the voices at a junction agree best: where it is, seen from the solve's, and which two of
 /// them run on into one another, if any, with the direction in which the first leaves. `own` is
 /// how sure the solve is.
+///
+/// They need not meet in one point. A sliver that is let in between two shapes goes on for
+/// pixels beyond where anything of it is seen, and the three outlines pass there side by side:
+/// drawn on until they met, they would do so far away. So it is asked first how far apart they
+/// are, as much as makes their disagreement what chance allows, and each is believed to within
+/// that.
 fn settle(voices: &[Voice], own: [f64; 2]) -> ([f64; 2], Option<(usize, usize, f64)>) {
     let solve = [[own[0], 0.0, 0.0], [0.0, own[1], 0.0], [0.0; 3]];
-    let mut apart = Said::default();
-    apart.add(&solve, [0.0; 3]);
-    for v in voices {
-        apart.add(&of_place(&v.spread, own), v.says);
+    let apart = |sure: &[[[[f64; 3]; 3]; 2]]| {
+        let mut all = Said::default();
+        all.add(&solve, [0.0; 3]);
+        for (v, w) in voices.iter().zip(sure) {
+            all.add(&w[1], v.says);
+        }
+        // Nothing is said of a direction.
+        all.sure[2][2] = 1.0;
+        all.agreed()
+    };
+    let at = |d: f64| -> Vec<_> { voices.iter().map(|v| v.loosened(own, d * d)).collect() };
+    let mut sure = at(0.0);
+    let (mut place, mut cost, _) = apart(&sure);
+    let mut wide = CLOSE;
+    while cost > QUARREL * voices.len() as f64 && wide < 1.0 {
+        sure = at(wide);
+        (place, cost, _) = apart(&sure);
+        wide *= 1.5;
     }
-    // Nothing is said of a direction.
-    apart.sure[2][2] = 1.0;
-    let (place, cost, _) = apart.agreed();
     let mut best = (0.0, [place[0], place[1]], None);
     for i in (0..voices.len()).filter(|&i| voices[i].of.is_some()) {
         for j in (0..i).filter(|&j| voices[j].of.is_some()) {
@@ -193,7 +233,7 @@ fn settle(voices: &[Voice], own: [f64; 2]) -> ([f64; 2], Option<(usize, usize, f
             let mut all = Said::default();
             all.add(&solve, [0.0; 3]);
             let mut loose = 0.0;
-            for (k, v) in voices.iter().enumerate() {
+            for (k, (v, w)) in voices.iter().zip(&sure).enumerate() {
                 let near = |of: usize| turn(voices[of].says[2], v.says[2]).abs();
                 let with = if k == i || v.of.is_none() && near(i) < SAME_WAY.min(near(j)) {
                     Some(turn(a, v.says[2]))
@@ -204,13 +244,12 @@ fn settle(voices: &[Voice], own: [f64; 2]) -> ([f64; 2], Option<(usize, usize, f
                 };
                 match with {
                     Some(d) => {
-                        let w = v.sure(own);
                         if k == i || k == j {
-                            loose += 1.0 / w[2][2];
+                            loose += 1.0 / w[0][2][2];
                         }
-                        all.add(&w, [v.says[0], v.says[1], d]);
+                        all.add(&w[0], [v.says[0], v.says[1], d]);
                     }
-                    None => all.add(&of_place(&v.spread, own), v.says),
+                    None => all.add(&w[1], v.says),
                 }
             }
             if turn(a, b).abs() > 0.5 * PI {
@@ -296,6 +335,16 @@ impl<'a> Areas<'a> {
     /// Boundary `k`, or nothing when no drawing meets it.
     pub(crate) fn take(&self, k: usize) -> Option<FittedPath> {
         self.drawn[k].clone()
+    }
+
+    /// Let the measured boundaries end at the junctions, for whatever else is drawn from them.
+    pub(crate) fn move_ends(&self, polys: &mut [Polyline]) {
+        for (k, p) in polys.iter_mut().enumerate() {
+            if !p.closed && p.points.len() >= 2 && self.solved[k].points.len() >= 2 {
+                let last = p.points.len() - 1;
+                [p.points[0], p.points[last]] = self.ends(k);
+            }
+        }
     }
 
     /// Boundary `k` as it was measured, from junction to junction.

@@ -61,6 +61,10 @@ const SAME: f64 = 1.0;
 const APART: f64 = 8.0;
 /// How far a shading may stray from the fill it was given, in levels.
 const SHADE: f64 = 20.0;
+/// How far a pixel of a fading colour may be from the middle of the two beside it, twice, in levels:
+/// what rounding does to three pixels, and a little for the curve of the shading. 1.5 and 5 give the
+/// same shapes.
+const BEND: f64 = 3.0;
 /// Pixels a gradient's correction looks around itself.
 const REACH: isize = 5;
 /// The share of a pixel that must have been lost to the labels for the picture to be read
@@ -638,7 +642,7 @@ impl<'a> Reading<'a> {
     ///
     /// A shading fades out, and where it does the pixels beside one are off by as much as the
     /// pixel itself. So it goes on from pixel to pixel of a label for as long as it gets no
-    /// stronger. What is off by more than [`SHADE`] is no slip of a fill.
+    /// stronger. What is off by more than [`SHADE`] is no slip of a fill, unless it [fades](Self::fades).
     fn even(&mut self) {
         let off: Vec<f64> = (0..self.w * self.h)
             .into_par_iter()
@@ -649,7 +653,7 @@ impl<'a> Reading<'a> {
             })
             .collect();
         let flat = |p: usize| {
-            off[p] < SHADE
+            (off[p] < SHADE || self.fades(p))
                 && (self.around(p)).all(|q| far(less(self.pixel(q), self.pixel(p))) < 0.75 * off[p])
         };
         let mut found: Vec<usize> = (0..self.w * self.h)
@@ -675,6 +679,24 @@ impl<'a> Reading<'a> {
             self.cost[p] = 0.0;
             self.rms[p] = 0.0;
         }
+    }
+
+    /// Whether the colour changes at `p` as it does in a shading: from pixel to pixel by as much as
+    /// before. An edge does all of its change in the one pixel it crosses.
+    fn fades(&self, p: usize) -> bool {
+        let (x, y, w) = (p % self.w, p / self.w, self.w);
+        if x == 0 || y == 0 || x + 1 == w || y + 1 == self.h {
+            return false;
+        }
+        let mut steep = 0.0f64;
+        for d in [1, w - 1, w, w + 1] {
+            let (a, b, m) = (self.pixel(p - d), self.pixel(p + d), self.pixel(p));
+            if far(std::array::from_fn(|c| a[c] + b[c] - 2.0 * m[c])) > BEND {
+                return false;
+            }
+            steep = steep.max(far(less(a, b)));
+        }
+        steep > 2.0 * SAME
     }
 
     /// The colour of a run of equal pixels, if it is an ink of its own.

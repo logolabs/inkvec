@@ -188,6 +188,24 @@ impl Boundary {
         })
     }
 
+    /// Every `step`th point, with what a stroke solve reads of it: where it is, how far it is doubted
+    /// and whether it lies on the frame. There are no segments to walk in it.
+    pub(crate) fn thinned(&self, step: usize) -> Boundary {
+        fn every<T: Copy>(v: &[T], step: usize) -> Vec<T> {
+            v.iter().copied().step_by(step).collect()
+        }
+        Boundary {
+            pts: every(&self.pts, step),
+            sigma: every(&self.sigma, step),
+            next: Vec::new(),
+            prev: Vec::new(),
+            seg_n: Vec::new(),
+            pt_n: Vec::new(),
+            grid: SegGrid::new(&[], 1.0),
+            frame: every(&self.frame, step),
+        }
+    }
+
     /// Number of measured points (and of segments).
     pub(crate) fn len(&self) -> usize {
         self.pts.len()

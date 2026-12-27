@@ -188,22 +188,25 @@ fn a_thin_line_takes_the_ink_that_explains_it() {
     }
 }
 
-/// Where one ink passes into another slowly the shares are real, but there is no edge in the
-/// pixel for them to place: dealt out one by one they made a comb of the border.
+/// Where one ink passes into another slowly no pixel is a mixture, however far it is from its ink, and
+/// the labels stay as they are. Read as shares and dealt out one by one they made a comb of the border.
 #[test]
-fn a_soft_border_does_not_become_a_comb() {
-    let made = picture(&[PAGE, SKIN], |x, _| {
-        let t = ((x - 6.0) / 10.0).clamp(0.0, 1.0) as f32;
-        std::array::from_fn(|c| SKIN[c] + t * (PAGE[c] - SKIN[c]))
-    });
-    let (map, _, faces, _) = found(made);
-    assert_eq!(faces.color.len(), 2);
-    let border: f64 = (map.edges.iter())
-        .filter(|e| !on_frame(e))
-        .flat_map(|e| e.points.windows(2))
-        .map(|p| p[0].dist(p[1]))
-        .sum();
-    assert!(border < 1.02 * SIDE as f64, "{border} px of border");
+fn a_fade_is_no_mixture() {
+    for (from, over) in [(6.0, 10.0), (2.0, 16.0), (0.0, 24.0)] {
+        let (rgb, mut faces, mut pal) = picture(&[PAGE, SKIN], |x, _| {
+            let t = ((x - from) / over).clamp(0.0, 1.0) as f32;
+            std::array::from_fn(|c| SKIN[c] + t * (PAGE[c] - SKIN[c]))
+        });
+        let read = shapes(
+            (SIDE, SIDE),
+            (&rgb, None),
+            &mut faces,
+            &mut pal,
+            (CELLS, None),
+        );
+        assert!(read.is_none(), "a fade over {over} px");
+        assert_eq!(faces.color.len(), 2);
+    }
 }
 
 /// Two gaps, each the other's mirror image. The map has to be symmetric to the last digit,

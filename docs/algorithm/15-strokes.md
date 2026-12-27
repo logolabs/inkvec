@@ -79,7 +79,12 @@ the same currency the fitter uses — with a fidelity bound on top.
    every control point and the half-width against the boundary residual
    `r_p = (d(p, C) - h)/σ_p` (see the solve below), then up to `MAX_SPLITS` = 12
    (`refine.rs:858`) splits of the segment carrying the most residual, each kept only when
-   the description length falls.
+   the description length falls. Most readings lose, and fitting them well first took
+   half the time of the stroke stage on logos, so one boundary point in eight (`THIN`; from 384 points on) is asked
+   beforehand: if even those cannot be met within the decision's fidelity bound, meeting all of
+   them is hopeless and the reading ends there. A number then costs an eighth, too, so that it
+   buys the same. All 492 drawings compared (five icon families; 128 px, 512 px and JPEG) came
+   out byte for byte as before.
 7. **Merges** (`merge::merges`, `refine/merge.rs:91`). The splits run backwards: every
    joint of a centreline is offered the segments that could replace the two it joins
    (`joint`, `refine/merge.rs:362`) -- the line through their outer ends; an arc on
@@ -216,6 +221,7 @@ becomes one stroked rectangle (7), as the artist drew it.
 | `MAX_VARS` | 400 | `refine.rs:101` | |
 | `FLAT_TOL` | 0.02 px | `refine.rs:547` | chords stand in for segments only in the search |
 | `MAX_SPLITS`, `SCREEN_KAPPA` | 12, 0.25 | `refine.rs:858`, `refine.rs:872` | see `SCREEN_KAPPA`'s measurement |
+| `THIN`, `THIN_LEAST` | 8, 48 | `refine.rs` | no drawing of 492 changes |
 | `ROW_CAP` | 20 | `refine/normal.rs:88` | half-width plus two segments' variables |
 | `MITER_MIN_SEG`, `MITER_MAX_TURN_COS` | 0.5 px, -0.866 | `refine.rs:1067`, `refine.rs:1070` | renderers draw short or hairpin miters otherwise |
 | `MITER_LIMIT` | 4 | `join.rs:39` | SVG's default `stroke-miterlimit` |

@@ -540,6 +540,12 @@ once as a renderer would (`S`) and once through the same filter and codec (`D(S)
 taken out: `repaired = picture + S − D(S)`. Where the trace is wrong about a detail nothing is invented.
 The picture's own pixels stay, with as much damage as they had there.
 
+One mistake of the trace did get through. Where it had cut a soft shading into flat strips, the codec's
+rounding hid each false step so well that the repaired picture got it, too, and the final trace drew it
+as an edge: hands and hair of JPEG emoji came out in jagged strips. So a step of the trace is compared
+with the picture first, and where the picture climbs by less than 35 % of it, its own pixels are used in
+place of the trace (`without_steps_unseen`).
+
 * **A JPEG** is known from the file's own tables. How far off each block may still be after the repair is
   handed on ([17](17-areas-to-curves.md)).
 * **A filter** is written nowhere, so it is measured: which amounts of bilinear, bicubic and Lanczos

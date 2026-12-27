@@ -263,6 +263,7 @@ The rows below say what the comment beside each constant says.
 | `SAME` | `1.0` | `inkvec-trace/src/fine/shares.rs:59` | pixels this close, in levels, show the same colour | motivated |
 | `APART` | `8.0` | `inkvec-trace/src/fine/shares.rs:61` | a colour this close to an ink, in levels, is that ink | motivated |
 | `SHADE` | `20.0` | `inkvec-trace/src/fine/shares.rs:63` | how far a shading may stray from the fill it was given, in levels | swept: none, 20, 40, no limit |
+| `BEND` | `3.0` | `inkvec-trace/src/fine/shares.rs:67` | how far a pixel of a fade may lie from the middle of its opposite neighbours, in levels | motivated |
 | `REACH` | `5` | `inkvec-trace/src/fine/shares.rs:65` | pixels a gradient's correction looks around itself | motivated |
 | `LOST` | `0.15` | `inkvec-trace/src/fine/shares.rs:68` | the share of a pixel that must have been lost to the labels for the picture to be read again | motivated |
 | `ALIKE` | `0.25` | `inkvec-trace/src/fine/shares.rs:70` | shares that differ by no more than this are the same on both sides of a mirror | motivated |

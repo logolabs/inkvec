@@ -21,6 +21,8 @@ API in particular should be treated as unstable release to release).
 ### Fixed
 
 - **Shapes are no longer dithered** (Quality). A drawing is made of continuous shapes, and in places ours was made of dots that only average to the right colour: speckles in a shaded bubble, dashes along the edges of large pictures, crumbs on JPEGs. A shading that its fill does not quite follow is no longer read as a mixture of two colours, and the least shape grows with the picture. At 512 px `noto-emoji/emoji_u1f6c0_1f3ff` has 75 shapes instead of 120 (the artist's has 45).
+- **Soft shadings of a JPEG are no longer cut into jagged strips** (Quality). Before the codec's marks are taken out, the picture is traced quickly, and where that quick trace had cut a shading into flat strips, the strips were drawn into the repaired picture: hands and hair of JPEG emoji came out in jagged pieces, worse than in 0.3.6. A step that the picture itself does not show is now left out. On 62 JPEGs, places that look wrong when enlarged went from 48 to 30.
+- **A shape that fades out is not broken into dots** (Quality). A see-through fade was read as a mixture of the inks around it. `noto-emoji/emoji_u1f6c0_1f3ff` at 512 px went from 203 outlines to 139; the bubbles on a transparent page still come out in flat strips.
 - **The line between two halves of one shading is smooth.** Where a shading is written as two gradients their colours nearly agree along the cut, and the pixels' staircase was drawn there.
 - **One stroke of a JPEG stays one stroke** (Quality). What is left of the codec's noise on the two sides of a line could make them look anything but parallel, and `lucide/omega` came back in five overlapping pieces. Which strokes there are is now read from sides that are calmed within their own doubt; where they run still comes from the measured points.
 - **A shape is no longer scribbled with a thin pen.** Any shape can be covered by a stroke that is thin enough, and a nose had become a W. A stroke must now be as wide as its shape, or as another stroke of the picture.
@@ -44,10 +46,13 @@ API in particular should be treated as unstable release to release).
 
 ### Changed
 
+- **`--bezier-cost` and `--corner-angle` now default to 3 and 3 degrees** (they were 6 and 10). They mean the same to a user, more curves and gentler corners, but the new core reads them against counted prices, where these values change nothing. `--tau` is read only with `INKVEC_AREAS=0`.
+- **The report has a line for the new core,** `areas`: what the outlines cost as drawn, and the least that any drawing of them could cost.
 - **For Rust users:** `ColorOptions` is no longer `Copy`, as it can carry what is known of a JPEG's errors, and it has two new fields, `exact_pixels` and `subpixel`. Both have defaults that change nothing.
 
 ### Performance
 
+- **Strokes that cannot win are given up early.** One boundary point in eight is asked first whether the shape can be a stroke at all. The drawings are the same, byte for byte, and looking for strokes in logos takes half the time.
 - **Long outlines are searched in a fraction of the time** (Quality). When a curve is run on over one more pixel, everything its other pixels said was added up again. The two are one curve, so what they said can be carried over exactly and only the last pixel added. And of some forty curves that end at a pixel only the best four are kept, so they are now tried most promising first, until none that is left can be among them. The longest outlines take half as long to fit, and small icons 10 to 25 % less in all.
 - **Curve fitting no longer finishes sums that cannot matter.** The fitter's search stops at the first run of 8 spans that are all too costly, and to know that, it went on summing the residual of cubics already proven unable to win: 52 % of all points projected, on 30 icons at 512 px. Such a sum is now dropped at once and the question asked again only if the stop depends on it. Paired CPU timing, Quality: 3-7 % less on 35-41 icons at 512 px, 3 % less on 200 at 128 px; Fast unchanged. All 1968 gate traces are byte-identical.
 - **Strokes are looked for while the curves are refitted.** The two do not read each other's result, so with more than one thread they run side by side, and the refit's own tables and normal equations are cheaper to build. On four cores, against the refit without this: 8 % less time at 512 px and 5 % at 128 px (12 icons each); on one, 2 % and nothing. Byte-identical on 382 images in Quality, and on 126 each in Fast, Balanced and with `--editability`.

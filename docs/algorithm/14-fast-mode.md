@@ -21,7 +21,7 @@ documented in `01-intake.md`,
 `TraceMode::Balanced`, `crates/inkvec-cli/src/args.rs:21-34`, default `quality`). The trace crate dispatches to `fast::trace_color` or, for an image
 traced with its transparency, `fast::trace_color_native` (`fast/front.rs:17-29`) when
 `ColorOptions::fast` is set (`crates/inkvec-trace/src/lib.rs:304-316`); the command line
-fits the result with `fast::fit` (`crates/inkvec-cli/src/fast.rs:115-134`), which calls
+fits the result with `fast::fit` (`crates/inkvec-cli/src/fast.rs:127-134`), which calls
 `inkvec_trace::fast::fit_edges` (`fast/mod.rs:380-427`) with the map's width and height.
 **Pipeline position:** it replaces stages 03–05 (palette, regions, gradients) with its own
 front end; shares stages 01, 06, 07, 10 and 13; skips 08 (the boundary solve,
@@ -87,9 +87,9 @@ fitter; one SVG document out of the emitter. Two differences in what comes out:
   (`fast/front.rs:14-16`);
 * **the report** opens with a line saying Fast mode ran and naming what it skipped — "fast
   mode     Potrace-class fit, flat fills; not run: boundary solve, curve DP, gradients,
-  ring repair, harmonization" (`report`, `crates/inkvec-cli/src/fast.rs:184-211`) — followed
+  ring repair, harmonization" (`report`, `crates/inkvec-cli/src/fast.rs:188-215`) — followed
   by every option the caller moved off its default that only steers a skipped stage
-  (`fast_ignored`, `fast.rs:136-182`): `--tau`, `--content-units`, `--bezier-cost`,
+  (`fast_ignored`, `fast.rs:148-184`): `--tau`, `--content-units`, `--bezier-cost`,
   `--corner-angle`, `--time-budget`, `--simplify-faint`, `--harmonize-threshold`,
   `--use-symbols`, `--no-repair` and `--harmonize` / `--no-harmonize`, in that order. Not
   `--no-gradients`, because Fast still merges ramps, and not `--precision` or
@@ -1008,7 +1008,7 @@ wall-clock budget in Quality only, `crates/inkvec-cli/src/pipeline.rs:148-161`).
 threshold balanced is Fast, byte for byte. Its report line says which it ran:
 "balanced mode Potrace-class fit at 0.75x tolerances, flat fills, boundary solve capped at 8
 iterations; not run: curve DP, gradients, ring repair, harmonization", or "balanced mode over
-1024 px, so fast mode's path: ..." (`report`, `fast.rs:184-211`).
+1024 px, so fast mode's path: ..." (`report`, `fast.rs:188-215`).
 
 **Why these two stages.** The r2-fastq study (2026-10-02, research build `research2/fastq`)
 priced every Quality stage by the dE00 it buys per millisecond added to Fast. At 128 px the

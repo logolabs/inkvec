@@ -423,3 +423,27 @@ fn two_fingers_stay_two() {
         assert!(gap(&svg, 64) < 0.01, "the palm is whole\n{svg}");
     }
 }
+
+/// A step the quick trace made up in a shading leaves no trace; an edge that is there keeps the
+/// drawing's sharp side.
+#[test]
+fn a_step_that_the_picture_does_not_show_is_not_drawn_into_it() {
+    let (w, h) = (40, 12);
+    let grey = |v: f32| -> Px { [v, v, v, 255.0] };
+    let row =
+        |f: &dyn Fn(usize) -> f32| -> Vec<Px> { (0..w * h).map(|i| grey(f(i % w))).collect() };
+    // A shading from 100 to 139, drawn as two halves with a step of 20 between them.
+    let shading = row(&|x| 100.0 + x as f32);
+    let halves = row(&|x| if x < 20 { 110.0 } else { 130.0 });
+    let got = without_steps_unseen(&shading, &halves, (w, h));
+    let step = |a: &[Px]| (1..w).map(|x| a[x][0] - a[x - 1][0]).fold(0.0, f32::max);
+    assert!(step(&got) < 3.0, "a step of {} is left", step(&got));
+    // The same step in the picture, blurred a little by the codec.
+    let blurred = row(&|x| match x {
+        0..19 => 110.0,
+        19 => 114.0,
+        20 => 126.0,
+        _ => 130.0,
+    });
+    assert_eq!(without_steps_unseen(&blurred, &halves, (w, h)), halves);
+}

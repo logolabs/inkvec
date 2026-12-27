@@ -285,7 +285,9 @@ holds a visible share of a colour the labels have nowhere around it, the map is 
 
 1. **Shares** (`fine/shares.rs`). Every pixel is read as the cheapest mixture of at most three inks.
    A shading that its fill does not quite follow is not a mixture: a pixel that is off by less than
-   20 levels, with neighbours off by nearly the same, keeps its one ink (`Reading::even`).
+   20 levels, with neighbours off by nearly the same, keeps its one ink (`Reading::even`). So does a
+   pixel of a fade, however far off it is: every pair of opposite neighbours has it in the middle, to
+   within 3 levels, while they themselves differ (`Reading::fades`).
 2. **Layout** (`fine/place.rs`). Inside a mixed pixel, sixteen sub-squares are dealt out: each ink
    gets as many as it covers, where its shares around the pixel, enlarged like a picture, are
    highest. The dealing is exact, a small transport problem.

@@ -108,6 +108,19 @@ That is all a corner is here. It is never proposed beforehand, looked for, sharp
 A closed outline is opened at its sharpest cell, searched, and opened again at a joint of what was
 found (`joint_in_window`).
 
+**What makes it fast.** The dear part is the cubics, tried from every cut to every later one.
+
+* A curve that is run on by a cell is the same curve, only cut elsewhere, and a change of the cut is a
+  linear change of its six numbers. So what the cells passed so far say of it is carried over exactly and
+  one row is added, instead of all of them again (`CubicRun::carried`). They are added up afresh once the
+  curve has moved by more than `DRIFT` (0.06 px) sideways, because then its derivatives have changed.
+* What a piece has paid only grows with every cell. So of the forty or so cubics that end at a cut, those
+  that had paid least before are tried first, and the rest are left out as soon as none of them can still
+  be among the ways kept (`Found::reach`). This changes no result.
+
+On the longest outlines of the gate's logos the search takes half the time it did, on small icons a whole
+trace 10 to 25 % less.
+
 **What is given up on the way.** A piece is dropped as soon as a corner and a fresh piece would have
 been as cheap (`drop_by_corner`: nothing is lost by that). Three rules beside it are not proved,
 and only save time: ways more than `HOPE` (8 nats) above the cheapest to a cut are dropped, at most

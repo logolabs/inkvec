@@ -17,8 +17,9 @@
 //! ```
 //!
 //! Where the quick trace is right this leaves exactly what the renderer made. Where it is
-//! wrong about a detail, nothing is invented: the picture's own pixels stay, with as much
-//! damage as they had there.
+//! wrong about a detail, the picture's own pixels stay, with as much damage as they had there.
+//! With one exception, which is seen to: a codec rounds faint steps away, so a JPEG allows some that
+//! the quick trace made up in a soft shading ([`without_steps_unseen`]).
 //!
 //! What the codec does to the drawing is also how far the repaired picture may still be off, and is
 //! handed on with it ([`inkvec_trace::CodecNoise`]).
@@ -363,13 +364,83 @@ fn filter_marks(seen: &[Px], drawn: &Sampled, amounts: &Amounts) -> Vec<Px> {
     out
 }
 
+/// The drawing, with the picture itself wherever the drawing has a step that the picture does not.
+///
+/// The repair keeps the drawing wherever the file allows it, and in a soft shading a file allows
+/// much: the codec rounds away what is faint. A quick trace cuts such a shading into strips, and the
+/// steps between them would be stamped into the picture. But a step that is there shows. It climbs
+/// in one pixel, or two, and a shading in many: so around every step the climb of the picture is
+/// projected on that of the drawing, and with less than `SHOWN` of it the step is not there. What stays of
+/// the strip beyond then ends in a lesser step, so this is done until none is left.
+fn without_steps_unseen(seen: &[Px], drawn: &[Px], (w, h): (usize, usize)) -> Vec<Px> {
+    /// The part of a step that has to show. At 0.35 the 62 JPEGs of the set it was chosen on have 30
+    /// flaws, at 0.5 they have 40, and 48 without this.
+    const SHOWN: f32 = 0.35;
+    /// Steps of fewer levels than this, over all colours, are left.
+    const FAINT: f32 = 2.0;
+    /// How far around a step is looked, px.
+    const REACH: usize = 2;
+    /// The most times it is done.
+    const ROUNDS: usize = 24;
+    let mut out = drawn.to_vec();
+    for _ in 0..ROUNDS {
+        let (mut both, mut own) = (vec![0.0f32; w * h], vec![0.0f32; w * h]);
+        let mut any = false;
+        for y in 0..h {
+            for x in 0..w {
+                let i = y * w + x;
+                for j in [(x + 1 < w).then_some(i + 1), (y + 1 < h).then_some(i + w)] {
+                    let Some(j) = j else { continue };
+                    let (mut b, mut o) = (0.0, 0.0);
+                    for k in 0..3 {
+                        let d = out[j][k] - out[i][k];
+                        b += d * (seen[j][k] - seen[i][k]);
+                        o += d * d;
+                    }
+                    if o > FAINT * FAINT {
+                        (both[i], own[i]) = (both[i] + b, own[i] + o);
+                        any = true;
+                    }
+                }
+            }
+        }
+        if !any {
+            break;
+        }
+        let steps: Vec<usize> = (0..w * h).filter(|&i| own[i] > 0.0).collect();
+        let around = |i: usize| {
+            let (x, y) = (i % w, i / w);
+            let (xs, ys) = (
+                x.saturating_sub(REACH)..(x + REACH + 1).min(w),
+                y.saturating_sub(REACH)..(y + REACH + 1).min(h),
+            );
+            ys.flat_map(move |y| xs.clone().map(move |x| y * w + x))
+        };
+        let mut changed = false;
+        for &i in &steps {
+            let (b, o) = around(i).fold((0.0, 0.0), |(b, o), j| (b + both[j], o + own[j]));
+            if b < SHOWN * o {
+                for j in around(i) {
+                    changed |= out[j][..3] != seen[j][..3];
+                    out[j] = seen[j];
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    out
+}
+
 /// What the filter and the codec together add to every pixel of the drawing, and how much of that
 /// is the codec's.
 fn codec_marks(seen: &[Px], drawn: &Sampled, codec: &Codec) -> (Vec<Px>, CodecNoise) {
     // The file was resized before it was saved, so each filter is compared as the codec
     // leaves it: in brightness, which a JPEG keeps best.
     let light = |p: &Px| brightness([p[0], p[1], p[2]]);
-    let flat: Vec<f32> = drawn.exact.iter().map(light).collect();
+    let exact = without_steps_unseen(seen, &drawn.exact, codec.size());
+    let flat: Vec<f32> = exact.iter().map(light).collect();
     let mut each: [Vec<f32>; FILTERS] = std::array::from_fn(|f| {
         let mut plane = flat.clone();
         for n in &drawn.near {
@@ -395,9 +466,9 @@ fn codec_marks(seen: &[Px], drawn: &Sampled, codec: &Codec) -> (Vec<Px>, CodecNo
         }
     }
     let amounts = regress(&samples);
-    let mut filtered: Vec<[f32; 3]> = drawn.exact.iter().map(|e| [e[0], e[1], e[2]]).collect();
+    let mut filtered: Vec<[f32; 3]> = exact.iter().map(|e| [e[0], e[1], e[2]]).collect();
     for n in &drawn.near {
-        let v = held(plus(drawn.exact[n.at], blend(&n.change, &amounts)));
+        let v = held(plus(exact[n.at], blend(&n.change, &amounts)));
         filtered[n.at] = [v[0], v[1], v[2]];
     }
     let passed = codec.pass(&filtered);
@@ -405,7 +476,7 @@ fn codec_marks(seen: &[Px], drawn: &Sampled, codec: &Codec) -> (Vec<Px>, CodecNo
     let change: Vec<[f32; 3]> = (passed.iter().zip(&filtered))
         .map(|(a, b)| less(a, b))
         .collect();
-    let marks = (drawn.exact.iter().zip(&passed))
+    let marks = (exact.iter().zip(&passed))
         .map(|(e, t)| [t[0] - e[0], t[1] - e[1], t[2] - e[2], 0.0])
         .collect();
     let noise = CodecNoise::new(codec.size(), codec.blocks(), &change);

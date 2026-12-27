@@ -958,6 +958,12 @@ const MAX_SPLITS: usize = 12;
 /// screened out 71 and 14.)
 const SCREEN_KAPPA: f64 = 0.25;
 
+/// One point in this many is asked first whether a reading can win at all.
+const THIN: usize = 8;
+
+/// Points it takes to ask.
+const THIN_LEAST: usize = 48;
+
 /// The stroke solve with structure added where the boundary asks for it.
 ///
 /// The curve fitter chose each centreline's segments from its centre samples, and where a
@@ -980,6 +986,29 @@ const SCREEN_KAPPA: f64 = 0.25;
 /// and accepts the split by description length, not by an error tolerance, so a split
 /// that does not pay for its parameters is refused.
 pub(crate) fn solve_adaptive(
+    lines: &[Centreline],
+    h: f64,
+    b: &Boundary,
+    lambda: f64,
+    style: Style,
+    budget: f64,
+    chi2_cap: f64,
+) -> (Vec<Centreline>, f64) {
+    if b.len() >= THIN * THIN_LEAST {
+        let few = b.thinned(THIN);
+        // A number has to buy what it would buy with all of them, so it costs a part, too.
+        let price = lambda / THIN as f64;
+        let (l, w) = adapt(lines, h, &few, price, style, budget, chi2_cap);
+        let reach = 8.0 * w + 4.0;
+        if rows(&Model::new(&l, w, style), &few, reach).0 > chi2_cap {
+            return (l, w);
+        }
+    }
+    adapt(lines, h, b, lambda, style, budget, chi2_cap)
+}
+
+/// The search of [`solve_adaptive`] on the points of `b`.
+fn adapt(
     lines: &[Centreline],
     h: f64,
     b: &Boundary,

@@ -7,13 +7,12 @@
 //! `artist M` and M lines `line x0 y0 x1 y1 x2 y2 x3 y3`.
 use inkvec_core::{Point, Vec2};
 use inkvec_invert::arc::{round, MOST};
-use inkvec_invert::cells::Cells;
 use inkvec_invert::curve::Poly;
 use inkvec_invert::hang::Lay;
 use inkvec_invert::price::Kind;
 use inkvec_invert::search::{along, cheapest, Close, Joint, Piece};
 use inkvec_invert::solve::{self, Whole};
-use inkvec_invert::{draw, Prices, Reading, Segment};
+use inkvec_invert::{draw, Cells, Prices, Reading, Segment};
 
 type Shape = (bool, [Point; 4]);
 
@@ -128,14 +127,14 @@ fn chain(o: &Outline, sigma: &[f64], prices: &Prices) {
     }
 }
 
-/// The cost of a drawing given by its pieces: what they cost, and what they pay for the areas as
-/// they are and with their numbers made the best.
+/// The cost of a drawing given by its pieces: what they cost, and what they pay for the areas
+/// with their numbers made the best.
 fn cost(
     shapes: &[Shape],
     cells: &Cells,
     prices: &Prices,
     (smooth, axis, arcs): (f64, f64, bool),
-) -> Option<(f64, f64, f64)> {
+) -> Option<(f64, f64)> {
     let s = whole_lines(shapes);
     let n = s.len();
     let found: Vec<Piece> = (0..n)
@@ -194,44 +193,8 @@ fn cost(
         ends: None,
     };
     let mut whole = Whole::new(&found, &cells, &lay);
-    let own = solve::cost(&whole, cells, &lay, &crossings)?;
     let best = solve::settle(&mut whole, cells, &lay, &crossings)?;
-    if std::env::var("NOISE").is_ok() {
-        // How large the errors of the artist's own drawing are against the doubts claimed.
-        let z: Vec<f64> = (0..cells.n)
-            .map(|i| best.off[i] / (cells.doubt2[i + 1] - cells.doubt2[i]).sqrt())
-            .collect();
-        if std::env::var("NOISE").is_ok_and(|v| v == "2") {
-            let t: Vec<String> = (0..cells.n)
-                .map(|i| {
-                    let d = (cells.doubt2[i + 1] - cells.doubt2[i]).sqrt();
-                    let sharp = (0..5).any(|k| cells.sharp[(i + cells.n + k - 2) % cells.n]);
-                    format!("{:.5},{d:.5},{}", best.off[i], u8::from(sharp))
-                })
-                .collect();
-            println!("run {}", t.join(" "));
-        }
-        let far = |i: usize| (0..5).all(|k| !cells.sharp[(i + cells.n + k - 2) % cells.n]);
-        let mut q: Vec<f64> = (0..cells.n)
-            .filter(|&i| far(i))
-            .map(|i| z[i].abs())
-            .collect();
-        if q.len() >= 20 {
-            q.sort_by(f64::total_cmp);
-            let d = (cells.doubt2[cells.n] / cells.n as f64).sqrt();
-            println!(
-                "noise {:.4} doubt {:.4} cells {} median {:.3} rms-of-80% {:.3}",
-                q[q.len() / 2] / 0.6745 * d,
-                d,
-                q.len(),
-                q[q.len() / 2],
-                (q[..q.len() * 4 / 5].iter().map(|z| z * z).sum::<f64>()
-                    / (q.len() * 4 / 5) as f64)
-                    .sqrt()
-            );
-        }
-    }
-    Some((prices.of(&whole.shapes(), true), own.cost, best.cost))
+    Some((prices.of(&whole.shapes(), true), best.cost))
 }
 
 struct Outline {
@@ -290,7 +253,7 @@ fn read(text: &str) -> Vec<Outline> {
 }
 
 /// The axis nearest to a direction, radians.
-fn axis_of(d: inkvec_core::Vec2) -> f64 {
+fn axis_of(d: Vec2) -> f64 {
     (d.y.atan2(d.x) / std::f64::consts::FRAC_PI_2).round() * std::f64::consts::FRAC_PI_2
 }
 
@@ -320,29 +283,25 @@ fn main() {
             s.spawn(|| loop {
                 let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 let Some(o) = all.get(i) else { break };
-                let sigma: Vec<f64> = o
-                    .sigma
-                    .iter()
-                    .map(|s| (s * scale).hypot(floor))
-                    .collect();
+                let sigma: Vec<f64> = o.sigma.iter().map(|s| (s * scale).hypot(floor)).collect();
                 let t = std::time::Instant::now();
-                let ours = draw(&inkvec_invert::Outline { points: &o.points, sigma: &sigma, readings: &o.readings, closed: o.closed, ends: [[0.0; 2]; 2] }, &prices).map(|d| d.drawing);
+                let cells = Cells::new(&o.points, &sigma, &o.readings, o.closed);
+                let ours = draw(cells.clone(), [[0.0; 2]; 2], &prices).map(|d| d.drawing);
                 let ms = t.elapsed().as_secs_f64() * 1e3;
                 if o.artist.is_empty() {
-                    rows.lock().unwrap().push((f64::NEG_INFINITY, ms, String::new(), 0));
+                    rows.lock()
+                        .unwrap()
+                        .push((f64::NEG_INFINITY, ms, String::new(), 0));
                     continue;
                 }
-                let cells = Cells::new(&o.points, &sigma, &o.readings, o.closed);
                 let ways = [1.0, 4.0]
                     .into_iter()
                     .flat_map(|a| [0.0, 0.1, 1.0].map(|b| (a, b)))
                     .flat_map(|(a, b)| [(a, b, true), (a, b, false)]);
                 let theirs = ways
                     .filter_map(|w| cost(&o.artist, &cells, &prices, w))
-                    .min_by(|a, b| (a.0 + a.2).total_cmp(&(b.0 + b.2)));
-                let count = |k: Vec<Kind>| {
-                    Kind::ALL.map(|a| k.iter().filter(|&&b| a == b).count())
-                };
+                    .min_by(|a, b| (a.0 + a.1).total_cmp(&(b.0 + b.1)));
+                let count = |k: Vec<Kind>| Kind::ALL.map(|a| k.iter().filter(|&&b| a == b).count());
                 let mine = |s: &[Segment]| {
                     count(
                         s.iter()
@@ -358,20 +317,23 @@ fn main() {
                 let (row, worse, kind) = match (&ours, &theirs) {
                     (Some(d), Some(t)) => (
                         format!(
-                            "ours {:8.1} {:?}  artist {:8.1} = {:.1} + {:.1}; as drawn + {:.1} {:?}",
+                            "ours {:8.1} {:?}  artist {:8.1} = {:.1} + {:.1} {:?}",
                             d.cost,
                             mine(&d.segments),
-                            t.0 + t.2,
+                            t.0 + t.1,
                             t.0,
-                            t.2,
                             t.1,
                             a,
                         ),
-                        d.cost - t.0 - t.2,
-                        if d.cost > t.0 + t.2 + 1.0 { 1 } else { 2 },
+                        d.cost - t.0 - t.1,
+                        if d.cost > t.0 + t.1 + 1.0 { 1 } else { 2 },
                     ),
-                    (None, Some(t)) => (format!("no drawing; artist {:.1}", t.0 + t.2), 1e9, 3),
-                    (Some(d), None) => (format!("ours {:.1}; the artist's not solved", d.cost), -1e9, 4),
+                    (None, Some(t)) => (format!("no drawing; artist {:.1}", t.0 + t.1), 1e9, 3),
+                    (Some(d), None) => (
+                        format!("ours {:.1}; the artist's not solved", d.cost),
+                        -1e9,
+                        4,
+                    ),
                     (None, None) => ("neither".to_owned(), -1e8, 5),
                 };
                 rows.lock().unwrap().push((

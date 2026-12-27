@@ -36,9 +36,9 @@
 //! The face becomes strokes when `ΔL < 0` and `k_stroke < k_vanish`: cheaper overall and
 //! strictly fewer parameters, because a representation change that spends more
 //! parameters to buy fidelity is not what this stage is for; and when the strokes fit
-//! the boundary as well as the outline does, or better than anyone could see, to within the
-//! noise of the chi-squared statistic ([`allowed`]), because parameters saved do not buy
-//! back a visibly worse edge.
+//! the boundary as well as the outline does, or as well as the picture tells or anyone could
+//! see, to within the noise of the chi-squared statistic ([`allowed`]), because parameters
+//! saved do not buy back a visibly worse edge.
 //!
 //! Method from: Rissanen (1978), Modeling by shortest data description, Automatica 14(5),
 //! doi:10.1016/0005-1098(78)90005-5 -- the two-part code the whole fitter uses, here
@@ -209,6 +209,8 @@ struct Outcome {
     fit: Result<Ribbon, ribbon::Decline>,
     /// The outline's chi-squared on the same points.
     chi2_outline: f64,
+    /// What the picture's noise alone costs a point of it ([`noise`]).
+    noise: f64,
     /// Parameters that leave the document with the face.
     k_vanish: f64,
 }
@@ -256,12 +258,14 @@ pub(crate) fn choose(inp: &Inputs) -> Ribbons {
                 return None;
             }
             // The fidelity half of [`decide`], for the solve's merges to stay within.
-            let cap = |n: usize| allowed(chi2_outline, n);
+            let noise = noise(inp, f);
+            let cap = |n: usize| allowed(chi2_outline, noise, n);
             let fit = ribbon::fit_face(&face_rings(inp, f), &mask, inp.cfg, k_vanish, &cap);
             Some(Outcome {
                 face: f,
                 fit,
                 chi2_outline,
+                noise,
                 k_vanish,
             })
         })
@@ -313,7 +317,7 @@ fn decide(o: &Outcome, lambda: f64) -> Option<f64> {
     let r = o.fit.as_ref().ok()?;
     let k = r.params();
     let dl = 0.5 * (r.score.chi2 - o.chi2_outline) + lambda * (k - o.k_vanish);
-    let as_good = r.score.chi2 <= allowed(o.chi2_outline, r.points);
+    let as_good = r.score.chi2 <= allowed(o.chi2_outline, o.noise, r.points);
     (dl < 0.0 && as_good && k < o.k_vanish && dl.is_finite()).then_some(dl)
 }
 
@@ -358,10 +362,11 @@ const SEEN: f64 = 0.05;
 const PER_POINT: f64 = 0.5;
 
 /// The most the strokes' chi-squared on a face's `n` boundary points may be when the
-/// outline's is `outline` ([`decide`]).
-fn allowed(outline: f64, n: usize) -> f64 {
+/// outline's is `outline` ([`decide`]), and the picture's own noise costs a point `noise`: an
+/// outline has the numbers to follow that noise and a stroke has not, which is to its credit.
+fn allowed(outline: f64, noise: f64, n: usize) -> f64 {
     let n = n as f64;
-    outline.max(PER_POINT * n) + FIT_MARGIN_SD * (2.0 * n).sqrt()
+    outline.max(noise.max(PER_POINT) * n) + FIT_MARGIN_SD * (2.0 * n).sqrt()
 }
 
 /// `INKVEC_RIBBONS_DEBUG`: one line per candidate on stderr.
@@ -369,7 +374,7 @@ fn debug_line(o: &Outcome, verdict: Option<f64>) {
     let msg = match &o.fit {
         Err(e) => format!("  ribbon face {:>4}: declined {e:?}", o.face),
         Ok(r) => format!(
-            "  ribbon face {:>4}: {:?}/{:?} w {:.3} (paired {:.3}, share {:.2}) lines {} junctions {} caps {} | k {:.0} vs vanish {:.0} | chi2 {:.0} vs outline {:.0} | rms {:.3} (pre {:.3}) worst {:.2} out {} uncov {} | {}",
+            "  ribbon face {:>4}: {:?}/{:?} w {:.3} (paired {:.3}, share {:.2}) lines {} junctions {} caps {} points {} | k {:.0} vs vanish {:.0} | chi2 {:.0} vs outline {:.0} | rms {:.3} (pre {:.3}) worst {:.2} out {} uncov {} | {}",
             o.face,
             r.join,
             r.cap,
@@ -379,6 +384,7 @@ fn debug_line(o: &Outcome, verdict: Option<f64>) {
             r.lines.len(),
             r.junctions,
             r.caps,
+            r.points,
             r.params(),
             o.k_vanish,
             r.score.chi2,
@@ -433,6 +439,20 @@ fn outline_chi2(inp: &Inputs, f: usize) -> f64 {
         }
     }
     chi2
+}
+
+/// What the noise of the picture alone costs a boundary point of face `f` on average, in
+/// chi-squared: nothing to speak of where the points are known far better than [`SEEN`], one
+/// where they are not.
+fn noise(inp: &Inputs, f: usize) -> f64 {
+    let (mut sum, mut n) = (0.0, 0usize);
+    for &(k, _) in inp.order[f].iter().flatten() {
+        for s in &inp.map.edges[k].sigma {
+            sum += (s / s.max(SEEN)).powi(2);
+            n += 1;
+        }
+    }
+    sum / n.max(1) as f64
 }
 
 /// Per edge, the painted faces that write it as part of their outline in the stacked
@@ -665,6 +685,7 @@ mod tests {
             face: 1,
             fit,
             chi2_outline,
+            noise: 0.1,
             k_vanish,
         }
     }
@@ -687,6 +708,15 @@ mod tests {
         // still wins at half a point's doubt, and not at two.
         let fits = |chi2| decide(&outcome(Ok(ribbon(chi2, Join::Round)), 3.0, 40.0), 7.0);
         assert!(fits(44.0).is_some() && fits(200.0).is_none());
+        // Where the points themselves are off by all of their doubt, it may be off by that too.
+        let noisy = |chi2| {
+            let o = Outcome {
+                noise: 1.0,
+                ..outcome(Ok(ribbon(chi2, Join::Round)), 3.0, 40.0)
+            };
+            decide(&o, 7.0)
+        };
+        assert!(fits(110.0).is_none() && noisy(110.0).is_some() && noisy(200.0).is_none());
         // An outline that could not be measured (infinite) keeps the outline.
         assert!(decide(&outcome(Ok(r), f64::INFINITY, 20.0), 7.0).is_none());
         // A declined face is never written as strokes.

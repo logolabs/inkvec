@@ -103,7 +103,9 @@ fn rms(v: &[f64]) -> f64 {
 /// Solve and settle: how far off each point really is, and how far it says it may be.
 fn settled(shape: Shape, rgb: &[[f32; 3]], ground: f64, ink: f64) -> (Vec<f64>, Vec<f64>) {
     let (mut map, report) = solved(shape, rgb, ground, ink);
-    settle(&mut map, report.seen.as_ref().expect("asked to look"));
+    let seen = report.seen.as_ref().expect("asked to look");
+    let scatter = jitter(&map, seen);
+    settle(&mut map, seen, scatter);
     (outside(shape, &map), map.edges[0].sigma.clone())
 }
 

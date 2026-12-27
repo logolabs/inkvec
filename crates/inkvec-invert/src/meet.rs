@@ -601,7 +601,7 @@ pub(crate) fn corner(cells: &Cells, j: usize, x: &State, from: &State) -> (Meeti
             (
                 by * sin,
                 [w.dot(g.d2), -w.dot(g.d1)],
-                (OUTSIDE * sin).powi(2),
+                (cells.past(j, j + 1) * sin).powi(2),
             )
         } else {
             (0.0, [0.0, 0.0], 1.0)
@@ -653,9 +653,6 @@ pub(crate) fn corner(cells: &Cells, j: usize, x: &State, from: &State) -> (Meeti
     )
 }
 
-/// How far outside its cell a corner may seem to lie, px.
-pub(crate) const OUTSIDE: f64 = 0.1;
-
 /// The short line between two pieces that do not meet in cell `j`: its ends, as far along the one
 /// as back along the other, where the cell's area is right. And what that costs.
 fn capped(cells: &Cells, (j, to): (usize, usize), g: &Gap) -> Option<([Point; 2], f64)> {
@@ -697,7 +694,7 @@ fn capped(cells: &Cells, (j, to): (usize, usize), g: &Gap) -> Option<([Point; 2]
     let away = outside(&cells.boxes[j], ends[0])
         .norm()
         .max(outside(&cells.boxes[j], ends[1]).norm());
-    Some((ends, 0.5 * (away / OUTSIDE).powi(2)))
+    Some((ends, 0.5 * (away / cells.past(j, to)).powi(2)))
 }
 
 /// The turn from one direction to another, from −π to π.

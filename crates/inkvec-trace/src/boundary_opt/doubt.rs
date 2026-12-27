@@ -5,7 +5,7 @@
 //! when the misfit it removes, counted in doubts, is worth its price. So two things have to be
 //! right before anything is fitted: where the points are, and how far off they may be. Both
 //! used to be wrong. The points stood outside every bend, and one doubt served every picture
-//! (0.05 px, when the points of a clean render are good to 0.012 and those of a rough one to
+//! (0.05 px, when the points of a clean render are good to 0.003 and those of a rough one to
 //! 0.07): too coarse for the first, which came back as chains of straight pieces, and too fine
 //! for the second, whose noise was drawn as detail.
 //!

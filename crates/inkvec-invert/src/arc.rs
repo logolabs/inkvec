@@ -12,6 +12,7 @@ use crate::cells::{cross, Calm, Cells, Cut};
 use crate::piece::{End, Fit, ANY_PLACE, ASTRAY};
 use inkvec_core::math::DetMath;
 use inkvec_core::{Point, Vec2};
+use std::f64::consts::FRAC_PI_2;
 
 /// A circle, seen from a point on it.
 #[derive(Clone, Copy, Debug)]
@@ -188,8 +189,10 @@ pub(crate) fn calm(cells: &Cells, a: usize, b: usize) -> Option<Calm> {
         ]
     };
     let mut before = up_to(0.0);
+    let mut even = 0.0;
     for i in a..b {
-        let ((p, _), (q, far)) = (at[i - a], at[i + 1 - a]);
+        let ((p, last), (q, far)) = (at[i - a], at[i + 1 - a]);
+        even += ((far - last) / long).powi(2);
         let l = p.dist(q);
         let r = 0.5 * (cross(cells.cuts[i].at, p) + cross(p, q) + cross(q, cells.cuts[i + 1].at))
             + segment(0.5 * circle.bend * l).0 * l * l
@@ -214,6 +217,7 @@ pub(crate) fn calm(cells: &Cells, a: usize, b: usize) -> Option<Calm> {
         slope,
         curve,
         least: 0.0,
+        even,
     };
     let to = chord.y.det_atan2(chord.x);
     out.along = [to - half, to + half];
@@ -252,21 +256,14 @@ fn least(c: &Calm) -> f64 {
 /// The most an arc turns, radians: half a circle, and what the picture leaves in doubt of that.
 pub const MOST: f64 = 3.4;
 
-/// How far from a circle the arcs in a picture may lie, px, by their length and how much they
-/// turn: renderers and artists alike draw quarters of circles as cubics, which bulge by up to
+/// How far from a circle the arcs in a picture may lie, by their length and how much they turn (up
+/// to a quarter): renderers and artists alike draw quarters of circles as cubics, which bulge by up to
 /// 3/10,000 of the radius. That is no noise but all to one side, so twice as much is allowed.
+const BULGE: f64 = 2e-5;
+
+/// How far out of round an arc may be that is `long` px long and turns by `turn`.
 pub(crate) fn bulge(long: f64, turn: f64) -> f64 {
-    static K: std::sync::OnceLock<(f64, f64)> = std::sync::OnceLock::new();
-    let k = K.get_or_init(|| {
-        let g = |n: &str, d: f64| {
-            std::env::var(n)
-                .ok()
-                .and_then(|v| v.parse().ok())
-                .unwrap_or(d)
-        };
-        (g("BU", 2e-5), g("BT", 1.57))
-    });
-    k.0 * long * turn.abs().min(k.1)
+    BULGE * long * turn.abs().min(FRAC_PI_2)
 }
 
 /// The doubt of how much an arc turns where no cell says, radians, about what the outline itself
@@ -421,7 +418,8 @@ impl ArcRun {
             let row = [0, 1, 2].map(|k| s * (before[k] + 4.0 * m[k] + after[k]));
             let own = cells.doubt2[i + 1] - cells.doubt2[i];
             if let Some(calm) = cells.calm(i) {
-                let less = own / (own + (bulge * l).powi(2));
+                // Each of its passages may be off by itself, as it might if it were not merged.
+                let less = own / (own + (bulge * l).powi(2) * calm.even);
                 let far = -1.0 / calm.long;
                 let d = [self.at[i - a].0, self.at[i + 1 - a].0, far * r, 0.0];
                 let by = [

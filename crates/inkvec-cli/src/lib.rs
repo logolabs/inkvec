@@ -837,11 +837,12 @@ fn trace_bordered(
     args: &Args,
 ) -> Result<select::Trace, Box<dyn std::error::Error>> {
     let (w, h) = (img.width, img.height);
-    if border_pad_applies(args) && border::touches_border(&img) {
-        let padded = border::pad(&img);
+    let ground = border_pad_applies(args).then(|| border::ground(&img));
+    if let Some(ground) = ground.flatten() {
+        let padded = border::pad(&img, ground);
         diag::stage(args.quiet, || {
             format!(
-                "  border        art touches the canvas edge; traced with a {} px transparent margin",
+                "  border        art touches the canvas edge; traced with {} px more of its ground",
                 border::PAD
             )
         });

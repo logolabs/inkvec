@@ -21,48 +21,80 @@ const INK: [f32; 4] = [0.2, 0.4, 0.6, 1.0];
 const CLEAR: [f32; 4] = [0.0, 0.0, 0.0, 0.0];
 
 #[test]
-fn only_transparent_rasters_with_ink_on_the_ring_are_padded() {
-    // Opaque everywhere: never padded, whatever is on the border.
-    assert!(!touches_border(&flat(6, 5, INK)));
-    // Transparent, ink well inside: not padded.
+fn a_transparent_raster_with_ink_on_the_ring_has_a_clear_ground() {
+    // Transparent, ink well inside: nothing to do.
     let mut inside = flat(6, 5, CLEAR);
     set(&mut inside, 2, 2, INK);
-    assert!(!touches_border(&inside));
+    assert_eq!(ground(&inside), None);
     // Ink on each side of the ring in turn.
     for (x, y) in [(3, 0), (3, 4), (0, 2), (5, 2), (0, 0), (5, 4)] {
         let mut img = flat(6, 5, CLEAR);
         set(&mut img, x, y, INK);
-        assert!(touches_border(&img), "ink at ({x}, {y})");
+        assert_eq!(ground(&img), Some(CLEAR), "ink at ({x}, {y})");
     }
     // A faint fringe counts: any alpha above zero.
     let mut faint = flat(6, 5, CLEAR);
     set(&mut faint, 0, 3, [0.0, 0.0, 0.0, 1.0 / 255.0]);
-    assert!(touches_border(&faint));
+    assert_eq!(ground(&faint), Some(CLEAR));
     // An opaque sticker filling the canvas but for one transparent corner.
     let mut sticker = flat(6, 5, INK);
     set(&mut sticker, 0, 0, CLEAR);
-    assert!(touches_border(&sticker));
+    assert_eq!(ground(&sticker), Some(CLEAR));
     // One row, one column, empty.
-    assert!(touches_border(&flat(1, 1, [0.0, 0.0, 0.0, 0.5])));
-    assert!(!touches_border(&flat(0, 0, CLEAR)));
+    assert_eq!(ground(&flat(1, 1, [0.0, 0.0, 0.0, 0.5])), Some(CLEAR));
+    assert_eq!(ground(&flat(0, 0, CLEAR)), None);
 }
 
 #[test]
-fn the_pad_embeds_the_raster_at_pad_pad_in_clear_pixels() {
-    let mut img = flat(3, 2, CLEAR);
-    set(&mut img, 0, 0, INK);
-    set(&mut img, 2, 1, [1.0, 0.0, 0.0, 0.5]);
-    let p = pad(&img);
-    assert_eq!((p.width, p.height), (3 + 2 * PAD, 2 + 2 * PAD));
-    for y in 0..p.height {
-        for x in 0..p.width {
-            let inside = (PAD..PAD + 3).contains(&x) && (PAD..PAD + 2).contains(&y);
-            let want = if inside {
-                img.pixel(x - PAD, y - PAD)
-            } else {
-                CLEAR
-            };
-            assert_eq!(p.pixel(x, y), want, "({x}, {y})");
+fn an_opaque_raster_lies_on_the_page_its_corners_and_sides_show() {
+    const PAPER: [f32; 4] = [1.0, 1.0, 1.0, 1.0];
+    let with = |ink: &[(usize, usize)]| {
+        let mut img = flat(12, 10, PAPER);
+        ink.iter().for_each(|&(x, y)| set(&mut img, x, y, INK));
+        img
+    };
+    // One colour all over, or art that keeps off the border: nothing to do.
+    assert_eq!(ground(&flat(6, 5, INK)), None);
+    assert_eq!(ground(&with(&[(4, 4), (5, 4)])), None);
+    // Art on a side, and in two of the corners.
+    assert_eq!(ground(&with(&[(5, 0)])), Some(PAPER));
+    assert_eq!(ground(&with(&[(0, 9), (1, 9), (11, 9)])), Some(PAPER));
+    // The colour of a page is moved a little by a JPEG beside the art.
+    let mut jpeg = with(&[(5, 0), (6, 0)]);
+    set(&mut jpeg, 4, 0, [0.96, 0.97, 0.99, 1.0]);
+    assert_eq!(ground(&jpeg), Some(PAPER));
+    // Water all along the bottom ends with the picture, not a pixel before it.
+    let bottom: Vec<_> = (0..12).map(|x| (x, 9)).collect();
+    assert_eq!(ground(&with(&bottom)), None);
+    // A sky whose colour changes from pixel to pixel is no page.
+    let mut sky = with(&[(5, 0)]);
+    for i in 0..12 * 10 {
+        let v = 0.95 + 0.05 * (i % 37) as f32 / 37.0;
+        if sky.data[4 * i] == 1.0 {
+            sky.data[4 * i..4 * i + 3].fill(v);
+        }
+    }
+    assert_eq!(ground(&sky), None);
+}
+
+#[test]
+fn the_pad_embeds_the_raster_at_pad_pad_in_its_ground() {
+    for around in [CLEAR, [0.9, 0.9, 1.0, 1.0]] {
+        let mut img = flat(3, 2, around);
+        set(&mut img, 0, 0, INK);
+        set(&mut img, 2, 1, [1.0, 0.0, 0.0, 0.5]);
+        let p = pad(&img, around);
+        assert_eq!((p.width, p.height), (3 + 2 * PAD, 2 + 2 * PAD));
+        for y in 0..p.height {
+            for x in 0..p.width {
+                let inside = (PAD..PAD + 3).contains(&x) && (PAD..PAD + 2).contains(&y);
+                let want = if inside {
+                    img.pixel(x - PAD, y - PAD)
+                } else {
+                    around
+                };
+                assert_eq!(p.pixel(x, y), want, "({x}, {y})");
+            }
         }
     }
 }

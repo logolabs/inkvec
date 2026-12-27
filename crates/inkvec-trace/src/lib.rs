@@ -77,6 +77,7 @@ pub mod centerline;
 // also `decode`'s (the parts only `decode` calls are unused without it).
 #[cfg_attr(not(feature = "research"), allow(dead_code))]
 mod clip;
+pub mod codec_noise;
 pub mod color;
 pub mod contour;
 pub mod coverage;
@@ -105,6 +106,7 @@ pub mod softness;
 pub mod symmetry;
 pub mod taper;
 
+pub use codec_noise::CodecNoise;
 use front_end::Faces;
 use inkvec_core::progress;
 use inkvec_core::Polyline;
@@ -154,7 +156,7 @@ pub fn trace_bilevel(img: &Rgba, opts: &TraceOptions) -> (Vec<Polyline>, Coverag
 }
 
 /// Options for the colour path.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct ColorOptions {
     /// OKLab distance below which two colours are one ink.
     pub merge_distance: f32,
@@ -197,6 +199,8 @@ pub struct ColorOptions {
     /// them: colours are still looked for as on a lossy intake, but the edges are true enough
     /// for the boundary solve and what follows it.
     pub undone: bool,
+    /// Where they were, how far off its colours may still be.
+    pub codec_noise: Option<std::sync::Arc<CodecNoise>>,
     /// Each pixel is known to be the average of what it covers, which is what a renderer
     /// makes, and no filter or codec has touched it since. Then Quality also looks for shapes
     /// finer than a pixel ([`fine`]); of anything else it would take the marks for shapes.
@@ -235,6 +239,7 @@ impl Default for ColorOptions {
             lossy_intake: false,
             restored: false,
             undone: false,
+            codec_noise: None,
             exact_pixels: false,
             min_region: 4,
             fast: false,
@@ -804,6 +809,7 @@ pub(crate) fn finish_color_trace_alpha(
         &mut map,
         boundary_opt.as_mut(),
         (rgb, &face_model, alpha_pair),
+        opts.codec_noise.as_deref(),
     );
     sw.mark("symmetry");
     ColorTrace {

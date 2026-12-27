@@ -169,6 +169,15 @@ impl Codec {
         (self.width, self.height)
     }
 
+    /// The pixels that a block of brightness and of each of the two colours covers, across and
+    /// down.
+    pub fn blocks(&self) -> [(usize, usize); 3] {
+        [0, 1, 2].map(|i| {
+            let (x, y) = self.channels.get(i).map_or((1, 1), |c| c.step);
+            (x * N, y * N)
+        })
+    }
+
     /// What is left of `picture` (red, green and blue from 0 to 255, row by row) after this
     /// codec has saved it and opened it again.
     pub fn pass(&self, picture: &[[f32; 3]]) -> Vec<[f32; 3]> {

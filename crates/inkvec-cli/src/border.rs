@@ -19,20 +19,21 @@
 //!
 //! # What this does
 //!
-//! 1. [`touches_border`]: the raster has transparency somewhere and a pixel of its outer
-//!    ring is not fully transparent. Only then is anything done; every other raster is
-//!    traced exactly as before.
+//! 1. [`ground`]: what the art lies on, if a pixel of the raster's outer ring shows anything
+//!    else. In a raster with transparency that is nothing; in an opaque one it is the page, the
+//!    one colour that is seen in its corners and on all its sides. Where no art reaches the ring,
+//!    or the ground is not known (a photograph, a ramp), the raster is traced as it is.
 //! 2. [`pad`]: the raster embedded at `(PAD, PAD)` in a canvas `PAD` px larger on every
-//!    side, the new pixels fully transparent. Transparent is the ground such a raster
-//!    already has, so the art now ends inside the canvas, on a closed outline.
+//!    side, the new pixels of its ground, so the art now ends inside the canvas, on a closed
+//!    outline.
 //! 3. The caller traces the padded raster with the fit configuration of the *original*
 //!    size (`crate::units::fit_config_sized`), and with the knob pricing already done on
 //!    the original raster (`crate::intake` runs before this), so the size-dependent
 //!    defaults the CLI owns see the size they saw before.
 //! 4. [`crop`]: every coordinate of the traced document moved by `(−PAD, −PAD)`, and the
 //!    root header written for the original size. A translation is exact, so the drawing
-//!    on the original canvas is the padded trace's drawing there; the pad's own pixels are
-//!    transparent and the pad holds no ink, so nothing visible is cut off. The document
+//!    on the original canvas is the padded trace's drawing there; the pad holds its ground and
+//!    nothing else, so nothing visible is cut off but the page's own edge. The document
 //!    keeps the emitter's header and coordinates in the original raster's pixels, which is
 //!    what `crate::post` (the margin, the background knock-out) and the Studio overlays
 //!    read.
@@ -51,43 +52,75 @@
 
 use inkvec_trace::Rgba;
 
-/// Transparent pixels added on every side, the margin the r2-eval measurement used.
+/// Pixels added on every side, the margin the r2-eval measurement used.
 pub(crate) const PAD: usize = 2;
 
-/// Whether `img` has art on its border that padding can help: some pixel is not fully
-/// opaque (so transparency is the raster's ground, and a transparent pad continues it), and
-/// some pixel of the outermost ring has alpha above zero.
-///
-/// An opaque raster is never padded: its ground is whatever colour fills the border, a
-/// transparent pad would turn it into a raster with transparency and send it down the alpha
-/// path. The test reads alpha only; `O(w·h)` for the transparency scan, which stops at the
-/// first non-opaque pixel, and `O(w + h)` for the ring.
-pub(crate) fn touches_border(img: &Rgba) -> bool {
+/// Two colours no further apart than this on any channel may be one: a JPEG moves the page's
+/// colour by up to a dozen levels beside a shape.
+const SAME: f32 = 16.0 / 255.0;
+
+/// The pixel to continue `img` with past its border, when art reaches the border and what is
+/// round it is known: clear when the raster has transparency anywhere, else its page's
+/// colour ([`page`]). `None` leaves the raster as it is.
+pub(crate) fn ground(img: &Rgba) -> Option<[f32; 4]> {
     let (w, h) = (img.width, img.height);
     if w == 0 || h == 0 || img.data.len() < 4 * w * h {
-        return false;
+        return None;
     }
-    let alpha = |x: usize, y: usize| img.data[(y * w + x) * 4 + 3];
-    let transparent_somewhere = img.data[..4 * w * h]
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .any(|p| p[3] < 1.0);
-    if !transparent_somewhere {
-        return false;
+    let pixels = img.data[..4 * w * h].as_chunks::<4>().0;
+    // The four sides of the outermost ring: where each starts, and how it goes on.
+    let sides = [(0, 1, w), ((h - 1) * w, 1, w), (0, w, h), (w - 1, w, h)]
+        .map(|(from, step, n)| (0..n).map(move |i| &pixels[from + i * step]));
+    let ring = || sides.iter().cloned().flatten();
+    if pixels.iter().any(|p| p[3] < 1.0) {
+        return ring().any(|p| p[3] > 0.0).then_some([0.0; 4]);
     }
-    let row = |y: usize| (0..w).any(|x| alpha(x, y) > 0.0);
-    let col = |x: usize| (0..h).any(|y| alpha(x, y) > 0.0);
-    row(0) || row(h - 1) || col(0) || col(w - 1)
+    let c = page(
+        &sides,
+        [0, w - 1, (h - 1) * w, h * w - 1].map(|p| &pixels[p]),
+    )?;
+    ring().any(|p| !same(p, &c)).then_some(c)
+}
+
+/// Whether two pixels may be one colour ([`SAME`]).
+fn same(a: &[f32; 4], b: &[f32; 4]) -> bool {
+    (0..3).all(|k| (a[k] - b[k]).abs() < SAME)
+}
+
+/// The page's colour: the one that most corners show, two at least, and every side somewhere. An
+/// artist's shapes reach the sides of their canvas and seldom its corners: 239 of the 246 icons of
+/// the gate show the page in all four. A shape that runs along a whole side belongs on the frame.
+///
+/// It has to be one colour: of the border pixels that may be it, at least half are it exactly,
+/// which a photograph's sky is not.
+fn page<'a>(
+    sides: &[impl Iterator<Item = &'a [f32; 4]> + Clone; 4],
+    corners: [&[f32; 4]; 4],
+) -> Option<[f32; 4]> {
+    let like = |c: &[f32; 4]| corners.iter().filter(|&&o| same(o, c)).count();
+    let corner = (corners.into_iter().rev())
+        .max_by_key(|&c| like(c))
+        .filter(|&c| like(c) >= 2)
+        .filter(|&c| sides.iter().all(|s| s.clone().any(|p| same(p, c))))?;
+    let mut counts: std::collections::HashMap<[u32; 3], usize> = Default::default();
+    let mut all = 0;
+    for p in sides.iter().cloned().flatten().filter(|&p| same(p, corner)) {
+        let [r, g, b, _] = p.map(f32::to_bits);
+        *counts.entry([r, g, b]).or_insert(0) += 1;
+        all += 1;
+    }
+    let (c, n) = counts.into_iter().max_by_key(|&(c, n)| (n, c))?;
+    let [r, g, b] = c.map(f32::from_bits);
+    (2 * n >= all).then_some([r, g, b, 1.0])
 }
 
 /// `img` embedded at `(PAD, PAD)` in a `(w + 2·PAD) × (h + 2·PAD)` raster whose new pixels
-/// are `[0, 0, 0, 0]` (fully transparent, straight alpha; the colour of a transparent pixel
+/// are `ground` (for a transparent raster `[0, 0, 0, 0]`: the colour of a transparent pixel
 /// is never read once it is matted, and zero is what a decoder hands back for one).
-pub(crate) fn pad(img: &Rgba) -> Rgba {
+pub(crate) fn pad(img: &Rgba, ground: [f32; 4]) -> Rgba {
     let (w, h) = (img.width, img.height);
     let (pw, ph) = (w + 2 * PAD, h + 2 * PAD);
-    let mut data = vec![0.0f32; pw * ph * 4];
+    let mut data = ground.repeat(pw * ph);
     for y in 0..h {
         let src = &img.data[y * w * 4..(y + 1) * w * 4];
         let at = ((y + PAD) * pw + PAD) * 4;
@@ -181,7 +214,9 @@ pub(crate) fn crop(svg: &str, w: usize, h: usize) -> Option<String> {
             }
             "path" | "rect" | "circle" | "ellipse" | "line" if in_defs > 0 => None,
             "path" => shift_path(tag, p),
-            "rect" => no_transform(tag).and_then(|t| shift_attrs(&t, &["x", "y"], p)),
+            "rect" => no_transform(tag)
+                .and_then(|t| shift_attrs(&t, &["x", "y"], p))
+                .map(|t| page_rect(t, w, h)),
             "circle" => no_transform(tag).and_then(|t| shift_attrs(&t, &["cx", "cy"], p)),
             "line" => no_transform(tag).and_then(|t| shift_attrs(&t, &["x1", "y1", "x2", "y2"], p)),
             "ellipse" => shift_ellipse(tag, p),
@@ -205,6 +240,17 @@ fn root_header(tag: &str, w: usize, h: usize) -> Option<String> {
     let old = format!("viewBox=\"-0.5 -0.5 {pw} {ph}\" width=\"{pw}\" height=\"{ph}\"");
     let new = format!("viewBox=\"-0.5 -0.5 {w} {h}\" width=\"{w}\" height=\"{h}\"");
     tag.contains(&old).then(|| tag.replacen(&old, &new, 1))
+}
+
+/// The rectangle that is the padded canvas's page, cut to the original canvas; any other as
+/// it is.
+fn page_rect(tag: String, w: usize, h: usize) -> String {
+    let canvas = |p: usize| {
+        let at = -0.5 - p as f64;
+        let (w, h) = ((w + 2 * p) as f64, (h + 2 * p) as f64);
+        format!(" x=\"{at:.2}\" y=\"{at:.2}\" width=\"{w:.2}\" height=\"{h:.2}\"")
+    };
+    tag.replacen(&canvas(PAD), &canvas(0), 1)
 }
 
 /// The value of attribute `name` in `tag` (double-quoted, as the emitter writes), with the

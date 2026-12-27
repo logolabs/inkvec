@@ -1,29 +1,42 @@
 //! Turns what a raster measured of an outline back into the simplest drawing that has it.
 //!
-//! (Work in progress: built beside `inkvec-fit`, which stays.)
+//! A pixel holds the area that a shape covers in it, blurred by nothing and sampled nowhere: a
+//! raster is the drawing's areas, one to a pixel, and noise. Infinitely many drawings have those
+//! areas. The one wanted is the one that an artist is likeliest to have drawn, so every piece has
+//! a price, the negative logarithm of how often artists draw such a piece ([`Prices`]), and every
+//! area that is off costs what noise of that size is unlikely by. The cheapest of all drawings
+//! costs no more than the artist's own (`Invert/Zone.lean`).
+//!
+//! * [`cells`] cuts an outline where it passes from pixel to pixel: one area to a cell.
+//! * [`noise`] asks the outlines how noisy those are.
+//! * [`search`] finds the cheapest chain of lines, arcs and cubics by dynamic programming. The
+//!   joints are anywhere in the pixels, not at measured points, and calm stretches count as one
+//!   cell. That it gives up no chain that could be the cheapest is `Invert/Search.lean`.
+//! * [`solve`] moves all the joints of the chain together until its areas fit best.
+//!
+//! `inkvec-fit` does the same task from points along the outline, and stays beside it.
 
 pub mod arc;
 pub mod cells;
 pub mod curve;
 pub mod hang;
 mod meet;
+pub mod noise;
 pub mod piece;
 pub mod price;
 pub mod search;
 pub mod solve;
 
-use cells::Cells;
-pub use cells::Reading;
+pub use cells::{Cells, Reading};
 use hang::{hang, Crossing, Held, Lay};
 use inkvec_core::math::DetMath;
 use inkvec_core::{Point, Vec2};
 use meet::{axis, turn as turn_by};
 use price::Kind;
-use search::{cheapest, Chain, Close, Joint};
+pub use price::Prices;
+use search::{cheapest, Chain, Close};
 use solve::Whole;
 pub use solve::{Hold, Loose};
-
-pub use price::Prices;
 
 /// One piece of a drawing, from where the last one ends.
 #[derive(Clone, Copy, Debug)]
@@ -49,25 +62,6 @@ pub struct Drawing {
 
 /// The fewest cells an outline must have to be drawn from its areas.
 const FEWEST: usize = 6;
-
-/// How often an outline may be searched again on finer cells.
-const ROUNDS: usize = 1;
-
-/// An outline as the picture measured it.
-#[derive(Clone, Copy, Debug)]
-pub struct Outline<'a> {
-    /// A polygon whose area in every pixel it passes through is the picture's.
-    pub points: &'a [Point],
-    /// The doubt of the area around each of its points where nothing was read, px².
-    pub sigma: &'a [f64],
-    /// What the picture says of it beyond the polygon.
-    pub readings: &'a [Reading],
-    /// Whether it closes on itself.
-    pub closed: bool,
-    /// How far off the two ends of an open one may be, px, by coordinate; a coordinate that is
-    /// off by nothing stays.
-    pub ends: [[f64; 2]; 2],
-}
 
 /// An outline drawn again, that can still have its ends moved.
 #[derive(Clone, Debug)]
@@ -125,172 +119,67 @@ fn written(whole: &Whole) -> Drawing {
     }
 }
 
-/// The simplest drawing that has the areas of an outline.
+/// The simplest drawing that has the areas of an outline, or nothing if it has too few of them.
+/// `ends` is how far off the two ends of an open one may be, px, by coordinate; a coordinate that
+/// is off by nothing stays.
 ///
 /// The search runs on [merged](Cells::merged) cells, on which no drawing pays more than on all of
 /// them: what it finds is a lower bound. The drawing is then solved on all the cells, and what it
-/// pays there is an upper bound. Where the two differ, `merging_loses` (`Invert/Merge.lean`) says
-/// which merged cells hide the difference; they are cut again and the search is repeated.
-pub fn draw(outline: &Outline, prices: &Prices) -> Option<Drawn> {
-    let &Outline {
-        points,
-        sigma,
-        readings,
-        closed,
-        ends,
-    } = outline;
-    let cells = Cells::new(points, sigma, readings, closed);
+/// pays there is an upper bound.
+pub fn draw(cells: Cells, ends: [[f64; 2]; 2], prices: &Prices) -> Option<Drawn> {
+    let closed = cells.closed;
     if cells.n < if closed { FEWEST } else { 1 } {
         return None;
     }
-    let mut kept = cells.merged();
-    if std::env::var("NOMERGE").is_ok() {
-        kept = (0..if closed { cells.n } else { cells.n + 1 }).collect();
-    }
-    let rounds = std::env::var("ROUNDS")
-        .ok()
-        .and_then(|r| r.parse().ok())
-        .unwrap_or(ROUNDS);
-    let mut best: Option<Drawn> = None;
-    let mut least = 0.0f64;
-    let held = [(points[0], ends[0]), (points[points.len() - 1], ends[1])]
-        .map(|(at, doubt)| Held { at, doubt });
-    let doubt = ends.iter().flatten().fold(0.0, |a: f64, &b| a.max(b));
-    for _ in 0..rounds {
-        let few = cells.only(&kept);
-        let old = |i: usize| kept[i % kept.len()] + cells.n * (i / kept.len());
-        let (chain, mut lay) = if closed {
-            ring(&few, prices)?
-        } else {
-            let chain = cheapest(&few, 0, few.n, prices, Close::Held(doubt.max(STILL)))?;
-            let lay = Lay {
-                first: 0,
-                last: few.n,
-                closed,
-                corner: false,
-                ends: Some(held),
-            };
-            (chain, lay)
+    let kept = cells.merged();
+    let few = cells.only(&kept);
+    let old = |i: usize| kept[i % kept.len()] + cells.n * (i / kept.len());
+    let (mut chain, mut lay) = if closed {
+        ring(&few, prices)?
+    } else {
+        let doubt = ends.iter().flatten().fold(STILL, |a, &b| a.max(b));
+        let chain = cheapest(&few, 0, few.n, prices, Close::Held(doubt))?;
+        let held = [(0, ends[0]), (cells.n, ends[1])].map(|(cut, doubt)| Held {
+            at: cells.cuts[cut].at,
+            doubt,
+        });
+        let lay = Lay {
+            first: 0,
+            last: few.n,
+            closed,
+            corner: false,
+            ends: Some(held),
         };
-        lay.first = old(lay.first);
-        lay.last = lay.first + cells.n;
-        let bound = chain.cost;
-        least = least.max(bound);
-        // The merged cells two pieces meet in: they are run on into them as they are at the end,
-        // which goes for a pixel or so.
-        let mut more: Vec<usize> = chain
-            .pieces
-            .iter()
-            .filter(|p| matches!(p.joint, Joint::Inside | Joint::Corner) && p.a > 0)
-            .map(|p| p.a - 1)
-            .chain(closed.then_some(chain.pieces[chain.pieces.len() - 1].b))
-            .flat_map(|j| old(j) + 1..old(j + 1))
-            .map(|c| c % cells.n)
-            .collect();
-        let Some((whole, cost, paid)) = finish(&cells, &few, chain, old, &lay, prices) else {
-            break;
-        };
-        let gap = cost - bound;
-        let off = paid.off;
-        if best.as_ref().is_none_or(|b| cost < b.drawing.cost) {
-            best = Some(Drawn {
-                drawing: Drawing {
-                    cost,
-                    ..written(&whole)
-                },
-                bound,
-                ends: paid.ends,
-                cells: Cells::none(closed),
-                lay,
-                whole,
-                crossings: paid.crossings,
-            });
-        }
-        let near = std::env::var("NEARLY")
-            .ok()
-            .and_then(|v| v.parse::<f64>().ok())
-            .unwrap_or(NATURAL);
-        if gap < near {
-            break;
-        }
-        more.extend(hidden(&cells, &kept, &off, lay.first, NATURAL));
-        if more.is_empty() {
-            break;
-        }
-        kept.extend(more);
-        kept.sort_unstable();
-        kept.dedup();
+        (chain, lay)
+    };
+    // The cut each joint is at, among the merged cells it was found on; all else is on all cells.
+    let mut at: Vec<usize> = chain.pieces.iter().map(|p| p.a).collect();
+    at.push(at[0]);
+    for p in &mut chain.pieces {
+        (p.a, p.b) = (old(p.a), old(p.b));
     }
-    if let Some(b) = &mut best {
-        b.cells = cells;
-        b.bound = least.min(b.drawing.cost);
-    }
-    best
+    lay.first = old(lay.first);
+    lay.last = lay.first + cells.n;
+    let (found, crossings) = hang(&cells, &chain.pieces, |j, bend| few.off(at[j], bend), &lay);
+    let mut whole = Whole::new(&found, &cells, &lay);
+    let paid = solve::settle(&mut whole, &cells, &lay, &crossings)?;
+    let cost = prices.of(&whole.shapes(), closed) + paid.cost;
+    Some(Drawn {
+        drawing: Drawing {
+            cost,
+            ..written(&whole)
+        },
+        bound: chain.cost.min(cost),
+        ends: paid.ends,
+        cells,
+        lay,
+        whole,
+        crossings: paid.crossings,
+    })
 }
 
 /// The doubt of an end that stays where it is, px: the pieces are fitted without knowing of it.
 const STILL: f64 = 0.03;
-
-/// The cuts to take back because the merged cells around them hide what a drawing pays there:
-/// where its error is spread over the cells of a group more unevenly than chance would. The worst
-/// come first, until what is still hidden is no more than `enough`.
-fn hidden(cells: &Cells, kept: &[usize], off: &[f64], first: usize, enough: f64) -> Vec<usize> {
-    let lap = cells.n;
-    let at = |i: usize| off[(i + lap - first % lap) % lap];
-    let doubt = |i: usize| cells.doubt2[i + 1] - cells.doubt2[i];
-    let to = |g: usize| kept.get(g + 1).copied().unwrap_or(lap);
-    // How noisy the areas really are, as a share of their claimed variance. Noise differs from
-    // one cell to the next, and a drawing that is wrong does so little by little.
-    let (mut sum, mut count) = (0.0, 0.0);
-    for (g, &from) in kept.iter().enumerate() {
-        for i in from..to(g).saturating_sub(1) {
-            let z = at(i + 1) / doubt(i + 1).sqrt() - at(i) / doubt(i).sqrt();
-            sum += (0.5 * z * z).min(4.0);
-            count += 1.0;
-        }
-    }
-    let noise = (sum / f64::max(count, 1.0)).min(1.0);
-    // What each group hides, and the cut that tells its two sides apart best.
-    let mut groups: Vec<(f64, usize)> = Vec::new();
-    for (g, &from) in kept.iter().enumerate() {
-        let to = to(g);
-        if to < from + 2 {
-            continue;
-        }
-        let (mut all, mut sum, mut square) = (0.0, 0.0, 0.0);
-        for i in from..to {
-            all += doubt(i);
-            sum += at(i);
-            square += at(i).powi(2) / doubt(i);
-        }
-        let lost = 0.5 * (square - sum * sum / all);
-        let more = lost - 0.5 * noise * (to - from - 1) as f64;
-        let (mut a, mut d) = (0.0, 0.0);
-        let best = (from..to - 1)
-            .map(|i| {
-                a += at(i);
-                d += doubt(i);
-                let apart = a / d - (sum - a) / (all - d);
-                (apart * apart * d * (all - d), i + 1)
-            })
-            .max_by(|p, q| p.0.total_cmp(&q.0));
-        if let Some((_, c)) = best.filter(|_| more > 0.0) {
-            groups.push((more, c));
-        }
-    }
-    groups.sort_by(|p, q| q.0.total_cmp(&p.0));
-    let mut left: f64 = groups.iter().map(|g| g.0).sum();
-    let mut out = Vec::new();
-    for (more, c) in groups {
-        if left <= enough {
-            break;
-        }
-        left -= more;
-        out.extend([c - 1, c, c + 1]);
-    }
-    out.retain(|&c| c < if cells.closed { lap } else { lap + 1 });
-    out
-}
 
 /// A closed outline: opened where it is safe to, searched, and opened again at a joint of what was
 /// found if the first opening was not one.
@@ -395,148 +284,6 @@ fn opening(cells: &Cells) -> (usize, bool) {
 /// open a closed outline at, radians.
 const CLEAR: f64 = 0.7;
 
-static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-/// Solve all the joints of a chain together, on all the cells. `old` tells which cut of `cells`
-/// each cut of the chain's is. Returns the drawing, what it costs, and what it pays for the areas.
-fn finish(
-    cells: &Cells,
-    few: &Cells,
-    mut chain: Chain,
-    old: impl Fn(usize) -> usize,
-    lay: &Lay,
-    prices: &Prices,
-) -> Option<(Whole, f64, solve::Paid)> {
-    // The cut each joint is at, among the cells it was found on.
-    let mut at: Vec<usize> = chain.pieces.iter().map(|p| p.a).collect();
-    at.push(at[0]);
-    for p in &mut chain.pieces {
-        (p.a, p.b) = (old(p.a), old(p.b));
-    }
-    if std::env::var("INV").is_ok() {
-        eprintln!(
-            "search says {:.1}, closing {:.2}, from cut {} corner {}",
-            chain.cost, chain.end.apart, lay.first, lay.corner
-        );
-        for p in &chain.pieces {
-            eprintln!(
-                "  {:?} {:?}{} {}..{} {:.2},{:.2} -> {:.2},{:.2}",
-                p.kind,
-                p.joint,
-                if p.level { " level" } else { "" },
-                p.a,
-                p.b,
-                p.shape[0].x,
-                p.shape[0].y,
-                p.shape[3].x,
-                p.shape[3].y
-            );
-        }
-    }
-    let (found, crossings) = hang(cells, &chain.pieces, |j, bend| few.off(at[j], bend), lay);
-    let mut whole = Whole::new(&found, cells, lay);
-    let begun = whole.clone();
-    let mut paid = solve::settle(&mut whole, cells, lay, &crossings)?;
-    if let Some(n) = std::env::var("TRIES")
-        .ok()
-        .and_then(|v| v.parse::<u32>().ok())
-    {
-        let first = paid.cost;
-        if first + prices.of(&whole.shapes(), lay.closed) > chain.cost + 10.0 {
-            let mut seed = 7u64;
-            for i in 0..n {
-                let far = [0.05, 0.15, 0.4, 1.0][i as usize % 4];
-                let mut w = begun.shaken(far, &mut seed);
-                if let Some(p) = solve::settle(&mut w, cells, lay, &crossings) {
-                    if p.cost < paid.cost {
-                        (whole, paid) = (w, p);
-                    }
-                }
-            }
-            let _g = LOCK.lock();
-            println!(
-                "T {:.1} {:.1} {:.1} at {:.2},{:.2}",
-                chain.cost,
-                first + prices.of(&whole.shapes(), lay.closed),
-                paid.cost + prices.of(&whole.shapes(), lay.closed),
-                cells.cuts[0].at.x,
-                cells.cuts[0].at.y
-            );
-        }
-    }
-    let shapes = whole.shapes();
-    if std::env::var("INV").is_ok() {
-        eprintln!(
-            " solved: prices {:.1} areas {:.1}",
-            prices.of(&shapes, lay.closed),
-            paid.cost
-        );
-        for p in &shapes {
-            eprintln!(
-                "  {:?} smooth {} level {} {:.2?} -> {:.2?}",
-                p.0,
-                p.1,
-                p.2,
-                (p.3[0].x, p.3[0].y),
-                (p.3[3].x, p.3[3].y)
-            );
-        }
-    }
-    if std::env::var("INVX").is_ok() {
-        let _g = LOCK.lock();
-        let n = found.len();
-        let d = |i: usize| cells.doubt2[i + 1] - cells.doubt2[i];
-        let _ = &d;
-        let sum = |a: usize, b: usize| -> f64 {
-            (a..b)
-                .map(|i| {
-                    let k = (i + cells.n - lay.first) % cells.n;
-                    let k = if cells.closed { k } else { i - lay.first };
-                    paid.each[k]
-                })
-                .sum()
-        };
-        for k in 0..n {
-            let (p, q) = (&found[(k + n - 1) % n], &found[k]);
-            let l = q.shape[0].dist(q.shape[3]);
-            println!("X piece {:?} cells {} long {:.1} turn {:.2} level {} claimed {:.2} real {:.2} at {:.1},{:.1}", q.kind, q.b.saturating_sub(q.a), l, piece::turns(&q.shape), q.level, q.paid[0], if q.b > q.a { sum(q.a, q.b) } else { 0.0 }, q.shape[0].x, q.shape[0].y);
-            if k > 0 || lay.closed {
-                let lap = if q.a < p.b { cells.n } else { 0 };
-                let joint = if k == 0 {
-                    if lay.corner {
-                        Joint::Corner
-                    } else {
-                        Joint::Inside
-                    }
-                } else {
-                    q.joint
-                };
-                let claimed = if k == 0 { chain.end.apart } else { q.paid[1] };
-                println!("X joint {:?} {:?}-{:?} level {} cells {} claimed {:.2} real {:.2} at {:.1},{:.1}", joint, p.kind, q.kind, q.level, q.a + lap - p.b, claimed, sum(p.b, q.a + lap), q.shape[0].x, q.shape[0].y);
-            }
-        }
-        let _ = solve::cost_again(&whole, cells, lay, &paid.crossings);
-        solve::TOLD.with(|t| {
-            for (n, c) in t.borrow().iter() {
-                println!("Y {n} {c:.3}");
-            }
-        });
-        println!(
-            "X other claimed 0 real {:.2}",
-            paid.cost - sum(lay.first, lay.last)
-        );
-        println!(
-            "X end claimed {:.2} real {:.2} at {:.2},{:.2}",
-            chain.cost,
-            prices.of(&shapes, lay.closed) + paid.cost,
-            cells.cuts[0].at.x,
-            cells.cuts[0].at.y
-        );
-    }
-    let cost = prices.of(&shapes, lay.closed) + paid.cost;
-    Some((whole, cost, paid))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -566,14 +313,8 @@ mod tests {
 
     fn drawn(pieces: &[[Point; 4]], doubt: f64) -> Drawing {
         let p = outline(pieces);
-        let outline = Outline {
-            points: &p,
-            sigma: &vec![doubt; p.len()],
-            readings: &[],
-            closed: true,
-            ends: [[0.0; 2]; 2],
-        };
-        draw(&outline, &Prices::default())
+        let cells = Cells::new(&p, &vec![doubt; p.len()], &[], true);
+        draw(cells, [[0.0; 2]; 2], &Prices::default())
             .expect("a drawing")
             .drawing
     }

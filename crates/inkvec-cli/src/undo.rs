@@ -20,6 +20,9 @@
 //! wrong about a detail, nothing is invented: the picture's own pixels stay, with as much
 //! damage as they had there.
 //!
+//! What the codec does to the drawing is also how far the repaired picture may still be off, and is
+//! handed on with it ([`inkvec_trace::CodecNoise`]).
+//!
 //! The codec is read from the file ([`jpeg::Codec`]). The filter is not written anywhere, so it is
 //! measured ([`measure`]): how much of each known filter, together, explains best how the
 //! picture differs from `S`. A picture that shows no filter is left alone, to the last bit.
@@ -35,9 +38,10 @@ mod render;
 
 use crate::args::{Args, TraceMode};
 use inkvec_sr::Mode;
-use inkvec_trace::Rgba;
+use inkvec_trace::{CodecNoise, Rgba};
 use jpeg::{brightness, Codec};
 use render::{Px, Sampled, FILTERS};
+use std::sync::Arc;
 
 /// With no more wide edges than this ([`Edges`]) no filter is looked for.
 const WIDE: f64 = 0.25;
@@ -71,9 +75,9 @@ type Amounts = [f64; FILTERS];
 
 /// What a drawing says about the picture it was traced from.
 enum Look {
-    /// Something was done to it, and this is the picture without; and whether that leaves
-    /// nothing.
-    Damaged(Rgba, bool),
+    /// Something was done to it, and this is the picture without; whether that leaves nothing;
+    /// and for a JPEG, how far off it may still be.
+    Damaged(Rgba, bool, Option<CodecNoise>),
     /// Nothing was: its pixels are the averages of what they cover.
     Exact,
     /// Neither can be told.
@@ -129,9 +133,10 @@ pub(crate) fn undone<T, E>(
         return Ok(as_it_came(true));
     }
     let mut sw = inkvec_trace::Stopwatch::start();
-    let repaired = |img: Rgba, exact_pixels: bool| {
+    let repaired = |img: Rgba, exact_pixels: bool, noise: Option<CodecNoise>| {
         let args = Args {
             undone: codec.is_some(),
+            codec_noise: noise.map(Arc::new),
             exact_pixels,
             ..args.clone()
         };
@@ -155,13 +160,13 @@ pub(crate) fn undone<T, E>(
     let first = look(img, svg(&trace(img.clone(), &quick)?), codec);
     sw.mark("undo");
     match first {
-        Look::Damaged(first, _) if codec.is_some() => Ok(repaired(first, false)),
-        Look::Damaged(first, _) => {
+        Look::Damaged(first, _, noise) if codec.is_some() => Ok(repaired(first, false, noise)),
+        Look::Damaged(first, ..) => {
             let drawing = trace(first.clone(), &price(&first, quiet))?;
             let second = look(img, svg(&drawing), None);
             sw.mark("undo");
             Ok(match second {
-                Look::Damaged(second, exact) => repaired(second, exact),
+                Look::Damaged(second, exact, _) => repaired(second, exact, None),
                 Look::Exact => as_it_came(true),
                 Look::Unclear => as_it_came(false),
             })
@@ -171,7 +176,7 @@ pub(crate) fn undone<T, E>(
             let first = look(img, svg(&drawing), None);
             sw.mark("undo");
             Ok(match first {
-                Look::Damaged(first, exact) => repaired(first, exact),
+                Look::Damaged(first, exact, _) => repaired(first, exact, None),
                 Look::Exact if bare <= BARE => as_it_came(true),
                 _ => Outcome::Traced(drawing),
             })
@@ -278,10 +283,15 @@ fn look(picture: &Rgba, svg: &str, codec: Option<&Codec>) -> Look {
             [c[0] * a, c[1] * a, c[2] * a, a]
         })
         .collect();
-    let (mark, mended) = match codec {
-        Some(codec) => (codec_marks(&seen, &drawn, codec), false),
+    let (mark, mended, noise) = match codec {
+        Some(codec) => {
+            let (mark, noise) = codec_marks(&seen, &drawn, codec);
+            (mark, false, Some(noise))
+        }
         None => match measure(&seen, &drawn) {
-            Verdict::Filter(amounts, mended) => (filter_marks(&seen, &drawn, &amounts), mended),
+            Verdict::Filter(amounts, mended) => {
+                (filter_marks(&seen, &drawn, &amounts), mended, None)
+            }
             Verdict::Exact => return Look::Exact,
             Verdict::Unclear => return Look::Unclear,
         },
@@ -301,7 +311,7 @@ fn look(picture: &Rgba, svg: &str, codec: Option<&Codec>) -> Look {
         }
         c[3] = level(a);
     }
-    Look::Damaged(out, mended)
+    Look::Damaged(out, mended, noise)
 }
 
 /// A premultiplied colour, kept to what can be stored.
@@ -341,8 +351,9 @@ fn filter_marks(seen: &[Px], drawn: &Sampled, amounts: &Amounts) -> Vec<Px> {
     out
 }
 
-/// What the filter and the codec together add to every pixel of the drawing.
-fn codec_marks(seen: &[Px], drawn: &Sampled, codec: &Codec) -> Vec<Px> {
+/// What the filter and the codec together add to every pixel of the drawing, and how much of that
+/// is the codec's.
+fn codec_marks(seen: &[Px], drawn: &Sampled, codec: &Codec) -> (Vec<Px>, CodecNoise) {
     // The file was resized before it was saved, so each filter is compared as the codec
     // leaves it: in brightness, which a JPEG keeps best.
     let light = |p: &Px| brightness([p[0], p[1], p[2]]);
@@ -377,9 +388,16 @@ fn codec_marks(seen: &[Px], drawn: &Sampled, codec: &Codec) -> Vec<Px> {
         let v = held(plus(drawn.exact[n.at], blend(&n.change, &amounts)));
         filtered[n.at] = [v[0], v[1], v[2]];
     }
-    (drawn.exact.iter().zip(&codec.pass(&filtered)))
+    let passed = codec.pass(&filtered);
+    let less = |a: &[f32; 3], b: &[f32; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    let change: Vec<[f32; 3]> = (passed.iter().zip(&filtered))
+        .map(|(a, b)| less(a, b))
+        .collect();
+    let marks = (drawn.exact.iter().zip(&passed))
         .map(|(e, t)| [t[0] - e[0], t[1] - e[1], t[2] - e[2], 0.0])
-        .collect()
+        .collect();
+    let noise = CodecNoise::new(codec.size(), codec.blocks(), &change);
+    (marks, noise)
 }
 
 /// What the marks beside the edges say.

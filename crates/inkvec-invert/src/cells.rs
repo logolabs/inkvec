@@ -15,6 +15,7 @@
 //! The areas are kept summed from the start of the outline ([`Cells::swept`]), so the area over
 //! any run of pixels is the difference of two numbers, however long the run.
 
+use crate::noise;
 use inkvec_core::math::DetMath;
 use inkvec_core::{Point, Vec2};
 use std::collections::HashMap;
@@ -96,6 +97,9 @@ pub struct Calm {
     pub curve: [[f64; 4]; 4],
     /// The least that any smooth piece pays.
     pub least: f64,
+    /// The sum of the squared lengths of its passages, over the square of their sum: one over how
+    /// many they are, if they are alike.
+    pub even: f64,
 }
 
 impl Calm {
@@ -152,11 +156,16 @@ pub struct Cells {
     pub turned: Vec<f64>,
     /// What each merged cell says beyond its area, once round; nothing if none are merged.
     pub calm: Vec<Option<Calm>>,
+    /// What each few cells in a row leave of their areas ([`noise`]).
+    pub(crate) uneven: Vec<Option<f64>>,
     /// The number of cells, once round.
     pub n: usize,
     /// Whether the outline closes on itself.
     pub closed: bool,
 }
+
+/// How far outside its cell a corner may seem to lie however well the areas are known, px.
+const OUTSIDE: f64 = 0.1;
 
 /// How far to either side the direction of the outline is read, px.
 const LOOK: f64 = 1.0;
@@ -281,7 +290,27 @@ impl Cells {
         add(&way, readings, &mut all, &mut lap);
         share(&way, sigma, &mut all);
         merge_slivers(&way, &mut all);
-        Self::from_crossings(&all, lap, closed)
+        let mut out = Self::from_crossings(&all, lap, closed);
+        out.uneven = noise::windows(&out);
+        out
+    }
+
+    /// The same outline in a picture as noisy as `level` ([`noise::level`]), with its areas doubted
+    /// that much more where they are worse than their doubts say.
+    pub fn noisier(mut self, level: f64) -> Self {
+        let raised = noise::raised(&self, level);
+        if raised.iter().all(|&f| f == 1.0) {
+            return self;
+        }
+        let was = std::mem::take(&mut self.doubt2);
+        let mut sum = 0.0;
+        self.doubt2.push(sum);
+        for i in 1..was.len() {
+            sum += raised[(i - 1) % self.n] * (was[i] - was[i - 1]);
+            self.doubt2.push(sum);
+        }
+        self.weigh();
+        self
     }
 
     pub(crate) fn none(closed: bool) -> Self {
@@ -295,6 +324,7 @@ impl Cells {
             hides: Vec::new(),
             turned: Vec::new(),
             calm: Vec::new(),
+            uneven: Vec::new(),
             n: 0,
             closed,
         }
@@ -321,6 +351,7 @@ impl Cells {
             hides: vec![f64::INFINITY; laps],
             turned: Vec::with_capacity(laps),
             calm: Vec::new(),
+            uneven: Vec::new(),
             n,
             closed,
         };
@@ -363,19 +394,29 @@ impl Cells {
             }
             out.boxes.push(b);
         }
-        for i in 0..laps - 1 {
-            let (e, x) = (out.cuts[i].at, out.cuts[i + 1].at);
-            let bulge = out.area(i, i + 1) - 0.5 * cross(e, x);
-            out.sharp
-                .push(bulge.abs() > TURNS * e.dist(x).powi(2) + 0.05);
+        out.weigh();
+        out
+    }
+
+    /// Hold the area of each cell against its doubt: whether there is a corner in it, and what it
+    /// says of a line.
+    fn weigh(&mut self) {
+        self.sharp.clear();
+        self.straight.clear();
+        for i in 0..self.last() {
+            let (e, x) = (self.cuts[i].at, self.cuts[i + 1].at);
+            let bulge = self.area(i, i + 1) - 0.5 * cross(e, x);
+            let doubt2 = self.doubt2[i + 1] - self.doubt2[i];
+            self.sharp
+                .push(bulge.abs() > TURNS * e.dist(x).powi(2) + (3.0 * doubt2.sqrt()).max(0.05));
             let v = x - e;
             let l2 = v.dot(v).max(1e-9);
             let q = Vec2 {
                 x: 0.5 * v.x + v.y * bulge / l2,
                 y: 0.5 * v.y - v.x * bulge / l2,
             };
-            let w = l2 / (out.doubt2[i + 1] - out.doubt2[i]);
-            out.straight.push(Straight {
+            let w = l2 / doubt2;
+            self.straight.push(Straight {
                 w,
                 x: w * q.x,
                 y: w * q.y,
@@ -384,7 +425,6 @@ impl Cells {
                 yy: w * q.y * q.y,
             });
         }
-        out
     }
 
     /// Which cuts to keep for the same outline in fewer and longer cells ([`Cells::only`]).
@@ -508,6 +548,7 @@ impl Cells {
             hides: Vec::with_capacity(laps),
             turned: Vec::with_capacity(laps),
             calm: Vec::with_capacity(n),
+            uneven: Vec::new(),
             n,
             closed: self.closed,
         };
@@ -546,6 +587,16 @@ impl Cells {
             }
         }
         out
+    }
+
+    /// How far out of the pixels of cells `a..b` a corner may seem to lie, px. A tip of 53 degrees
+    /// that reaches `d` px into the next pixel covers d²/2 of it, which shows once it is more than
+    /// that is in doubt.
+    pub(crate) fn past(&self, a: usize, b: usize) -> f64 {
+        let doubt2 = (a..b)
+            .map(|i| self.doubt2[i + 1] - self.doubt2[i])
+            .fold(0.0, f64::max);
+        (2.0 * doubt2.sqrt()).sqrt().max(OUTSIDE)
     }
 
     /// What cell `i` says of a piece through it beyond its area, if it is a merged one.

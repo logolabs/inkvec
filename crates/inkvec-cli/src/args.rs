@@ -166,6 +166,9 @@ pub struct Args {
     /// Set by [`crate::undo`], never on the command line: the marks of the JPEG codec were
     /// taken out of the raster being traced (see `inkvec_trace::ColorOptions::undone`).
     pub undone: bool,
+    /// Set by [`crate::undo`], never on the command line: how far off the colours of a picture
+    /// may still be that was a JPEG (see `inkvec_trace::ColorOptions::codec_noise`).
+    pub codec_noise: Option<std::sync::Arc<inkvec_trace::CodecNoise>>,
     /// Set by [`crate::undo`], never on the command line: the pixels are what a renderer
     /// makes, or were put back to that (see `inkvec_trace::ColorOptions::exact_pixels`).
     pub exact_pixels: bool,
@@ -317,6 +320,7 @@ impl Default for Args {
             no_undo: false,
             restored: false,
             undone: false,
+            codec_noise: None,
             exact_pixels: false,
             draft: false,
             sr: inkvec_sr::Mode::Off,

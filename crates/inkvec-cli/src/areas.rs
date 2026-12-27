@@ -4,7 +4,7 @@ use inkvec_core::math::DetMath;
 use inkvec_core::{Point, Polyline};
 use inkvec_fit::curves::Segment;
 use inkvec_fit::FittedPath;
-use inkvec_invert::{Drawing, Drawn, Hold, Prices};
+use inkvec_invert::{draw, noise, Cells, Drawing, Drawn, Hold, Prices};
 use inkvec_trace::boundary_opt::{Reading, Solved};
 use inkvec_trace::planar::PlanarMap;
 use inkvec_trace::symmetry::{Mirror, Symmetry};
@@ -36,6 +36,8 @@ pub(crate) struct Areas<'a> {
     solved: &'a [Solved],
     /// What a drawing costs in a picture of this size.
     prices: Prices,
+    /// How noisy the picture's areas are, as a share of what they are doubted by.
+    noise: f64,
     /// The junctions.
     nodes: HashMap<u32, Junction>,
     /// The boundaries as they are drawn, but for those that no drawing meets and those that are
@@ -257,27 +259,25 @@ impl<'a> Areas<'a> {
             map,
             solved,
             prices: Prices::at(map.width.min(map.height) as f64),
+            noise: 1.0,
             nodes: HashMap::new(),
             drawn: Vec::new(),
         };
-        let first: Vec<Option<Drawn>> = (map.edges.par_iter().zip(solved).enumerate())
+        let read: Vec<Option<Cells>> = (map.edges.par_iter().zip(solved).enumerate())
             .map(|(k, (e, s))| {
-                if skip(k) || s.points.len() < 2 {
-                    return None;
-                }
+                let some = !skip(k) && s.points.len() >= 2;
+                some.then(|| cells(&s.points, &e.sigma, &s.readings, e.closed))
+            })
+            .collect();
+        out.noise = noise::level(read.iter().flatten());
+        let first: Vec<Option<Drawn>> = (read.into_par_iter().zip(&map.edges).zip(solved))
+            .map(|((cells, e), s)| {
                 let ends = if e.closed {
                     [[0.0; 2]; 2]
                 } else {
                     ends_of(s).map(|p| out.free(p))
                 };
-                outline(
-                    &s.points,
-                    &e.sigma,
-                    &s.readings,
-                    e.closed,
-                    ends,
-                    &out.prices,
-                )
+                draw(cells?.noisier(out.noise), ends, &out.prices)
             })
             .collect();
         out.nodes = out.meet(&first, symmetry);
@@ -333,14 +333,8 @@ impl<'a> Areas<'a> {
             free
         };
         let at = [p.points[0], p.points[p.points.len() - 1]];
-        let mut d = outline(
-            &p.points,
-            &p.sigma,
-            &readings,
-            p.closed,
-            at.map(doubt),
-            &self.prices,
-        )?;
+        let cells = cells(&p.points, &p.sigma, &readings, p.closed).noisier(self.noise);
+        let mut d = draw(cells, at.map(doubt), &self.prices)?;
         // The way boundary `k` runs through the junctions.
         let mut holds = [Hold::default(); 2];
         if !self.map.edges[k].closed {
@@ -641,48 +635,10 @@ fn end(s: &inkvec_invert::Segment) -> Point {
     }
 }
 
-/// Draw a polygon and what the picture has beyond it, or nothing when no drawing meets them.
-/// `ends` is the doubt of where it ends, if it does not close.
-fn outline(
-    points: &[Point],
-    sigma: &[f64],
-    readings: &[Reading],
-    closed: bool,
-    ends: [[f64; 2]; 2],
-    prices: &Prices,
-) -> Option<Drawn> {
-    let k = inkvec_core::env::number("INV_S").unwrap_or(0.4);
-    let sigma: Vec<f64> = sigma.iter().map(|s| s * k).collect();
-    if let Ok(dir) = std::env::var("INV_DUMP") {
-        use std::fmt::Write;
-        let mut t = format!("{} {}\n", u8::from(closed), points.len());
-        for (q, s) in points.iter().zip(&sigma) {
-            let _ = writeln!(t, "{} {} {}", q.x, q.y, s);
-        }
-        for q in readings {
-            let _ = writeln!(
-                t,
-                "reading {} {} {} {} {} {}",
-                q.side.0, q.side.1, q.pixel.0, q.pixel.1, q.area, q.doubt
-            );
-        }
-        let _ = writeln!(
-            t,
-            "ends {} {} {} {}",
-            ends[0][0], ends[0][1], ends[1][0], ends[1][1]
-        );
-        let _ = std::fs::write(
-            format!(
-                "{dir}/{:.2}_{:.2}_{}.txt",
-                points[0].x,
-                points[0].y,
-                points.len()
-            ),
-            t,
-        );
-    }
-    let readings: Vec<inkvec_invert::Reading> = readings
-        .iter()
+/// What the picture holds of an outline: of its polygon, and beyond it.
+fn cells(points: &[Point], sigma: &[f64], readings: &[Reading], closed: bool) -> Cells {
+    let sigma: Vec<f64> = sigma.iter().map(|s| UNREAD * s).collect();
+    let readings: Vec<_> = (readings.iter())
         .map(|t| inkvec_invert::Reading {
             side: t.side,
             pixel: t.pixel,
@@ -690,15 +646,12 @@ fn outline(
             doubt: t.doubt,
         })
         .collect();
-    let outline = inkvec_invert::Outline {
-        points,
-        sigma: &sigma,
-        readings: &readings,
-        closed,
-        ends,
-    };
-    inkvec_invert::draw(&outline, prices)
+    Cells::new(points, &sigma, &readings, closed)
 }
+
+/// The doubt of an area that was not read, px², by the doubt of the points around it, px: the
+/// points of one pixel are not all off to the same side.
+const UNREAD: f64 = 0.4;
 
 /// A drawing as the rest of the engine writes it.
 fn path(d: &Drawing, closed: bool) -> FittedPath {
@@ -719,48 +672,34 @@ fn path(d: &Drawing, closed: bool) -> FittedPath {
     }
 }
 
-/// An arc that turns by twice `half`, to the left if positive.
-///
-/// The larger ones become two. An arc is written by its radius and where it ends, and near half
-/// a turn that says next to nothing of where its middle is: ends that are rounded, or made one
-/// with another shape's, move it by half a pixel.
+/// An arc that turns by twice `half`, to the left if positive, as cubics: what refines the drawing
+/// against the pixels later moves a cubic's joints and leaves an arc's where they are, and what
+/// writes it knows an arc of a circle by its handles.
 fn arc(from: Point, end: Point, half: f64, out: &mut Vec<Segment>) {
+    let c = end - from;
+    if half.abs() < 1e-6 {
+        out.push(Segment::Line(end));
+        return;
+    }
     if half.abs() > MOST {
-        let (c, up) = (end - from, 0.5 * (0.5 * half).det_tan());
+        let up = 0.5 * (0.5 * half).det_tan();
         let mid = Point::new(from.x + 0.5 * c.x + up * c.y, from.y + 0.5 * c.y - up * c.x);
         arc(from, mid, 0.5 * half, out);
         arc(mid, end, 0.5 * half, out);
         return;
     }
-    if std::env::var("ARCC").map_or(true, |v| v != "0") {
-        let (c, k) = (end - from, half.det_cos());
-        // handles of a cubic standing for the arc
-        let l = c.norm() * (4.0 / 3.0) * (0.5 * half).det_tan() / (2.0 * half.det_sin());
-        let l = if half.abs() < 1e-6 { c.norm() / 3.0 } else { l };
-        let (e, n) = ((c.x / c.norm(), c.y / c.norm()), half.det_sin());
-        let a = Point::new(
-            from.x + l * (k * e.0 + n * e.1),
-            from.y + l * (k * e.1 - n * e.0),
-        );
-        let b = Point::new(
-            end.x - l * (k * e.0 - n * e.1),
-            end.y - l * (k * e.1 + n * e.0),
-        );
-        if half.abs() < 1e-6 {
-            out.push(Segment::Line(end));
-        } else {
-            out.push(Segment::Cubic(a, b, end));
-        }
-        return;
-    }
-    let sin = half.det_sin().abs();
-    out.push(if sin < 1e-6 {
-        Segment::Line(end)
-    } else {
-        Segment::circular_arc(0.5 * from.dist(end) / sin, false, half > 0.0, end)
-    });
+    let (sin, cos) = half.det_sin_cos();
+    // The handles, as a share of the chord: turned away from it by `half`.
+    let l = 2.0 / 3.0 * (0.5 * half).det_tan() / sin;
+    let (x, y) = (l * cos, l * sin);
+    out.push(Segment::Cubic(
+        Point::new(from.x + x * c.x + y * c.y, from.y + x * c.y - y * c.x),
+        Point::new(end.x - x * c.x + y * c.y, end.y - x * c.y - y * c.x),
+        end,
+    ));
 }
 
-/// Half the turn of the largest arc that is written as one, radians: 55 degrees. Of the arcs that
-/// artists write one in fifty turns further.
+/// Half the turn of the largest arc that is one cubic, radians: 55 degrees. Up to there it strays
+/// from its circle by less than a thousandth of the radius, and of the arcs that artists write one
+/// in fifty turns further.
 const MOST: f64 = 0.96;

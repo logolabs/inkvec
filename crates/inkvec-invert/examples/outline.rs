@@ -1,6 +1,6 @@
 //! Draw outlines from a text file: for each, a line `closed n`, then `n` lines `x y sigma`.
 use inkvec_core::Point;
-use inkvec_invert::{draw, Outline, Prices};
+use inkvec_invert::{draw, Cells, Prices};
 
 fn main() {
     let name = std::env::args().nth(1).expect("a file");
@@ -26,17 +26,8 @@ fn main() {
             sigma.push(row[2] * scale);
         }
         let t = std::time::Instant::now();
-        let d = draw(
-            &Outline {
-                points: &points,
-                sigma: &sigma,
-                readings: &[],
-                closed: head[0] == 1,
-                ends: [[0.0; 2]; 2],
-            },
-            &Prices::default(),
-        )
-        .map(|d| d.drawing);
+        let cells = Cells::new(&points, &sigma, &[], head[0] == 1);
+        let d = draw(cells, [[0.0; 2]; 2], &Prices::default()).map(|d| d.drawing);
         let ms = t.elapsed().as_secs_f64() * 1e3;
         match d {
             Some(d) => {

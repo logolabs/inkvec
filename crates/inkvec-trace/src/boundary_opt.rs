@@ -685,6 +685,7 @@ pub(crate) fn settle(
     map: &mut PlanarMap,
     solved: Option<&mut Report>,
     (rgb, face, alpha): (&[[f32; 3]], &[FillModel], Option<(&[f32], &[f32])>),
+    codec: Option<&crate::CodecNoise>,
 ) -> Vec<Solved> {
     let Some((seen, band)) = solved.and_then(|r| {
         let mut seen = r.seen.take()?;
@@ -700,7 +701,7 @@ pub(crate) fn settle(
         prob.band = Some(band);
         prob.bucket_band(&vars.start);
         let band = prob.band.take().expect("just set");
-        reading::read(&prob, &band, &vars, &vars.start, scatter)
+        reading::read(&prob, &band, &vars, &vars.start, scatter, codec)
     };
     let solved = (map.edges.iter().zip(readings))
         .map(|(e, readings)| Solved {

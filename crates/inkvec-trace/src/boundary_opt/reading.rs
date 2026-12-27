@@ -9,16 +9,20 @@
 //!
 //! So the picture is read once more against the final polygons. In a pixel with the edges `i`,
 //! across which the colour steps by `sᵢ`, whose polygons are off by areas `aᵢ` of doubt [`AREA`],
-//! the colour is off by `Σ aᵢ·sᵢ` and by a noise of variance `e²`. What that says of the areas is
+//! the colour is off by `Σ aᵢ·sᵢ` and by a noise of covariance `N`. What that says of the areas is
 //!
-//! `aᵢ = sᵢ·M⁻¹·off`, to within `AREA²·(1 − sᵢ·M⁻¹·sᵢ)`, with `M = Σ sᵢ·sᵢᵀ + (e/AREA)²`.
+//! `aᵢ = AREA²·sᵢ·M⁻¹·off`, to within `AREA²·(1 − AREA²·sᵢ·M⁻¹·sᵢ)`, with
+//! `M = AREA²·Σ sᵢ·sᵢᵀ + N`.
 //!
 //! Where one edge steps from black to white that is the area to a thousandth of a pixel. Where two
 //! sides of a hairline share the pixel it is what they have together, and next to nothing of
-//! either; where the step is four levels, it is what the noise of a level allows.
+//! either; where the step is four levels, it is what the noise of a level allows. And in a JPEG,
+//! whose colours are off more than its brightness ([`CodecNoise`]), it is what its brightness says
+//! where there is a step in that.
 
 use super::doubt::ends;
 use super::{Problem, Vars};
+use crate::codec_noise::{along as noise_along, CodecNoise};
 use inkvec_core::Point;
 
 /// What the picture says of an edge in one pixel.
@@ -35,8 +39,12 @@ pub struct Reading {
     pub doubt: f64,
 }
 
-/// How far off the area of a polygon may be in a pixel that says nothing of it, px².
+/// How far off the area of a polygon may be in a pixel that says nothing of it, px²; the solve
+/// may be off by more where the colours themselves are.
 const AREA: f64 = 0.1;
+
+/// And how far at most.
+const FAR: f64 = 0.5;
 
 /// The standard deviation of a colour written with 256 levels, from 0 to 1.
 const LEVEL: f64 = 0.001_13;
@@ -73,6 +81,8 @@ struct Passage {
     len: f64,
     mid: Point,
     step: [f64; 4],
+    /// How far off its polygon's area may be, squared.
+    free: f64,
 }
 
 /// Every edge's readings (after [`Problem::bucket_band`] at `pos`). `scatter` is the colour that
@@ -83,6 +93,7 @@ pub(super) fn read(
     vars: &Vars,
     pos: &[Point],
     scatter: f64,
+    codec: Option<&CodecNoise>,
 ) -> Vec<Vec<Reading>> {
     let mut out = vec![Vec::new(); vars.var.len()];
     // Which of its edge's points each unknown is, but for junctions.
@@ -108,7 +119,6 @@ pub(super) fn read(
         }
     };
     let least = LEAST * (prob.w.min(prob.h) as f64 / 128.0).max(1.0);
-    let least = inkvec_core::env::number("INV_F").map_or(least, |f| f * least);
     let (noise, near) = noise(prob, band, scatter);
     let of = |f: u16| {
         noise
@@ -121,10 +131,15 @@ pub(super) fn read(
     prob.visit_cut(band, |res, pieces| {
         here.clear();
         let mut e2 = 0.0f64;
+        let mut noise = [[0.0; 4]; 4];
         for (pc, step) in pieces {
             if here.is_empty() {
                 let at = |a: f64, b: f64| (0.5 * (a + b)).round() as i64;
-                e2 = e2.max(near.at(at(pc.from.x, pc.to.x), at(pc.from.y, pc.to.y)));
+                let pixel = (at(pc.from.x, pc.to.x), at(pc.from.y, pc.to.y));
+                e2 = e2.max(near.at(pixel.0, pixel.1));
+                if let Some(c) = codec {
+                    noise = c.at(prob.w, pixel);
+                }
             }
             e2 = e2.max(of(pc.l)).max(of(pc.r));
             let edge = pc.edge as usize;
@@ -137,16 +152,26 @@ pub(super) fn read(
                 len: pc.from.dist(pc.to),
                 mid: Point::new(0.5 * (pc.from.x + pc.to.x), 0.5 * (pc.from.y + pc.to.y)),
                 step,
+                free: 0.0,
             });
         }
         one_each(&mut here, vars);
-        let Some(m) = inverse(&here, e2 / (AREA * AREA)) else {
+        for (i, row) in noise.iter_mut().enumerate() {
+            row[i] += e2;
+        }
+        for p in &mut here {
+            // Where the solve weighs all channels alike, this is what the noise moves it by.
+            let square = p.step.iter().map(|d| d * d).sum::<f64>().max(1e-9);
+            let by = codec.map_or(0.0, |_| noise_along(&noise, &p.step) / (square * square));
+            p.free = AREA * AREA + by.min(FAR * FAR);
+        }
+        let Some(m) = inverse(&here, &noise) else {
             return;
         };
         for p in &here {
-            let by = times(&m, p.step);
+            let by = times(&m, p.step).map(|v| p.free * v);
             let dot = |v: [f64; 4]| by.iter().zip(v).map(|(a, b)| a * b).sum::<f64>();
-            let open = AREA * AREA * (1.0 - dot(p.step)).max(0.0);
+            let open = p.free * (1.0 - dot(p.step)).max(0.0);
             out[p.edge].push(Reading {
                 side: (p.side, along(vars, pos, p.edge, p.side, p.mid)),
                 pixel: (p.mid.x.round() as i64, p.mid.y.round() as i64),
@@ -156,7 +181,13 @@ pub(super) fn read(
         }
     });
     prob.visit_clear(band, |pixel, face, off, colour| {
-        let found = tip(prob, pixel, face, off, colour, of(face));
+        let mut noise = of(face).max(near.most(pixel.0, pixel.1));
+        if let Some(c) = codec {
+            let square = off.iter().map(|d| d * d).sum::<f64>().max(1e-12);
+            let c = c.at(prob.w, (pixel.0 as i64, pixel.1 as i64));
+            noise += noise_along(&c, &off) / square;
+        }
+        let found = tip(prob, pixel, face, off, colour, noise);
         if let Some((edge, over, at, area, doubt)) = found {
             if let Some(side) = side_of(edge, over) {
                 out[edge].push(Reading {
@@ -190,28 +221,41 @@ struct Near {
     clear: Vec<f32>,
 }
 
-/// How far around a pixel the noise is taken from, px: a quarter of a block of a JPEG, in which a
-/// corner's noise spreads.
+/// How far around a pixel that an edge crosses its noise is taken from, px.
 const AROUND: i64 = 2;
 
+/// And around a pixel that none crosses: far enough for most of those to have nothing of the
+/// corner whose tip may be in it.
+const WIDE: i64 = 4;
+
 impl Near {
-    /// The variance of a channel's colour around a pixel, as its clear neighbours tell.
+    /// The mean squares of the clear pixels around one, but for its own.
+    fn around(&self, x: i64, y: i64, far: i64) -> impl Iterator<Item = f64> + '_ {
+        ((y - far).max(0)..=(y + far).min(self.h - 1))
+            .flat_map(move |cy| {
+                ((x - far).max(0)..=(x + far).min(self.w - 1)).map(move |cx| (cx, cy))
+            })
+            .filter(move |&at| at != (x, y))
+            .map(|(cx, cy)| f64::from(self.clear[(cy * self.w + cx) as usize]))
+            .filter(|&v| v >= 0.0)
+    }
+
+    /// The variance of a channel's colour in a pixel that an edge crosses, as its clear neighbours
+    /// tell.
     fn at(&self, x: i64, y: i64) -> f64 {
-        let (mut sum, mut count) = (0.0f64, 0);
-        for cy in (y - AROUND).max(0)..=(y + AROUND).min(self.h - 1) {
-            for cx in (x - AROUND).max(0)..=(x + AROUND).min(self.w - 1) {
-                let v = self.clear[(cy * self.w + cx) as usize];
-                if v >= 0.0 {
-                    sum += f64::from(v);
-                    count += 1;
-                }
-            }
+        let (sum, count) = (self.around(x, y, AROUND)).fold((0.0, 0), |(s, n), v| (s + v, n + 1));
+        sum / f64::from(count.max(1))
+    }
+
+    /// The variance of a channel's colour in a pixel that no edge crosses, as most of its clear
+    /// neighbours have it: the tip of a corner may be in one of them too.
+    fn most(&self, x: usize, y: usize) -> f64 {
+        let mut all: Vec<f64> = self.around(x as i64, y as i64, WIDE).collect();
+        if all.is_empty() {
+            return 0.0;
         }
-        if count == 0 {
-            0.0
-        } else {
-            sum / f64::from(count)
-        }
+        let half = all.len() / 2;
+        *all.select_nth_unstable_by(half, f64::total_cmp).1 / MEDIAN
     }
 }
 
@@ -219,14 +263,12 @@ impl Near {
 /// rounding, the scatter of the outlines, and what the pixels of the face that no edge crosses are
 /// off by. And what those are off by around every pixel.
 fn noise(prob: &Problem, band: &super::band::Band, scatter: f64) -> (Vec<f64>, Near) {
-    let share = inkvec_core::env::number("INV_C").unwrap_or(SCATTER);
-    let always = LEVEL * LEVEL + share * share * scatter / 3.0;
+    let always = LEVEL * LEVEL + SCATTER * SCATTER * scatter / 3.0;
     let mut near = Near {
         w: prob.w as i64,
         h: prob.h as i64,
         clear: vec![-1.0; prob.w * prob.h],
     };
-    let local = std::env::var("NOLOCAL").is_err();
     let mut off_by: Vec<Vec<f64>> = Vec::new();
     prob.visit_clear(band, |(x, y), face, off, _| {
         if off_by.len() <= face as usize {
@@ -234,9 +276,7 @@ fn noise(prob: &Problem, band: &super::band::Band, scatter: f64) -> (Vec<f64>, N
         }
         let square = off.iter().map(|d| d * d).sum::<f64>() / 3.0;
         off_by[face as usize].push(square);
-        if local {
-            near.clear[y * prob.w + x] = square as f32;
-        }
+        near.clear[y * prob.w + x] = square as f32;
     });
     let mut out: Vec<f64> = off_by
         .into_iter()
@@ -291,14 +331,14 @@ fn one_each(here: &mut Vec<Passage>, vars: &Vars) {
     here.extend(out.into_iter().map(|o| o.0));
 }
 
-/// `(Σ s·sᵀ + e)⁻¹` over the steps in a pixel.
-fn inverse(here: &[Passage], e: f64) -> Option<[[f64; 4]; 4]> {
+/// `(Σ free·s·sᵀ + noise)⁻¹` over the steps in a pixel.
+fn inverse(here: &[Passage], noise: &[[f64; 4]; 4]) -> Option<[[f64; 4]; 4]> {
     let mut a = [[0.0; 8]; 4];
     for (r, row) in a.iter_mut().enumerate() {
         for (c, v) in row.iter_mut().take(4).enumerate() {
-            *v = here.iter().map(|h| h.step[r] * h.step[c]).sum();
+            let steps = here.iter().map(|h| h.free * h.step[r] * h.step[c]);
+            *v = noise[r][c] + steps.sum::<f64>();
         }
-        row[r] += e;
         row[4 + r] = 1.0;
     }
     for p in 0..4 {

@@ -1,7 +1,7 @@
 //! Draw every outline of a folder of dumps and hold what each costs against the least any drawing
 //! could: `bound DIR [doubt scale] [rows shown]`.
 use inkvec_core::Point;
-use inkvec_invert::{draw, Outline, Prices, Reading};
+use inkvec_invert::{draw, Cells, Prices, Reading};
 use std::path::PathBuf;
 
 struct Dump {
@@ -83,7 +83,6 @@ fn main() {
     );
     if let Ok(parts) = std::env::var("PARTS") {
         // What an open outline costs as exactly these pieces, `L 4 297;R 298 300`.
-        use inkvec_invert::cells::Cells;
         use inkvec_invert::price::Kind;
         use inkvec_invert::search::{along, cheapest, Close};
         let d = read(&files[0], scale);
@@ -147,16 +146,8 @@ fn main() {
                         let Some(f) = files.get(i) else { break };
                         let d = read(f, scale);
                         let t = std::time::Instant::now();
-                        let got = draw(
-                            &Outline {
-                                points: &d.points,
-                                sigma: &d.sigma,
-                                readings: &d.readings,
-                                closed: d.closed,
-                                ends: d.ends,
-                            },
-                            &prices,
-                        );
+                        let cells = Cells::new(&d.points, &d.sigma, &d.readings, d.closed);
+                        let got = draw(cells, d.ends, &prices);
                         let ms = t.elapsed().as_secs_f64() * 1e3;
                         let got = got.map(|g| (g.drawing.cost, g.bound, g.drawing.segments.len()));
                         out.push((d.name, got, ms, d.points.len()));

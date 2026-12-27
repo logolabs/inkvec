@@ -11,7 +11,7 @@ use crate::arc::{bulge, round, MOST};
 use crate::cells::{cross, Cells};
 use crate::curve::{swept_to, Poly};
 use crate::hang::{Crossing, Lay};
-use crate::meet::{outside, straight, turn, OUTSIDE};
+use crate::meet::{outside, straight, turn};
 use crate::piece::turns;
 use crate::price::Kind;
 use crate::search::Piece;
@@ -81,8 +81,9 @@ struct Node {
     home: Point,
     /// How far from there it may be, px, by coordinate.
     range: [f64; 2],
-    /// The pixels a corner lies in: the least and the most of its `x`, and of its `y`.
-    pixels: Option<[f64; 4]>,
+    /// The pixels a corner lies in: the least and the most of its `x`, and of its `y`. And how
+    /// far out of them it may seem to be, px.
+    pixels: Option<([f64; 4], f64)>,
     /// The direction an open outline is to have here, at one of its ends, radians.
     along: Option<f64>,
 }
@@ -114,6 +115,9 @@ pub struct Whole {
     pieces: Vec<Body>,
     closed: bool,
 }
+
+/// The length below which an arc or a cubic has shrunk to nothing, px.
+const GONE: f64 = 0.1;
 
 /// How a point or a direction answers to the unknowns: which, and by how much.
 type Lever = Vec<(usize, Vec2)>;
@@ -179,13 +183,16 @@ impl Whole {
                 let before = found[(j + n - 1) % n].shape;
                 let at = found.get(j).map_or(before[3], |q| q.shape[0]);
                 let after = found[j % n].shape;
+                // Where it runs there, the longer of the two knows better.
                 let (d1, _) = unit(before[3] - before[2]);
                 let (d2, _) = unit(after[1] - after[0]);
-                let angle = (d1.y + d2.y).det_atan2(d1.x + d2.x);
+                let (l1, l2) = (before[0].dist(before[3]), after[0].dist(after[3]));
+                let angle = (l1 * d1.y + l2 * d2.y).det_atan2(l1 * d1.x + l2 * d2.x);
                 let level = is_smooth(j) && j < n && found[j].level && !found[j].kind.is_line();
                 let between = |p: &Piece, q: &Piece| {
                     let lap = if q.a < p.b { cells.n } else { 0 };
-                    cells.pixels(p.b, q.a + lap)
+                    let (a, b) = (p.b, q.a + lap);
+                    Some((cells.pixels(a, b)?, cells.past(a, b)))
                 };
                 let joined = closed || j > 0 && j < n;
                 Node {
@@ -211,7 +218,9 @@ impl Whole {
                     Kind::Line => Body::Line(None),
                     Kind::Round => {
                         let half = 0.5 * turns(p);
-                        Body::Round(half, half, bulge(p[0].dist(p[3]), 2.0 * half))
+                        let h = half.abs().max(1e-6);
+                        let long = p[0].dist(p[3]) * h / h.det_sin().max(1e-3);
+                        Body::Round(half, half, bulge(long, 2.0 * half))
                     }
                     Kind::Cubic => {
                         let make = |h: Vec2, smooth: bool| {
@@ -234,44 +243,6 @@ impl Whole {
         for (k, p) in found.iter().enumerate() {
             if p.kind.is_line() && p.level {
                 out.straighten(k);
-            }
-        }
-        out
-    }
-
-    pub fn shaken(&self, far: f64, seed: &mut u64) -> Self {
-        let mut r = || {
-            *seed = seed
-                .wrapping_mul(6364136223846793005)
-                .wrapping_add(1442695040888963407);
-            ((*seed >> 33) as f64 / (1u64 << 31) as f64 * 2.0 - 1.0) * far
-        };
-        let mut out = self.clone();
-        for n in &mut out.nodes {
-            if n.fixed == [false; 2] {
-                n.at.x += r();
-                n.at.y += r();
-            }
-            if !n.level {
-                n.angle += r();
-            }
-        }
-        for b in &mut out.pieces {
-            match b {
-                Body::Line(_) => {}
-                Body::Round(h, ..) => *h += r(),
-                Body::Cubic(h) => {
-                    for h in h {
-                        match h {
-                            Handle::Along(l) => *l *= 1.0 + r(),
-                            Handle::Free(v) => {
-                                let l = v.norm();
-                                v.x += l * r();
-                                v.y += l * r();
-                            }
-                        }
-                    }
-                }
             }
         }
         out
@@ -333,6 +304,83 @@ impl Whole {
                 _ => {}
             }
         }
+    }
+
+    /// The drawing without piece `k`, whose neighbours then meet where it was, and the crossings
+    /// on that. `None` if one of the neighbours is missing.
+    fn without(&self, k: usize, crossings: &[Crossing]) -> Option<(Self, Vec<Crossing>)> {
+        let n = self.pieces.len();
+        if n < 3 || !self.closed && (k == 0 || k + 1 == n) {
+            return None;
+        }
+        let (before, after) = ((k + n - 1) % n, (k + 1) % n);
+        let (p, q) = (self.nodes[k], self.nodes[self.next(k)]);
+        let smooth = p.smooth && q.smooth && !(self.is_line(before) && self.is_line(after));
+        let mut at = Point::new(0.5 * (p.at.x + q.at.x), 0.5 * (p.at.y + q.at.y));
+        // A line along an axis keeps its height.
+        for (mut node, beside) in [(p, before), (q, after)] {
+            if let Body::Line(Some(c)) = self.pieces[beside] {
+                *coordinate(&mut at, c) = *coordinate(&mut node.at, c);
+            }
+        }
+        let ((s1, c1), (s2, c2)) = (p.angle.det_sin_cos(), q.angle.det_sin_cos());
+        let mut out = self.clone();
+        for (piece, side, sign) in [(before, 1, -1.0), (after, 0, 1.0)] {
+            if let Body::Cubic(h) = &mut out.pieces[piece] {
+                if let (Handle::Along(_), false) = (h[side], smooth) {
+                    let shape = self.parts(piece, &self.places())[0].0;
+                    let (tip, end) = [(shape[1], shape[0]), (shape[2], shape[3])][side];
+                    h[side] = Handle::Free(scale(tip - end, sign));
+                }
+            }
+        }
+        out.nodes[self.next(k)] = Node {
+            at,
+            home: at,
+            smooth,
+            level: smooth && p.level && q.level,
+            angle: (s1 + s2).det_atan2(c1 + c2),
+            pixels: match (p.pixels, q.pixels) {
+                _ if smooth => None,
+                (Some((a, d)), Some((b, e))) => Some((
+                    [
+                        a[0].min(b[0]),
+                        a[1].max(b[1]),
+                        a[2].min(b[2]),
+                        a[3].max(b[3]),
+                    ],
+                    d.max(e),
+                )),
+                (a, b) => a.or(b),
+            },
+            ..q
+        };
+        out.nodes.remove(k);
+        out.pieces.remove(k);
+        // What crossed it, crosses an end of a neighbour.
+        let firsts = self.firsts();
+        let many = if matches!(self.pieces[k], Body::Round(..)) {
+            2
+        } else {
+            1
+        };
+        let moved = |&(part, t): &Crossing| match part {
+            _ if part < firsts[k] => (part, t),
+            _ if part >= firsts[k] + many => (part - many, t),
+            _ if k == 0 => (0, 0.0),
+            _ => (firsts[k] - 1, 1.0),
+        };
+        Some((out, crossings.iter().map(moved).collect()))
+    }
+
+    /// The shortest arc or cubic, if it is no longer than `long`.
+    fn vanished(&self, long: f64) -> Option<usize> {
+        (0..self.pieces.len())
+            .filter(|&k| !self.is_line(k))
+            .map(|k| (self.nodes[k].at.dist(self.nodes[self.next(k)].at), k))
+            .filter(|x| x.0 < long)
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|x| x.1)
     }
 
     fn next(&self, j: usize) -> usize {
@@ -422,20 +470,14 @@ impl Whole {
         (d.y.det_atan2(d.x), out)
     }
 
-    /// Which piece sets the direction at a smooth joint, and at which of its ends: a line, or
-    /// failing that an arc, unless it is an axis.
+    /// The line that sets the direction at a smooth joint, and at which of its ends. Where two
+    /// curves meet the joint has a direction of its own.
     fn leader(&self, j: usize) -> Option<(usize, bool)> {
         let sides = [
             self.piece_before(j).map(|k| (k, true)),
             self.piece_after(j).map(|k| (k, false)),
         ];
-        let line = sides.iter().flatten().find(|(k, _)| self.is_line(*k));
-        let round = sides
-            .iter()
-            .flatten()
-            .find(|(k, _)| matches!(self.pieces[*k], Body::Round(..)));
-        line.or(if self.nodes[j].level { None } else { round })
-            .copied()
+        sides.into_iter().flatten().find(|(k, _)| self.is_line(*k))
     }
 
     /// The direction at a smooth joint, and how it answers to the unknowns.
@@ -704,14 +746,10 @@ struct Row {
 pub struct Paid {
     /// In all, in nats: for the areas it gets wrong and for being unlike what is expected.
     pub cost: f64,
-    /// By how much it gets the area of each cell wrong, px².
-    pub off: Vec<f64>,
     /// Where it passes each cut.
     pub crossings: Vec<Crossing>,
     /// The two ends of an open outline.
     pub ends: Option<[Loose; 2]>,
-    /// What each cell costs, nats.
-    pub each: Vec<f64>,
 }
 
 /// An end of an open outline: the direction it has there, radians, and the covariance of its `x`,
@@ -741,35 +779,16 @@ const HELD: f64 = 1e-4;
 pub fn settle(whole: &mut Whole, cells: &Cells, lay: &Lay, crossings: &[Crossing]) -> Option<Paid> {
     let mut crossings = whole.on_parts(crossings);
     let all = (lay.first, lay.last);
-    let from = std::env::var("GRIP")
-        .ok()
-        .and_then(|v| v.parse::<usize>().ok())
-        .unwrap_or(0);
-    if let Ok(v) = std::env::var("PASSES") {
-        for a in v.split(',').map(|x| x.parse::<f64>().unwrap()) {
-            let p = descend(
-                whole,
-                cells,
-                all,
-                crossings,
-                &Grip {
-                    area: a,
-                    tangent: (0.2 * a).max(TANGENT),
-                },
-            )?;
-            if std::env::var("INV").is_ok() {
-                eprintln!("pass {a}: {:.2}", p.cost);
-            }
-            crossings = p.crossings;
-        }
-        let p = descend(whole, cells, all, crossings, &GRIPS[2]);
-        if std::env::var("INV").is_ok() {
-            eprintln!("pass exact: {:.2?}", p.as_ref().map(|p| p.cost));
-        }
-        return p;
-    }
-    for grip in &GRIPS[from..2] {
+    for grip in &GRIPS[..2] {
         crossings = descend(whole, cells, all, crossings, grip)?.crossings;
+    }
+    // A piece that has shrunk to nothing has no direction, and only keeps its neighbours apart.
+    while let Some((less, there)) = whole
+        .vanished(GONE)
+        .and_then(|k| whole.without(k, &crossings))
+    {
+        *whole = less;
+        crossings = descend(whole, cells, all, there, &GRIPS[1])?.crossings;
     }
     descend(whole, cells, all, crossings, &GRIPS[2])
 }
@@ -794,6 +813,13 @@ pub fn hold(
     descend(whole, cells, (lay.first, lay.last), crossings, &GRIPS[2])
 }
 
+/// The most steps of one descent.
+const STEPS: usize = 25;
+
+/// The gain below which a step is the last, nats.
+const ENOUGH: f64 = 0.005;
+
+/// Levenberg's and Marquardt's method: steps of least squares, shorter where those fail.
 fn descend(
     whole: &mut Whole,
     cells: &Cells,
@@ -804,56 +830,7 @@ fn descend(
     let mut damp = 1e-4;
     let (mut cost, mut rows, mut places) =
         equations(whole, cells, first, last, &mut crossings, grip)?;
-    let tell = |whole: &Whole, rows: &[Row], places: &Places, crossings: &[Crossing]| {
-        if std::env::var("INV").is_err() {
-            return;
-        }
-        let mut by: Vec<(f64, usize)> = rows
-            .iter()
-            .enumerate()
-            .map(|(i, r)| (0.5 * r.weight * r.off * r.off, i))
-            .collect();
-        by.sort_by(|a, b| b.0.total_cmp(&a.0));
-        for (k, first) in whole.firsts().into_iter().enumerate() {
-            let parts = whole.parts(k, places);
-            eprintln!(
-                "      piece {k} part {first} {:?} smooth {} level {} {:?}",
-                match whole.pieces[k] {
-                    Body::Line(c) => format!("line {c:?}"),
-                    Body::Round(h, home, b) =>
-                        format!("round half {h:.3} home {home:.3} bulge {b:.4}"),
-                    Body::Cubic(_) => "cubic".to_string(),
-                },
-                whole.nodes[k].smooth,
-                whole.nodes[k].level,
-                parts
-                    .iter()
-                    .map(|p| p.0.map(|q| format!("{:.2},{:.2}", q.x, q.y)).join(" "))
-                    .collect::<Vec<_>>()
-            );
-        }
-        for &(c, i) in by.iter().take(9) {
-            if c < 1.0 {
-                break;
-            }
-            if i < last - first {
-                eprintln!("      cell {} at {:.2},{:.2}: {c:.1} off {:.3} doubt {:.4} area {:.3} crossings {:.2?} {:.2?}", first + i, cells.cuts[first + i].at.x, cells.cuts[first + i].at.y, rows[i].off, rows[i].weight.powf(-0.5), cells.area(first + i, first + i + 1), crossings[i], crossings[i + 1]);
-            } else {
-                eprintln!(
-                    "      expectation {}: {c:.1} off {:.4} weight {:.3}",
-                    i - (last - first),
-                    rows[i].off,
-                    rows[i].weight
-                );
-            }
-        }
-    };
-    tell(whole, &rows, &places, &crossings);
-    let most = std::env::var("ITER")
-        .ok()
-        .and_then(|v| v.parse::<usize>().ok())
-        .unwrap_or(25);
-    for _ in 0..most {
+    for _ in 0..STEPS {
         let mut better = None;
         for _ in 0..6 {
             let Some(factor) = Factor::new(&rows, places.count, damp) else {
@@ -862,29 +839,9 @@ fn descend(
             };
             let step = factor.step(&rows);
             let big = largest(whole, &places, &step);
-            let mut trial = whole.moved(&places, &step, (1.0 / big).min(1.0));
-            // Joints are smooth along a curved way. The step went straight on, so it is brought
-            // back to that way by what costs least elsewhere.
-            for _ in 0..backs() {
-                let back = factor.step(&joins(&trial, &places, grip));
-                let far = largest(&trial, &places, &back);
-                if far > 1.0 {
-                    break;
-                }
-                trial = trial.moved(&places, &back, 1.0);
-                if far < 1e-4 {
-                    break;
-                }
-            }
+            let trial = whole.moved(&places, &step, (1.0 / big).min(1.0));
             let mut there = crossings.clone();
-            let got = equations(&trial, cells, first, last, &mut there, grip);
-            if std::env::var("INV").is_ok() {
-                eprintln!(
-                    "    cost {cost:.3} damp {damp:.1e} big {big:.2} -> {:?}",
-                    got.as_ref().map(|e| e.0)
-                );
-            }
-            if let Some(e) = got {
+            if let Some(e) = equations(&trial, cells, first, last, &mut there, grip) {
                 if e.0 <= cost {
                     better = Some((trial, there, e));
                     damp = (damp * 0.2).max(1e-9);
@@ -900,11 +857,10 @@ fn descend(
         *whole = trial;
         crossings = there;
         (cost, rows, places) = e;
-        if gain < 0.005 {
+        if gain < ENOUGH {
             break;
         }
     }
-    tell(whole, &rows, &places, &crossings);
     Some(paid(whole, cost, &rows, &places, crossings))
 }
 
@@ -924,32 +880,9 @@ fn paid(whole: &Whole, cost: f64, rows: &[Row], places: &Places, crossings: Vec<
     });
     Paid {
         cost,
-        off: rows
-            .iter()
-            .take(crossings.len() - 1)
-            .map(|r| r.off)
-            .collect(),
-        each: rows
-            .iter()
-            .take(crossings.len() - 1)
-            .map(|r| 0.5 * r.weight * r.off * r.off)
-            .collect(),
         crossings,
         ends,
     }
-}
-
-/// What a drawing pays as it stands.
-pub fn cost(whole: &Whole, cells: &Cells, lay: &Lay, crossings: &[Crossing]) -> Option<Paid> {
-    let mut crossings = whole.on_parts(crossings);
-    let (cost, rows, places) =
-        equations(whole, cells, lay.first, lay.last, &mut crossings, &GRIPS[2])?;
-    Some(paid(whole, cost, &rows, &places, crossings))
-}
-
-pub fn cost_again(whole: &Whole, cells: &Cells, lay: &Lay, crossings: &[Crossing]) -> Option<f64> {
-    let mut crossings = crossings.to_vec();
-    Some(equations(whole, cells, lay.first, lay.last, &mut crossings, &GRIPS[2])?.0)
 }
 
 /// The largest part of a step, against what a part may move at once.
@@ -1030,27 +963,7 @@ fn equations(
     let polys: Vec<Poly> = shapes.iter().map(|s| Poly::cubic(&s.0)).collect();
     let swept: Vec<[f64; 5]> = polys.iter().map(Poly::swept).collect();
     for (i, x) in crossings.iter_mut().enumerate() {
-        let was = *x;
-        *x = match locate(&polys, cells, first + i, *x, whole.closed) {
-            Some(x) => x,
-            None => {
-                if std::env::var("INV").is_ok() {
-                    let c = cells.cuts[first + i].at;
-                    eprintln!(
-                        "    cut {} at {:.2},{:.2} not passed, guess {:?} of {} parts",
-                        first + i,
-                        c.x,
-                        c.y,
-                        was,
-                        shapes.len()
-                    );
-                    for s in &shapes {
-                        eprintln!("      {:.2?}", s.0.map(|p| (p.x, p.y)));
-                    }
-                }
-                return None;
-            }
-        };
+        *x = locate(&polys, cells, first + i, *x, whole.closed)?;
     }
     let mut rows = Vec::with_capacity(last - first + 4 * n);
     let mut cost = 0.0;
@@ -1122,11 +1035,9 @@ fn equations(
         cost += 0.5 * row.weight * row.off * row.off;
         rows.push(row);
     }
-    expected(whole, &places, &shapes, grip, &mut rows, &mut cost);
+    expected(whole, &places, &shapes, &mut rows, &mut cost);
     Some((cost, rows, places))
 }
-
-thread_local!(pub static TOLD: std::cell::RefCell<Vec<(String, f64)>> = const { std::cell::RefCell::new(Vec::new()) });
 
 /// The arcs that have to run on into their neighbours, and an open outline's ends into what lies
 /// beyond them: one equation for each.
@@ -1166,24 +1077,16 @@ fn joins(whole: &Whole, places: &Places, grip: &Grip) -> Vec<Row> {
     rows
 }
 
-/// What a drawing has to keep to besides the areas and its [joins]: where no cell says, handles as of round arcs, moderate turns and joints that stay.
+/// What a drawing has to keep to besides the areas and its [joins]: where no cell says, handles as
+/// of round arcs, moderate turns and joints that stay.
 fn expected(
     whole: &Whole,
     places: &Places,
     shapes: &[([Point; 4], [Lever; 4])],
-    grip: &Grip,
     rows: &mut Vec<Row>,
     cost: &mut f64,
 ) {
-    TOLD.with(|t| t.borrow_mut().clear());
-    let tell = std::env::var("INVX").is_ok() && grip.area == 0.0;
-    let mut take = |name: &str, of: Lever, along: Vec2, off: f64, weight: f64| {
-        if tell {
-            TOLD.with(|t| {
-                t.borrow_mut()
-                    .push((name.to_string(), 0.5 * weight * off * off))
-            });
-        }
+    let mut take = |of: Lever, along: Vec2, off: f64, weight: f64| {
         let mut row: Vec<(usize, f64)> = Vec::with_capacity(of.len());
         for (u, v) in of {
             let w = along.dot(v);
@@ -1205,22 +1108,11 @@ fn expected(
             Body::Line(_) => continue,
             Body::Round(half, home, _) => {
                 if let Some(i) = places.own[k][0] {
-                    take(
-                        "home",
-                        vec![(i, X)],
-                        X,
-                        half - home,
-                        1.0 / (ANY_ANGLE * ANY_ANGLE),
-                    );
+                    take(vec![(i, X)], X, half - home, 1.0 / (ANY_ANGLE * ANY_ANGLE));
                     let over = half.abs() - HALF.0;
                     if over > 0.0 {
-                        take(
-                            "half",
-                            vec![(i, X)],
-                            X,
-                            over * half.signum(),
-                            1.0 / (HALF.1 * HALF.1),
-                        );
+                        let over = over * half.signum();
+                        take(vec![(i, X)], X, over, 1.0 / (HALF.1 * HALF.1));
                     }
                 }
                 continue;
@@ -1239,10 +1131,10 @@ fn expected(
             let off = scale(left(h), across / (l * l));
             let angle = turn(e.y.det_atan2(e.x), h.y.det_atan2(h.x));
             let far = scale(h, 1.0 / (l * c * REACH.1));
-            for (name, d, r) in [
-                ("along", along, (1.5 * (l + h.dot(e)) / c - 1.0) / HANDLE),
-                ("across", off, angle * across),
-                ("reach", far, (l / c - REACH.0).max(0.0) / REACH.1),
+            for (d, r) in [
+                (along, (1.5 * (l + h.dot(e)) / c - 1.0) / HANDLE),
+                (off, angle * across),
+                (far, (l / c - REACH.0).max(0.0) / REACH.1),
             ] {
                 if r == 0.0 {
                     continue;
@@ -1251,7 +1143,7 @@ fn expected(
                 for (point, s) in [(end, 1.0), (near, -1.0)] {
                     of.extend(lever[point].iter().map(|&(u, v)| (u, scale(v, s))));
                 }
-                take(name, of, d, r, 1.0);
+                take(of, d, r, 1.0);
             }
         }
     }
@@ -1259,24 +1151,14 @@ fn expected(
         let d = n.at - n.home;
         for ((i, d), range) in places.at[j].into_iter().zip([d.x, d.y]).zip(n.range) {
             if let Some(i) = i {
-                take(
-                    if n.range == [SLIDE; 2] {
-                        "slide"
-                    } else {
-                        "end"
-                    },
-                    vec![(i, X)],
-                    X,
-                    d,
-                    1.0 / (range * range).max(1e-12),
-                );
+                take(vec![(i, X)], X, d, 1.0 / (range * range).max(1e-12));
             }
         }
-        let Some(b) = &n.pixels else { continue };
+        let Some((b, past)) = &n.pixels else { continue };
         let d = outside(b, n.at);
         for (i, d) in places.at[j].into_iter().zip([d.x, d.y]) {
             if let Some(i) = i.filter(|_| d != 0.0) {
-                take("pixels", vec![(i, X)], X, d, 1.0 / (OUTSIDE * OUTSIDE));
+                take(vec![(i, X)], X, d, 1.0 / (past * past));
             }
         }
     }
@@ -1340,16 +1222,6 @@ const NEAR: f64 = 0.3;
 
 /// How far from the outline a drawing may be for the two still to be held against each other, px.
 const ASTRAY: f64 = 6.0;
-
-fn backs() -> usize {
-    static K: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
-    *K.get_or_init(|| {
-        std::env::var("BACKS")
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(3)
-    })
-}
 
 /// The normal equations by Cholesky's method, keeping to the envelope of their matrix.
 struct Factor {

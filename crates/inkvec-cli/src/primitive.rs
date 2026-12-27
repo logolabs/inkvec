@@ -98,13 +98,21 @@ pub(crate) fn primitive_d(kind: &PrimitiveKind, decimals: usize) -> Option<Strin
 }
 
 /// Largest distance, in pixels, that writing an annulus as one stroke may move any part of
-/// its two boundaries: a few times the 0.02-0.06 px the boundaries are measured good to (see
-/// [`crate::pathdata::EMIT_DECIMALS`]), and far below the pixel or more by which a ring that is not of one
-/// width misses.
+/// its two boundaries, however uncertain those are.
 const STROKE_TOL: f64 = 0.1;
 
+/// The same distance where the boundaries are known exactly, px. A true ring comes back within
+/// a hundredth; one that the artist drew a quarter of a pixel wider on one side than on the
+/// other moves by 0.06, and every pixel along it then shows the difference.
+const STROKE_SEEN: f64 = 0.03;
+
+/// How far a stroke may move two boundaries whose points are doubted by `sigma`, px.
+pub(crate) fn stroke_tolerance(sigma: f64) -> f64 {
+    (2.0 * sigma).clamp(STROKE_SEEN, STROKE_TOL)
+}
+
 /// The one stroked primitive that paints exactly the ring between `outer` and `inner`, as
-/// its midline and its width, when there is one to within [`STROKE_TOL`].
+/// its midline and its width, when there is one to within `tol` ([`stroke_tolerance`]).
 ///
 /// A face with a hole punched in it cannot be a primitive element, so under the cutout a
 /// ring -- the frame of a window, the rim of a button -- became two primitives' worth of
@@ -130,13 +138,13 @@ const STROKE_TOL: f64 = 0.1;
 ///   exact; both outlines under `tol / (√2 - 1)` means square corners (`r = 0`).
 ///
 /// Returns the midline primitive and the width `t` (px), or `None` when any displacement
-/// exceeds [`STROKE_TOL`], the shapes are of different kinds, or the rectangle is too small
+/// exceeds `tol`, the shapes are of different kinds, or the rectangle is too small
 /// for its corner radius.
 pub(crate) fn annulus_stroke(
     outer: &PrimitiveKind,
     inner: &PrimitiveKind,
+    tol: f64,
 ) -> Option<(PrimitiveKind, f64)> {
-    let tol = STROKE_TOL;
     // How far a corner arc's apex moves when its radius changes by one.
     let corner = std::f64::consts::SQRT_2 - 1.0;
     match (*outer, *inner) {
@@ -331,6 +339,7 @@ mod tests {
         let (mid, t) = annulus_stroke(
             &PrimitiveKind::Circle { c, r: 21.32 },
             &PrimitiveKind::Circle { c, r: 10.68 },
+            STROKE_TOL,
         )
         .expect("concentric circles are a stroke");
         assert!((t - 10.64).abs() < 1e-9);
@@ -351,7 +360,8 @@ mod tests {
             h: 85.32,
             rx: 5.29,
         };
-        let (mid, t) = annulus_stroke(&outer, &inner).expect("a uniform frame is a stroke");
+        let (mid, t) =
+            annulus_stroke(&outer, &inner, STROKE_TOL).expect("a uniform frame is a stroke");
         assert!((t - 10.68).abs() < 1e-9);
         let PrimitiveKind::RoundRect { x, w, rx, .. } = mid else {
             panic!("a rectangle's stroke is a rectangle")
@@ -369,8 +379,18 @@ mod tests {
                 c: Point::new(64.5, 63.5),
                 r: 10.68
             },
+            STROKE_TOL,
         )
         .is_none());
+        // Off centre by an eighth of a pixel: seen where the outlines are known, not where not.
+        let nearly = |sigma: f64| {
+            let of = |x: f64, r: f64| PrimitiveKind::Circle {
+                c: Point::new(x, 63.5),
+                r,
+            };
+            annulus_stroke(&of(63.5, 64.0), &of(63.375, 62.0), stroke_tolerance(sigma))
+        };
+        assert!(nearly(0.012).is_none() && nearly(0.05).is_some());
         // A frame with a thicker bottom bar.
         assert!(annulus_stroke(
             &PrimitiveKind::RoundRect {
@@ -387,6 +407,7 @@ mod tests {
                 h: 70.0,
                 rx: 0.0
             },
+            STROKE_TOL,
         )
         .is_none());
         // An ellipse's offset is not an ellipse.
@@ -396,7 +417,7 @@ mod tests {
             ry,
             angle: 0.0,
         };
-        assert!(annulus_stroke(&e(30.0, 20.0), &e(20.0, 10.0)).is_none());
+        assert!(annulus_stroke(&e(30.0, 20.0), &e(20.0, 10.0), STROKE_TOL).is_none());
     }
 
     #[test]
@@ -456,7 +477,7 @@ mod tests {
             h: 80.0,
             rx: 0.0,
         };
-        let (mid, t) = annulus_stroke(&outer_sq, &inner_sq).expect("square frame");
+        let (mid, t) = annulus_stroke(&outer_sq, &inner_sq, STROKE_TOL).expect("square frame");
         assert_eq!(t, 10.0);
         let strk = stroke_element(&mid, t, "#ff0000", 2).unwrap();
         assert!(strk.contains("stroke-width=\"10.00\""));

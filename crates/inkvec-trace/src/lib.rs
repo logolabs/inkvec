@@ -155,6 +155,12 @@ pub fn trace_bilevel(img: &Rgba, opts: &TraceOptions) -> (Vec<Polyline>, Coverag
     (polys, field)
 }
 
+/// Scores the sixteen sub-squares (four to a side, row by row) of some pixels for one ink, the
+/// highest for where it most likely lies. It is given the picture's size, the ink's share of
+/// every pixel, how far every pixel is from the ink's colour (premultiplied red, green, blue
+/// and opacity, 0 to 1), and the pixels in question. `inkvec_subpixel::scores` is one.
+pub type Subpixel = fn((usize, usize), &[f32], &[[f32; 4]], &[usize]) -> Vec<[f32; 16]>;
+
 /// Options for the colour path.
 #[derive(Debug, Clone)]
 pub struct ColorOptions {
@@ -205,6 +211,9 @@ pub struct ColorOptions {
     /// makes, and no filter or codec has touched it since. Then Quality also looks for shapes
     /// finer than a pixel ([`fine`]); of anything else it would take the marks for shapes.
     pub exact_pixels: bool,
+    /// Says where inside a pixel each ink lies when shapes finer than a pixel are looked for;
+    /// `None` is the plain enlargement.
+    pub subpixel: Option<Subpixel>,
     /// Carry transparency natively: inks with opacity, the clear ground as an ink, and
     /// alpha as a fourth channel wherever the tracer unmixes. See [`native`]. Only an image
     /// with transparency takes this path; an opaque one traces as it always has.
@@ -241,6 +250,7 @@ impl Default for ColorOptions {
             undone: false,
             codec_noise: None,
             exact_pixels: false,
+            subpixel: None,
             min_region: 4,
             fast: false,
             absorb_blends: true,
@@ -622,7 +632,7 @@ pub fn trace_color_from_labels(
 /// With transparency, a face without an opacity of its own is given its ink's.
 fn first_map(
     (w, h): (usize, usize),
-    exact: bool,
+    (exact, subpixel): (bool, Option<Subpixel>),
     (rgb, alpha): (&[[f32; 3]], Option<&[f32]>),
     faces: &mut Faces,
     pal: &mut Palette,
@@ -632,7 +642,7 @@ fn first_map(
         faces.alpha = Some(faces.color.iter().map(opacity).collect());
     }
     if exact {
-        if let Some((map, sym)) = fine::shapes((w, h), (rgb, alpha), faces, pal) {
+        if let Some((map, sym)) = fine::shapes((w, h), (rgb, alpha), faces, pal, subpixel) {
             return (map, Some(sym));
         }
     }
@@ -737,6 +747,7 @@ pub(crate) fn finish_color_trace_alpha(
 
     let size = (img.width, img.height);
     let exact = opts.exact_pixels && !opts.fast && !soft_intake;
+    let exact = (exact, opts.subpixel);
     let (mut map, sym) = first_map(size, exact, (rgb, source_alpha), &mut faces, &mut pal);
     sw.mark("build_map");
     progress::note(|| {

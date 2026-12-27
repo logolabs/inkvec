@@ -61,7 +61,9 @@ use crate::faces::{FaceRings, Layers, Ring};
 use crate::harmonize;
 use crate::naming::colour_name;
 use crate::pathdata::{emit_decimals, fmt_path, fmt_ring, fmt_ring_with};
-use crate::primitive::{annulus_stroke, primitive_d, primitive_element, stroke_element};
+use crate::primitive::{
+    annulus_stroke, primitive_d, primitive_element, stroke_element, stroke_tolerance,
+};
 use crate::rings::{self, point_in_ring, ring_area, Nesting};
 use crate::seams;
 
@@ -968,14 +970,22 @@ fn annulus_strokes(
     decimals: usize,
 ) -> HashMap<usize, String> {
     let (order, holes, fills, opac) = (doc.order, &stack.holes, &paint.fills, &paint.opac);
-    let single_prim = |f: usize| -> Option<&PrimitiveKind> {
+    let single_prim = |f: usize| -> Option<(usize, &PrimitiveKind)> {
         let &[k] = drawn[f].as_slice() else {
             return None;
         };
         let &[(e, _)] = order[f][k].as_slice() else {
             return None;
         };
-        doc.prims.get(e).and_then(|p| p.as_ref()).map(|p| &p.kind)
+        let prim = doc.prims.get(e).and_then(|p| p.as_ref())?;
+        Some((e, &prim.kind))
+    };
+    // The middle one of what an outline's points are doubted by; without them, all there is.
+    let doubt = |e: usize| {
+        let points = doc.evidence.as_ref().and_then(|v| v.polys.get(e));
+        let mut s = points.map_or(Vec::new(), |p| p.sigma.clone());
+        s.sort_by(f64::total_cmp);
+        s.get(s.len() / 2).copied().unwrap_or(f64::INFINITY)
     };
     (0..order.len())
         .filter(|&i| {
@@ -987,8 +997,9 @@ fn annulus_strokes(
                 && !harmonized.symbols.contains_key(&i)
         })
         .filter_map(|i| {
-            let (o, h) = (single_prim(i)?, single_prim(holes[i][0])?);
-            let (mid, width) = annulus_stroke(o, h)?;
+            let ((a, o), (b, h)) = (single_prim(i)?, single_prim(holes[i][0])?);
+            let tol = stroke_tolerance(doubt(a).max(doubt(b)));
+            let (mid, width) = annulus_stroke(o, h, tol)?;
             Some((i, stroke_element(&mid, width, &fills[i], decimals)?))
         })
         .collect()

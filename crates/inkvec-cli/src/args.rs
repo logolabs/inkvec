@@ -160,6 +160,9 @@ pub struct Args {
     /// Trace a resized picture or a JPEG with the marks that the resize or the codec left in
     /// it, instead of undoing them first (see [`crate::undo`]).
     pub no_undo: bool,
+    /// Ask the small network in `inkvec_subpixel` where inside a pixel each ink lies, when
+    /// shapes finer than a pixel are looked for.
+    pub subpixel_net: bool,
     /// Set by the restorer pre-pass, never on the command line: the raster being traced came
     /// out of the restorer, so the codec damage `lossy` stands for is gone (see
     /// `inkvec_trace::ColorOptions::restored`).
@@ -329,6 +332,7 @@ impl Default for Args {
             lossy: inkvec_sr::Mode::Auto,
             codec: None,
             no_undo: false,
+            subpixel_net: false,
             restored: false,
             undone: false,
             codec_noise: None,
@@ -484,6 +488,10 @@ OPTIONS:
                             Pictures that nothing was done to are not touched. With this
                             option no shapes finer than a pixel are looked for either (thin
                             gaps and lines), because that takes pixels known to be untouched
+        --subpixel-net      Ask a small network (built in, 36 kB) on which side of a pixel
+                            each colour lies where shapes are finer than a pixel, such as
+                            the gaps between fingers. Off by default. How much of each
+                            colour a pixel holds stays what the picture shows
         --cutout            Carry the input's transparency into the output. A face the
                             source drew transparent becomes a hole in the faces above it
                             rather than a patch of white; one drawn at a single opacity
@@ -697,6 +705,7 @@ pub(crate) fn parse_args_from(mut it: impl Iterator<Item = String>) -> Result<Ar
             "--no-unblock" => a.no_unblock = true,
             "--no-soft-intake" => a.no_soft_intake = true,
             "--no-undo" => a.no_undo = true,
+            "--subpixel-net" => a.subpixel_net = true,
             "--simplify-faint" => a.simplify_faint = true,
             "--layers" => a.layers = true,
             "--cutout" => a.cutout = true,
@@ -1028,7 +1037,7 @@ mod tests {
             --no-background \
             --no-unblock \
             --no-soft-intake \
-            --no-undo \
+            --no-undo --subpixel-net \
             --simplify-faint \
             --layers \
             --minify \
@@ -1069,6 +1078,7 @@ mod tests {
         assert_eq!(a.uncertainty, Some(PathBuf::from("unc.svg")));
         assert_eq!(a.uncertainty_k, 2.5);
         assert!(a.no_background && a.no_unblock && a.no_soft_intake && a.no_undo);
+        assert!(a.subpixel_net);
         assert!(a.simplify_faint && !a.undone);
         assert!(a.layers && a.minify && a.editability && a.bilevel);
         assert!(matches!(a.lossy, inkvec_sr::Mode::Auto));

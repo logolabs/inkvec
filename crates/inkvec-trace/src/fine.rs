@@ -13,10 +13,9 @@
 //! right shapes.
 //!
 //! This is an enlargement that cannot make anything up, for each pixel keeps exactly the
-//! amount of every ink it holds. Measured against trained ones, on 89 icons outside the gate
-//! that lose something to their labels: today's drawings have 259 visible flaws, these 141, a
-//! network of 170,000 weights in place of [`place`] 130, and one that always knew the right
-//! layout would have 119.
+//! amount of every ink it holds. That stays so when a network says where in a pixel an ink
+//! lies ([`crate::Subpixel`], the command line's `--subpixel-net`): it only ranks the
+//! sub-squares. It is worth it on very small pictures; at 128 px [`place`] is as good.
 //!
 //! # When
 //!
@@ -56,6 +55,7 @@ pub(crate) fn shapes(
     (rgb, alpha): (&[[f32; 3]], Option<&[f32]>),
     faces: &mut Faces,
     pal: &mut Palette,
+    subpixel: Option<crate::Subpixel>,
 ) -> Option<(PlanarMap, Symmetry)> {
     let n = w * h;
     if n > LARGEST {
@@ -77,7 +77,7 @@ pub(crate) fn shapes(
     // A drawing that is symmetric to the pixel and below it is laid out symmetrically.
     let mut mirrors = symmetry::mirrors_of(&faces.labels, &faces.color, w, h);
     mirrors.retain(|&m| read.has(m));
-    let mut inside = place::layouts(&read, w, h);
+    let mut inside = place::layouts(&read, w, h, subpixel);
     place::mirror(&mut inside, (w, h), &mirrors);
     let new: Vec<shares::Colour> = (read.inks[read.known..].iter())
         .filter_map(|i| match i {

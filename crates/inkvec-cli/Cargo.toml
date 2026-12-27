@@ -39,6 +39,7 @@ inkvec-core = { workspace = true }
 inkvec-trace = { workspace = true }
 inkvec-fit = { workspace = true }
 inkvec-invert = { workspace = true }
+inkvec-subpixel = { workspace = true }
 inkvec-sr = { workspace = true }
 inkvec-restore = { workspace = true }
 inkvec-svgmin = { workspace = true }

@@ -54,8 +54,8 @@ fn picture(inks: &[Rgb], colour_at: impl Fn(f64, f64) -> Rgb) -> (Vec<Rgb>, Face
 fn found(
     (rgb, mut faces, mut pal): (Vec<Rgb>, Faces, Palette),
 ) -> (PlanarMap, Symmetry, Faces, Palette) {
-    let (map, sym) =
-        shapes((SIDE, SIDE), (&rgb, None), &mut faces, &mut pal).expect("something is missing");
+    let (map, sym) = shapes((SIDE, SIDE), (&rgb, None), &mut faces, &mut pal, None)
+        .expect("something is missing");
     assert_eq!(map.n_labels, faces.color.len());
     (map, sym, faces, pal)
 }
@@ -138,7 +138,7 @@ fn what_the_labels_tell_in_full_is_left_alone() {
     };
     let (rgb, mut faces, mut pal) = picture(&[PAGE, SKIN], whole);
     let was = faces.labels.clone();
-    assert!(shapes((SIDE, SIDE), (&rgb, None), &mut faces, &mut pal).is_none());
+    assert!(shapes((SIDE, SIDE), (&rgb, None), &mut faces, &mut pal, None).is_none());
     assert_eq!(
         (faces.labels, faces.color.len(), pal.rgb.len()),
         (was, 2, 2)
@@ -265,4 +265,52 @@ fn a_row_of_points_is_thinned_alike_both_ways() {
             assert!(p.dist(*q) < 1e-12, "{p:?} {q:?}");
         }
     }
+}
+
+/// Whoever says where in a pixel an ink lies has no say in how much of it there is. The worst
+/// adviser, one that scores every sub-square by chance, moves an outline within its pixels,
+/// and the boundary solve still finds the ring's size and the gap in it.
+#[test]
+fn a_bad_adviser_changes_no_amounts() {
+    fn chance(_: (usize, usize), _: &[f32], _: &[[f32; 4]], at: &[usize]) -> Vec<[f32; 16]> {
+        let mix = |v: usize| (v.wrapping_mul(0x9E37_79B9) >> 7) % 1000;
+        at.iter()
+            .map(|&p| std::array::from_fn(|c| mix(p * 16 + c) as f32 / 250.0 - 4.0))
+            .collect()
+    }
+    let (rgb, faces, _) = picture(&[PAGE, SKIN], |x, y| {
+        if (x - 11.0).hypot(y - 12.0) < 7.3 && (x - 11.0).abs() > 0.2 {
+            SKIN
+        } else {
+            PAGE
+        }
+    });
+    let pixels: Vec<[f32; 4]> = (rgb.iter())
+        .map(|&c| shares::over_white(c, 1.0).map(|v| v as f32))
+        .collect();
+    let (ink_of, faces_of) = inks_of(&faces);
+    let own: Vec<u16> = (faces.labels.iter())
+        .map(|&l| ink_of[l as usize] as u16)
+        .collect();
+    let inks = faces_of.iter().map(|f| ink(&faces, f[0])).collect();
+    let read = Reading::new((SIDE, SIDE), &pixels, own, inks, &small(&faces)).expect("a gap");
+    let (plain, bad) = (
+        place::layouts(&read, SIDE, SIDE, None),
+        place::layouts(&read, SIDE, SIDE, Some(chance)),
+    );
+    let mut moved = 0;
+    for (p, (a, b)) in plain.iter().zip(&bad).enumerate() {
+        let held = |of: &Inside| {
+            (0..CELLS)
+                .filter(|&c| of.ink(c) == read.mix[p].ink[0])
+                .count()
+        };
+        let share = read.mix[p].of(read.mix[p].ink[0]) * CELLS as f64;
+        assert!(
+            (held(b) as f64 - share).abs() < 1.0 || held(b) == held(a),
+            "pixel {p}"
+        );
+        moved += (0..CELLS).filter(|&c| a.ink(c) != b.ink(c)).count();
+    }
+    assert!(moved > 100, "it was asked: {moved}");
 }

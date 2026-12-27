@@ -268,6 +268,47 @@ pub const BLEND_INTERIOR_FRACTION: f32 = 0.25;
 /// the palm then grew a radial gradient to explain them. A candidate is discarded as
 /// coverage only when at least this fraction of its pixels straddle.
 pub const BLEND_STRADDLE_FRACTION: f32 = 0.5;
+
+/// A blend-coloured candidate without any interior that does not straddle is still coverage
+/// when fewer than this share of its pixels hold one colour.
+///
+/// Where a gap or a finger is thinner than a pixel, the neighbours of a blend are blends
+/// themselves, and none lies nearer either ink: between the fingers of a hand 128 px across,
+/// 46 % of the pixels of "skin at a third" straddled and the gaps were painted with it. But an
+/// ink is one colour, and wherever it fills a pixel it leaves that colour there, however thin
+/// it is, while coverage takes every value between the two. On half the corpus at 128 px, 470
+/// candidates got here. Of the 307 that the artist's file does not have, 179 are found out by
+/// this, and so are two of the 144 it has.
+pub(crate) const ONE_COLOUR: f32 = 0.1;
+
+/// The largest share of `pixels`, a colour and how many hold it each, that is within one 8-bit
+/// level of one of them in every coordinate (0..1).
+pub(crate) fn one_colour<const N: usize>(pixels: &mut [([f32; N], u32)]) -> f32 {
+    const LEVEL: f32 = 1.01 / 255.0;
+    let total: u64 = pixels.iter().map(|p| u64::from(p.1)).sum();
+    if total == 0 {
+        return 1.0;
+    }
+    // Ordered by the first coordinate, only a short run of them is that close.
+    pixels.sort_unstable_by(|a, b| {
+        let by = a.0.iter().zip(&b.0).map(|(p, q)| p.total_cmp(q));
+        by.fold(std::cmp::Ordering::Equal, std::cmp::Ordering::then)
+    });
+    let mut from = 0;
+    let mut most = 0u64;
+    for p in pixels.iter() {
+        while pixels[from].0[0] < p.0[0] - LEVEL {
+            from += 1;
+        }
+        let close = |q: &[f32; N]| p.0.iter().zip(q).all(|(a, b)| (a - b).abs() <= LEVEL);
+        let run = pixels[from..]
+            .iter()
+            .take_while(|q| q.0[0] <= p.0[0] + LEVEL);
+        most = most.max(run.filter(|q| close(&q.0)).map(|q| u64::from(q.1)).sum());
+    }
+    most as f32 / total as f32
+}
+
 /// How much further along the A–B axis a neighbour must sit, as a fraction of the axis,
 /// to count as being on the far side. Above quantisation noise for a pair of inks that
 /// differ by more than a few levels.

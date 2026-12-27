@@ -610,6 +610,12 @@ fn element(r: &Ribbon, hex: &str, decimals: usize, id: &str, editable: bool) -> 
                 if let Some(sp) = el.find(' ') {
                     el.insert_str(sp, &format!(" id=\"{id}-{k}\""));
                 }
+                // A rectangle's square corners are joins, mitred unless it says otherwise.
+                if el.starts_with("<rect ") && !el.contains(" rx=") && r.join == ribbon::Join::Round
+                {
+                    el.truncate(el.len() - 2);
+                    el.push_str(" stroke-linejoin=\"round\"/>");
+                }
                 parts.push(el);
             }
             None => {
@@ -646,6 +652,7 @@ mod tests {
     use super::*;
     use inkvec_core::Point;
     use inkvec_fit::curves::Segment;
+    use inkvec_fit::primitives::PrimitiveKind;
     use inkvec_trace::ribbon::{Cap, Centreline, Join, Score};
 
     /// A one-line ribbon of width 4 with the given chi-squared.
@@ -732,6 +739,23 @@ mod tests {
         );
         assert!(element(&ribbon(1.0, Join::Round), "#123456", 2, "s", false)
             .contains("stroke-linejoin=\"round\""));
+        // A square-cornered rectangle, which openmoji's flags are framed with.
+        let mut frame = ribbon(1.0, Join::Round);
+        frame.lines[0].prim = Some(PrimitiveFit {
+            kind: PrimitiveKind::RoundRect {
+                x: 1.0,
+                y: 2.0,
+                w: 30.0,
+                h: 20.0,
+                rx: 0.0,
+            },
+            chi2: 0.0,
+            params: 4.0,
+        });
+        let rounded = |r: &Ribbon| element(r, "#000", 2, "s", false).contains("join=\"round\"");
+        assert!(rounded(&frame));
+        frame.join = Join::Miter;
+        assert!(!rounded(&frame));
         // Two centrelines: one path each, under a group that carries the style.
         let mut two = ribbon(1.0, Join::Round);
         two.lines.push(two.lines[0].clone());

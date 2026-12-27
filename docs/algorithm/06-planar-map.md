@@ -276,6 +276,42 @@ removes an edge from every ring without touching its geometry: setting both `lef
 `right` to `u16::MAX` makes the edge "interior" and it drops out of `face_edge_order`'s
 output entirely (`inkvec-cli/src/pipeline.rs:1123-1127`).
 
+## Shapes finer than a pixel (`fine.rs`)
+
+The label map gives every pixel one colour, so a gap between two fingers that is half a pixel wide
+is gone before the first outline is drawn. On a picture whose pixels are the averages of what they
+cover (Quality; not a JPEG or a picture with marks of a resize still in it), and only if some pixel
+holds a visible share of a colour the labels have nowhere around it, the map is built another way:
+
+1. **Shares** (`fine/shares.rs`). Every pixel is read as the cheapest mixture of at most three inks.
+2. **Layout** (`fine/place.rs`). Inside a mixed pixel, sixteen sub-squares are dealt out: each ink
+   gets as many as it covers, where its shares around the pixel, enlarged like a picture, are
+   highest. The dealing is exact, a small transport problem.
+3. The outlines are taken from the map of sub-squares. The boundary solve then moves them to the
+   pixels as always.
+
+Nothing can be made up: a pixel keeps exactly the amount of every ink it shows.
+
+**`--subpixel-net`** (off by default) has a small network rank the sub-squares in step 2
+(`crates/inkvec-subpixel`: seven residual convolutions, 35,872 weights, 37 kB, built in, plain
+arithmetic in a fixed order). How many sub-squares an ink gets is still what the pixel shows. On icons
+it was not trained on, drawn from exact renders and compared with the artist's file at 1,024 px:
+
+| pictures | visible flaws without → with | missing outlines | typical error | icons closer / further |
+|---|---|---|---|---|
+| 48 px, 97 icons | 1,489 → 1,390 | 584 → 541 | −6 % | 17 / 4 |
+| 64 px, 97 icons | 721 → 691 | 300 → 290 | −3 % | 11 / 3 |
+| 48 px, 89 icons with details finer than a pixel | 2,309 → 2,238 | 908 → 872 | −6 % | 21 / 10 |
+| 64 px, the same | 830 → 781 | 307 → 278 | −2 % | 21 / 14 |
+| 128 px, 194 icons | 148 → 163 | 86 → 76 | −2 % | 20 / 7 |
+| 128 px, 89 icons with details finer than a pixel | 142 → 139 | 63 → 54 | +3 % | 13 / 18 |
+
+So it is for small pictures. At 128 px it finds outlines that were missing and adds about as many that
+nobody drew. More of a network would not change that: one with five times the weights was no better,
+and a layout that is known to be right (read off the artist's file) removed only a few flaws more. What
+is left there is lost later, where the two sides of a part thinner than a pixel are placed one by one.
+`bench/subpixel_net/train.py` trains it and says on what.
+
 ## Constants and thresholds
 
 `build` itself has no free numeric constants. The four-way-corner decision

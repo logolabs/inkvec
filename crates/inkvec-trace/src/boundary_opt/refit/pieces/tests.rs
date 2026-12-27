@@ -217,6 +217,56 @@ fn a_rounded_corner_is_not_cut_off_to_save_numbers() {
     assert_eq!(left, 4, "{:?}", d.0[0].segments);
 }
 
+/// A finger two pixels wide, drawn with a flat end, and a bar with sharp corners where the image
+/// has them round by less than a pixel: nothing that is fitted to a point a pixel can tell.
+#[test]
+fn small_ends_and_corners_become_round() {
+    let line = |x, y| Segment::Line(pt(x, y));
+    let round = |r, x, y| Segment::circular_arc(r, false, true, pt(x, y));
+    let finger = FittedPath {
+        start: pt(10.2, 34.0),
+        segments: vec![
+            line(10.2, 11.0),
+            round(1.0, 12.2, 11.0),
+            line(12.2, 34.0),
+            line(10.2, 34.0),
+        ],
+        closed: true,
+    };
+    // The same area under a flat end.
+    let flat = 11.0 - PI / 4.0;
+    let drawn = polygon(&[
+        pt(10.2, 34.0),
+        pt(10.2, flat),
+        pt(12.2, flat),
+        pt(12.2, 34.0),
+    ]);
+    let bar = FittedPath {
+        start: pt(8.0, 12.3),
+        segments: vec![
+            line(29.2, 12.3),
+            round(0.8, 30.0, 13.1),
+            line(30.0, 24.9),
+            round(0.8, 29.2, 25.7),
+            line(8.0, 25.7),
+            line(8.0, 12.3),
+        ],
+        closed: true,
+    };
+    let sharp = polygon(&[pt(8.0, 12.3), pt(30.0, 12.3), pt(30.0, 25.7), pt(8.0, 25.7)]);
+    for (truth, drawn, most) in [(finger, drawn, 0.1), (bar, sharp, 0.1)] {
+        let shape = outline(&truth, None);
+        let rgb = image(&coverage(std::slice::from_ref(&shape)));
+        let mut d: Drawing = (vec![drawn], vec![None]);
+        let before = error(&rgb, &d.0, &d.1);
+        run(&rgb, &shape, &mut d, 1);
+        let after = error(&rgb, &d.0, &d.1);
+        assert!(after < most * before, "{before} to {after}: {:?}", d.0[0]);
+        let curved = |s: &&Segment| !matches!(s, Segment::Line(_));
+        assert!(d.0[0].segments.iter().filter(curved).count() <= 2);
+    }
+}
+
 /// The promise the stage makes, over drawings of the right shape and the wrong pieces, a
 /// little off and badly off, clean images and noisy ones.
 #[test]

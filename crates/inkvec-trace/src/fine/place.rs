@@ -185,9 +185,22 @@ fn slow(r: &Reading<'_>, p: usize, w: usize, h: usize) -> bool {
     squares < STEP * sum * (high - low)
 }
 
-/// What every pixel holds.
-pub(super) fn layouts(r: &Reading<'_>, w: usize, h: usize) -> Vec<Inside> {
-    let all = Pixels { r, w, h };
+/// What every pixel holds; `subpixel` scores the sub-squares instead of the enlarged shares.
+pub(super) fn layouts(
+    r: &Reading<'_>,
+    w: usize,
+    h: usize,
+    subpixel: Option<crate::Subpixel>,
+) -> Vec<Inside> {
+    let mut all = Pixels {
+        r,
+        w,
+        h,
+        given: BTreeMap::new(),
+    };
+    if let Some(f) = subpixel {
+        all.ask(f);
+    }
     let mut inside: Vec<Inside> = (0..w * h)
         .into_par_iter()
         .with_min_len(w)
@@ -211,9 +224,34 @@ struct Pixels<'a> {
     r: &'a Reading<'a>,
     w: usize,
     h: usize,
+    /// Scores from elsewhere, for the inks of the mixed pixels.
+    given: BTreeMap<(usize, u16), [f32; CELLS]>,
 }
 
 impl Pixels<'_> {
+    /// Have the inks of every mixed pixel scored by `f`.
+    fn ask(&mut self, f: crate::Subpixel) {
+        let r = self.r;
+        let all = 0..self.w * self.h;
+        let mut of = BTreeMap::<u16, Vec<usize>>::new();
+        for p in all.clone().filter(|&p| r.mix[p].n > 1) {
+            for &k in &r.mix[p].ink[..r.mix[p].n] {
+                of.entry(k).or_default().push(p);
+            }
+        }
+        for (k, at) in of {
+            let share: Vec<f32> = all.clone().map(|p| r.mix[p].of(k) as f32).collect();
+            let beside: Vec<[f32; 4]> = (all.clone().into_par_iter())
+                .map(|p| {
+                    let (a, b) = (r.pixel(p), r.colour(k, p));
+                    std::array::from_fn(|i| ((a[i] - b[i]) / 255.0) as f32)
+                })
+                .collect();
+            let scores = f((self.w, self.h), &share, &beside, &at);
+            self.given.extend(at.iter().map(|&p| (p, k)).zip(scores));
+        }
+    }
+
     /// The score of an ink in every sub-square of a pixel: its shares around it, enlarged.
     fn score(&self, p: usize, ink: u16) -> [f64; CELLS] {
         let at = |v: usize, d: usize, n: usize| (v + d).saturating_sub(2).min(n - 1);
@@ -249,7 +287,10 @@ impl Pixels<'_> {
         }
         let mut score = [[0.0; CELLS]; MOST];
         for (s, &k) in score.iter_mut().zip(&m.ink[..m.n]) {
-            *s = self.score(p, k);
+            *s = match self.given.get(&(p, k)) {
+                Some(given) if held.is_empty() => given.map(f64::from),
+                _ => self.score(p, k),
+            };
         }
         Inside::Shared(Box::new(if slow(self.r, p, self.w, self.h) {
             compare(&m, score)

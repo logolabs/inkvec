@@ -338,8 +338,8 @@ fn bounded_amounts_are_the_best_ones() {
 }
 
 /// The real thing, and what it is for. Traced as they come, the resized drawing and the saved
-/// one bring along what the filter and the codec left beside the edges: 8 and 11 shapes for
-/// the drawing's 5. Undone first, they trace like the drawing itself.
+/// one bring along what the filter and the codec left beside the edges: 8 shapes each
+/// for the drawing's 5. Undone first, they trace like the drawing itself.
 #[test]
 fn a_resized_and_a_saved_drawing_trace_like_the_exact_one() {
     // Shapes, bytes, and how far from the drawing it is.
@@ -370,7 +370,7 @@ fn a_resized_and_a_saved_drawing_trace_like_the_exact_one() {
     let saved = inkvec_trace::decode_image(SAVED).unwrap();
     let of = |args: &Args| crate::resolve_lossy(args, || Some(SAVED.to_vec()));
     let (was, is) = (trace(&saved, &of(&as_it_came)), trace(&saved, &of(&args)));
-    assert!(was.0 > drawn + 3 && was.1 > 3 * bytes, "{was:?}");
+    assert!(was.0 > drawn && was.1 > 3 * bytes, "{was:?}");
     assert!(
         is.0 <= drawn + 1 && is.1 < 2 * bytes && is.2 < 0.4 * was.2,
         "{was:?} to {is:?}"

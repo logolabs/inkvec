@@ -82,7 +82,11 @@ This document outlines Inkvec's known limitations, failure modes, performance tr
 - **Limitation:** It is an image-to-image convolutional regression model. When presented with intentional high-frequency patterns—such as fine halftone dots, comic-book stippling, dithering, or paper textures—it may misclassify them as compression noise and smooth them out.
 - **Mitigation:** The restorer runs only where it can help: by default only in Quality mode and only in a build that carries it (`--restore auto`), and then only on input that shows compression and that its own trace disagrees with; Fast and balanced keep it off unless asked, and `--restore off` always turns it off.
 
-### 5.2 Geometric Graph Neural Network (`TraceRefineGNN20M` — Research Stage)
+### 5.2 Sub-Pixel Network (`--subpixel-net`)
+- **Limitation:** It helps on very small pictures (48 and 64 px: 3-7 % fewer visible flaws against the artist's file). At 128 px it finds missing outlines but adds about as many false ones, and larger pictures have little for it to do. It is used only where pixels are exact averages: not on JPEGs, nor in Fast and balanced.
+- **Mitigation:** Off by default.
+
+### 5.3 Geometric Graph Neural Network (`TraceRefineGNN20M` — Research Stage)
 - **Inductive Bias:** The experimental GNN post-processor predicts continuous coordinate offsets ($\Delta \mathbf{x}$) and CAD regularity constraints (parallelism, perpendicularity, tangency) based on learned geometric priors.
 - **Limitation:** On organic, hand-lettered, or deliberately imperfect artistic vector art, the model's CAD snapping prior may over-regularize subtle hand-drawn curves into rigid geometric primitives.
 - **Status:** Maintained as an opt-in research pipeline in Python tooling; not bundled in the standalone deterministic Rust CLI.

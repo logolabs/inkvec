@@ -195,6 +195,7 @@ inkvec <input> [-o <output.svg>] [OPTIONS]
 |---|---|---|
 | `--mode <quality\|fast\|balanced>` | quality | `quality` is the full engine: best fidelity, fewest parameters. `fast` is a Potrace-class fit on the same planar map, with flat fills: several times faster, a little less faithful (see [Speed](#speed-quality-and-fast)). `balanced` is `fast` plus eight iterations of Quality's boundary solve and a fit a quarter finer, on inputs up to 1024 px on the longer side (larger ones trace as `fast`). Options that only steer Quality stages are ignored in Fast and Balanced, and the report names them. |
 | `--restore <auto\|on\|off>` | auto in Quality mode when the build can restore, else off | Trained-network cleanup for JPEG/WebP/AI-decoder damage. `auto` only restores if it looks damaged, and traces directly when no restorer is available (`on` is an error then). |
+| `--subpixel-net` | off | For very small pictures (64 px and less): a small built-in network says on which side of a mixed pixel each colour lies, such as between fingers. |
 | `--sr <auto\|on\|off>` | off | Super-resolution pre-pass (2-4× upscale), complementary to `--restore`. |
 | `--lossy <auto\|on\|off>` | auto | Whether to trust the file as clean or trace with noise-aware intake. |
 | `--max-dim <px>` | 2048 | Cap on the longer side; SVG is written at the original size. |

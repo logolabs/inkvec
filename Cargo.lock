@@ -4170,6 +4170,7 @@ dependencies = [
  "inkvec-invert",
  "inkvec-restore",
  "inkvec-sr",
+ "inkvec-subpixel",
  "inkvec-svgmin",
  "inkvec-trace",
  "inkvec-verified",
@@ -4272,6 +4273,14 @@ dependencies = [
  "inkvec-core",
  "inkvec-trace",
  "resvg",
+]
+
+[[package]]
+name = "inkvec-subpixel"
+version = "0.3.6"
+dependencies = [
+ "inkvec-core",
+ "rayon",
 ]
 
 [[package]]

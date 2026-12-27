@@ -557,6 +557,8 @@ struct BlendEvidence {
     /// candidate is a blend, translucent or escaped.
     interior: f32,
     straddle: f32,
+    /// No interior at all, and all sorts of colours ([`color::ONE_COLOUR`]).
+    scattered: bool,
 }
 
 impl BlendEvidence {
@@ -613,19 +615,24 @@ impl BlendEvidence {
         } else {
             0.0
         };
+        let scattered = blend
+            && interior == 0.0
+            && straddle < BLEND_STRADDLE_FRACTION
+            && img.scattered(&walk.claim, |d| walk.view.six_srgb[d]);
         Some(BlendEvidence {
             blend,
             escaped,
             interior,
             straddle,
+            scattered,
         })
     }
 
-    /// A blend, thin and straddling: anti-aliasing, not an ink.
+    /// A blend, thin, and straddling or of all sorts of colours: anti-aliasing, not an ink.
     fn is_coverage(&self) -> bool {
         self.blend
             && self.interior < BLEND_INTERIOR_FRACTION
-            && self.straddle >= BLEND_STRADDLE_FRACTION
+            && (self.straddle >= BLEND_STRADDLE_FRACTION || self.scattered)
     }
 
     /// Admitted inside the merge radius by the description-length escape, not a blend, and

@@ -327,7 +327,7 @@ impl<'a> Reading<'a> {
         r.has_lost().then_some(r)
     }
 
-    fn pixel(&self, p: usize) -> Colour {
+    pub(super) fn pixel(&self, p: usize) -> Colour {
         self.pixels[p].map(f64::from)
     }
 
@@ -338,7 +338,7 @@ impl<'a> Reading<'a> {
 
     /// The colour of ink `k` at pixel `p`: its fill, a gradient's corrected by what its own
     /// clean pixels around read.
-    fn colour(&self, k: u16, p: usize) -> Colour {
+    pub(super) fn colour(&self, k: u16, p: usize) -> Colour {
         let mut c = self.paint(k, p);
         if self.beyond.is_empty() || matches!(self.inks[k as usize], Ink::Flat(_)) {
             return c;

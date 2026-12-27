@@ -172,6 +172,7 @@ pub(crate) fn color_options(args: &Args, width: usize, height: usize) -> ColorOp
         undone: args.undone,
         codec_noise: args.codec_noise.clone(),
         exact_pixels: args.exact_pixels,
+        subpixel: args.subpixel_net.then_some(inkvec_subpixel::scores),
         alpha_inks: args.cutout,
         native_alpha: args.native_alpha,
         simplify_faint: args.simplify_faint,

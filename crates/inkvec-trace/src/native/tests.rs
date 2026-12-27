@@ -929,6 +929,27 @@ fn a_hairline_is_an_opaque_ink_however_little_of_a_pixel_it_covers_and_a_clear_g
     assert_eq!(pal.alpha, vec![1.0, 0.0]);
 }
 
+/// Three leaning fingers with gaps of two fifths of a pixel, as in twemoji's dancer at 128 px:
+/// skin, the clear ground, and no third colour in the gaps, where no pixel is ever clear.
+#[test]
+fn a_gap_thinner_than_a_pixel_is_not_painted() {
+    let skin = [0.97, 0.87, 0.81];
+    let (rgb, alpha) = image(24, |x, y| {
+        let at = |i: usize| (i as f32 + 0.5) / 16.0 - 0.5;
+        let on = (0..256).filter(|i| {
+            let (u, v) = (x as f32 + at(i % 16), y as f32 + at(i / 16));
+            // Across the fingers and along them.
+            let (a, b) = (0.9 * u + 0.43 * v - 10.0, 0.9 * v - 0.43 * u);
+            let gap = a.rem_euclid(2.0) < 0.4 && b < 6.0;
+            let hand = (0.0..6.0).contains(&a) && b > -8.0 + 1.5 * (a - 3.0).abs();
+            hand && !gap && v < 21.0
+        });
+        (skin, on.count() as f32 / 256.0)
+    });
+    let pal = extract_palette(&rgb, &alpha, 24, 24, 0.035, 64, evidence(0.0, 1.0, 1.5));
+    assert_eq!(pal.len(), 2, "{:?} {:?}", pal.rgb, pal.alpha);
+}
+
 #[test]
 fn opaque_version_is_the_straight_colour_at_full_opacity() {
     let o = palette::opaque_version(ink(BLUE, 0.4)).expect("translucent");

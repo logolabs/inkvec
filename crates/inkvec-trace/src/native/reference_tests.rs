@@ -521,6 +521,7 @@ struct BlendEvidence {
     blend: bool,
     interior: f32,
     straddle: f32,
+    scattered: bool,
 }
 
 impl BlendEvidence {
@@ -599,10 +600,20 @@ impl BlendEvidence {
         } else {
             0.0
         };
+        let mut claimed: Vec<([f32; 6], u32)> = (0..view.px.len())
+            .step_by(view.stride_px.max(1))
+            .filter(|&i| view.px[i].dist(c) < nearest_px[i])
+            .map(|i| (view.px6_srgb[i], 1))
+            .collect();
+        let scattered = blend
+            && interior == 0.0
+            && straddle < BLEND_STRADDLE_FRACTION
+            && color::one_colour(&mut claimed) < color::ONE_COLOUR;
         Some(BlendEvidence {
             blend,
             interior,
             straddle,
+            scattered,
         })
     }
 
@@ -610,7 +621,7 @@ impl BlendEvidence {
     fn is_coverage(&self) -> bool {
         self.blend
             && self.interior < BLEND_INTERIOR_FRACTION
-            && self.straddle >= BLEND_STRADDLE_FRACTION
+            && (self.straddle >= BLEND_STRADDLE_FRACTION || self.scattered)
     }
 }
 

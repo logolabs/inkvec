@@ -18,6 +18,9 @@
 //!    The turning a change adds is priced too, so that no wiggle is bought with a few grey
 //!    levels. What does not pay is taken back, and so is what crosses another boundary.
 //!
+//! Shapes too small to be measured at three points are proposed as they are, a round end or a
+//! round corner ([`small`]), before the last of those rounds, and judged the same.
+//!
 //! The changes of a round are then judged together, on the whole drawing with its mirrored
 //! pairs made exact, and the round stands only if that total fell. So the total, squared
 //! error and price of the numbers, falls with every round that changes anything, and never
@@ -40,6 +43,7 @@ use inkvec_fit::FitConfig;
 use super::*;
 
 mod round;
+mod small;
 
 use round::View;
 
@@ -318,6 +322,15 @@ impl Desk<'_> {
             .collect()
     }
 
+    /// Whether boundary `k` keeps the pieces it has.
+    fn fixed(&self, k: usize, drawing: &Drawing) -> bool {
+        let edge = &self.map.edges[k];
+        drawing.1[k].is_some()
+            || edge.left == band::OUT
+            || edge.right == band::OUT
+            || self.target.symmetry.mirror_of(k).is_some()
+    }
+
     /// The other pieces a round tries on boundary `k`. `tried` holds what earlier rounds did.
     fn propose(
         &self,
@@ -329,12 +342,8 @@ impl Desk<'_> {
     ) -> Vec<Edit> {
         let (edge, p) = (&self.map.edges[k], &drawing.0[k]);
         let n = p.segments.len();
-        let fixed = drawing.1[k].is_some()
-            || edge.left == band::OUT
-            || edge.right == band::OUT
-            || edge.points.len() != edge.sigma.len()
-            || self.target.symmetry.mirror_of(k).is_some();
-        if fixed || n == 0 {
+        let measured = edge.points.len() == edge.sigma.len();
+        if self.fixed(k, drawing) || !measured || n == 0 {
             return Vec::new();
         }
         let price = self.price(k);
@@ -497,7 +506,11 @@ pub fn improve(
     let mut tried: Vec<HashSet<Vec<u64>>> = vec![HashSet::new(); ne];
     let mut again: Vec<bool> = (0..ne).map(|k| stuck.get(k) == Some(&true)).collect();
     let mut changed = vec![false; ne];
-    for steps in &ROUNDS {
+    // The small shapes before the last round, which merges what they made of a chain.
+    let (first, last) = ROUNDS.split_at(ROUNDS.len() - 1);
+    let small = small::SETBACK.map(Err);
+    let rounds = first.iter().map(Ok).chain(small).chain(last.iter().map(Ok));
+    for round in rounds {
         // Closed paths from the other side, so that no window is out of reach for good.
         for (p, prim) in cur.0.iter_mut().zip(&cur.1) {
             let half = p.segments.len() / 2;
@@ -509,7 +522,10 @@ pub fn improve(
         let edits: Vec<Edit> = tried
             .par_iter_mut()
             .enumerate()
-            .flat_map_iter(|(k, tried)| desk.propose(k, &cur, &now, steps, tried))
+            .flat_map_iter(|(k, tried)| match round {
+                Ok(steps) => desk.propose(k, &cur, &now, steps, tried),
+                Err(by) => desk.small(k, &cur, &now, by, tried),
+            })
             .collect();
         out.tried += edits.len();
         let Some(round) = desk.round(&cur, &now, &edits) else {

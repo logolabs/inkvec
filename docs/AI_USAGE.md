@@ -80,7 +80,12 @@ Inkvec provides optional, modular neural components designed to handle extreme i
 - **Architecture:** Based on MambaIR / MambaIRv2 state-space models for image restoration.
 - **Provenance:** Third-party model architectures (Apache-2.0): MambaIR (Guo et al., ECCV 2024, arXiv:2402.15648) and MambaIRv2 (Guo et al., CVPR 2025, arXiv:2411.15269); weights are fetched on demand by Python tooling and are never bundled in the binary.
 
-### 3.3 Geometric Refinement GNN (`TraceRefineGNN20M` — Research / Next-Gen)
+### 3.3 Sub-Pixel Network (`inkvec-subpixel`)
+- **Purpose:** On very small pictures, says on which side of a mixed pixel each colour lies (`--subpixel-net`, off by default). It only ranks the sixteen sub-squares of a pixel; how much of each colour the pixel holds stays what the picture shows, and no colour or shape comes from the network.
+- **Architecture:** 35,872 weights (37 kB, compiled in): one 5 × 5 and six residual 3 × 3 convolutions, evaluated in plain Rust in a fixed order, so the result does not depend on the machine.
+- **Training data:** 784 drawings of the benchmark corpus (Fluent Emoji, Lucide, Material Icons, Noto Emoji, Simple Icons, Twemoji) and generated shapes. The regression gate's icons, the 283 it is measured on and their relatives are left out, and so is OpenMoji, for its share-alike licence. Script and list: `bench/subpixel_net/`.
+
+### 3.4 Geometric Refinement GNN (`TraceRefineGNN20M` — Research / Next-Gen)
 - **Purpose:** Post-processes raw traced vector graphs by predicting continuous anchor point nudges ($\Delta \mathbf{x}$), edge straightness classifications, and CAD regularity constraints (tangency, perpendicularity, parallelism).
 - **Architecture:** 20M parameter vision-conditioned Graph Neural Network utilizing EdgeConv and spatial cross-attention over the raster input.
 - **Training Environment:** Trained locally on NVIDIA GeForce RTX 4060 GPU across 45,000 optimization steps (15 epochs) on synthetic and curated vector datasets, with live metrics logged to Weights & Biases under project `svg-refine-gnn`.
@@ -122,7 +127,7 @@ For applications demanding reproducible, certifiable, and zero-hallucination vec
 - **Permissive Licensing:** All source code in this repository is licensed under **Apache-2.0**.
 - **Third-Party Crate Audit:** Every Rust crate compiled into Inkvec is audited for its licensing terms, which are permissive (MIT, Apache-2.0, BSD-2/3-Clause, ISC, Zlib and similar) with two exceptions: `colored` and `option-ext` are MPL-2.0 (weak copyleft), pulled in only by the optional Burn restorer backends (`restore-burn`/`restore-wgpu`/`cuda`) and never by the default build. The full manifest is automatically tracked and updated in [`docs/THIRD_PARTY.md`](THIRD_PARTY.md).
 - **Clean-Room Baseline Separation:** Potrace is licensed under GPL-2.0. Inkvec **never links, incorporates, or redistributes Potrace source or object code**. Potrace is invoked solely as an external command-line executable in optional benchmark comparison scripts.
-- **Test Corpus Data Disclaimer:** The rasters committed under `bench/data` (Lucide, Material Design, Twemoji, OpenMoji, Simple Icons) are strictly used as test benchmarks to evaluate vectorization fidelity against ground truth. All marks and logos remain the trademarks of their respective owners.
+- **Test Corpus Data Disclaimer:** The rasters committed under `bench/data` (Lucide, Material Design, Twemoji, OpenMoji, Simple Icons) are used as test benchmarks to evaluate vectorization fidelity against ground truth; the drawings behind them, except OpenMoji and those that are tested on, also train the optional sub-pixel network (3.3). All marks and logos remain the trademarks of their respective owners.
 
 ---
 

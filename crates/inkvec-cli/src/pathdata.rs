@@ -50,6 +50,60 @@ pub(crate) fn emit_decimals(_precision: f64) -> usize {
     inkvec_core::env::count("INKVEC_EMIT_DECIMALS").unwrap_or(EMIT_DECIMALS)
 }
 
+/// Writes an arc that starts at `from`, `between` its two flags.
+///
+/// The radius of a circle's arc gets as many decimals as it needs for the arc to rise as far
+/// above its chord as it should, to within the grid everything else is written on. Near half a
+/// turn that is more than the others need: an arc of 16 px whose radius is 0.005 px more than
+/// half its chord rises 0.4 px less than a semicircle does.
+fn fmt_arc(from: Point, arc: &Segment, decimals: usize, between: char, d: &mut String) {
+    let Segment::Arc {
+        rx,
+        ry,
+        phi,
+        large_arc,
+        sweep,
+        end,
+    } = *arc
+    else {
+        return;
+    };
+    let write = |v: f64| format!("{v:.decimals$}");
+    let (x, y) = (write(end.x), write(end.y));
+    let radii = if arc.is_circular() {
+        let read = |p: Point| Point::new(value(&write(p.x)), value(&write(p.y)));
+        // A radius shorter than half the chord is read as half the chord.
+        let rise = |r: f64, chord: f64| {
+            let half = 0.5 * chord;
+            let up = (r * r - half * half).max(0.0).sqrt();
+            r.max(half) + if large_arc { up } else { -up }
+        };
+        let (want, chord) = (rise(rx, from.dist(end)), read(from).dist(read(end)));
+        let grid = 10f64.powi(-(decimals as i32));
+        let r = (decimals..decimals + 4)
+            .flat_map(|n| {
+                let less = (rx * 10f64.powi(n as i32)).floor() / 10f64.powi(n as i32);
+                [format!("{rx:.n$}"), format!("{less:.n$}")]
+            })
+            .find(|r| (rise(value(r), chord) - want).abs() < grid)
+            .unwrap_or_else(|| write(rx));
+        format!("{r},{r}")
+    } else {
+        format!("{},{}", write(rx), write(ry))
+    };
+    d.push_str(&format!(
+        "A{radii} {:.3} {}{between}{} {x},{y}",
+        phi.to_degrees(),
+        u8::from(large_arc),
+        u8::from(sweep),
+    ));
+}
+
+/// The number a reader takes from what was written.
+fn value(written: &str) -> f64 {
+    written.parse().unwrap_or(0.0)
+}
+
 /// Serialise one fitted path, appending to `d`, with `Z` when `closed`. `fmt_ring` does
 /// this for a closed ring of planar edges; a stroke is a single open or closed curve and
 /// needs no ring walk.
@@ -69,7 +123,9 @@ pub(crate) fn fmt_fitted(path: &FittedPath, closed: bool, decimals: usize, d: &m
     // upstream has to track it and a curve that happens to be smooth gets the short form
     // for free.
     let mut prev_c2: Option<(Point, Point)> = None; // (that segment's c2, its end)
+    let mut at = path.start;
     for seg in &path.segments {
+        let from = std::mem::replace(&mut at, seg.end());
         if let Segment::Cubic(c1, c2, p) = *seg {
             if let Some((pc2, pp3)) = prev_c2 {
                 let want = Point::new(2.0 * pp3.x - pc2.x, 2.0 * pp3.y - pc2.y);
@@ -103,27 +159,7 @@ pub(crate) fn fmt_fitted(path: &FittedPath, closed: bool, decimals: usize, d: &m
                 decimals,
                 p.y
             )),
-            Segment::Arc {
-                rx,
-                ry,
-                phi,
-                large_arc,
-                sweep,
-                end,
-            } => d.push_str(&format!(
-                "A{:.*},{:.*} {:.3} {} {} {:.*},{:.*}",
-                decimals,
-                rx,
-                decimals,
-                ry,
-                phi.to_degrees(),
-                u8::from(large_arc),
-                u8::from(sweep),
-                decimals,
-                end.x,
-                decimals,
-                end.y
-            )),
+            Segment::Arc { .. } => fmt_arc(from, seg, decimals, ' ', d),
         }
     }
     if closed {
@@ -191,7 +227,9 @@ pub(crate) fn fmt_ring_with(
             ));
             first = false;
         }
+        let mut at = path.start;
         for seg in &path.segments {
+            let from = std::mem::replace(&mut at, seg.end());
             // `S` restates a cubic whose first control point is the reflection of the
             // previous one's second -- the same curve in two fewer numbers, which is what
             // `merge::snap_smooth_joins` arranges and what artists write (60% of their
@@ -247,27 +285,7 @@ pub(crate) fn fmt_ring_with(
                     decimals,
                     p.y
                 )),
-                Segment::Arc {
-                    rx,
-                    ry,
-                    phi,
-                    large_arc,
-                    sweep,
-                    end,
-                } => buf.push_str(&format!(
-                    "A{:.*},{:.*} {:.3} {},{} {:.*},{:.*}",
-                    decimals,
-                    rx,
-                    decimals,
-                    ry,
-                    phi.to_degrees(),
-                    u8::from(large_arc),
-                    u8::from(sweep),
-                    decimals,
-                    end.x,
-                    decimals,
-                    end.y
-                )),
+                Segment::Arc { .. } => fmt_arc(from, seg, decimals, ',', &mut buf),
             }
             total += 1;
         }
@@ -309,7 +327,9 @@ pub(crate) fn fmt_segments(start: Point, segments: &[Segment], decimals: usize, 
         "M{:.*},{:.*}",
         decimals, start.x, decimals, start.y
     ));
+    let mut at = start;
     for seg in segments {
+        let from = std::mem::replace(&mut at, seg.end());
         match *seg {
             Segment::Line(p) => d.push_str(&format!("L{:.*},{:.*}", decimals, p.x, decimals, p.y)),
             Segment::Cubic(a, b, p) => d.push_str(&format!(
@@ -327,27 +347,7 @@ pub(crate) fn fmt_segments(start: Point, segments: &[Segment], decimals: usize, 
                 decimals,
                 p.y
             )),
-            Segment::Arc {
-                rx,
-                ry,
-                phi,
-                large_arc,
-                sweep,
-                end,
-            } => d.push_str(&format!(
-                "A{:.*},{:.*} {:.3} {},{} {:.*},{:.*}",
-                decimals,
-                rx,
-                decimals,
-                ry,
-                phi.to_degrees(),
-                u8::from(large_arc),
-                u8::from(sweep),
-                decimals,
-                end.x,
-                decimals,
-                end.y
-            )),
+            Segment::Arc { .. } => fmt_arc(from, seg, decimals, ',', d),
         }
     }
     d.push('Z');

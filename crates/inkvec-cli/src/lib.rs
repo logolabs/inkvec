@@ -45,6 +45,7 @@
 #![allow(rustdoc::private_intra_doc_links)]
 
 mod alpha;
+mod areas;
 mod args;
 mod border;
 mod damage;

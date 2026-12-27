@@ -18,6 +18,7 @@
 //! options afterwards.
 
 use crate::alpha::{self, AlphaRamp, AlphaSource, FaceAlpha};
+use crate::areas;
 use crate::args::Args;
 use crate::diag;
 use crate::editable;
@@ -37,6 +38,7 @@ use inkvec_fit::{
     primitives::{primitive_outline, PrimitiveFit, PrimitiveKind, PARAMS_RECT},
     FitConfig, FittedPath, Segmentation,
 };
+use inkvec_trace::boundary_opt::Solved;
 use inkvec_trace::{gradient, planar, regroup, trace_bilevel, ColorOptions, TraceOptions};
 
 mod demote;
@@ -374,14 +376,23 @@ fn finish_color(
     let traced_labels = traced.labels;
     let symmetry = traced.symmetry;
     let map = traced.map;
+    let solved = traced.solved;
     let pal = traced.palette;
     let face_color = traced.face_color;
     let face_fill = traced.face_fill;
 
     let measured: usize = map.edges.iter().map(|e| e.points.len()).sum();
     let fast = fast::on(args);
-    let (order, fits, repaired) =
-        fit_and_repair(img, args, cfg, &map, &face_fill, &symmetry, fast, &mut sw);
+    let (order, fits, repaired) = fit_and_repair(
+        img,
+        args,
+        cfg,
+        (&map, &solved),
+        &face_fill,
+        &symmetry,
+        fast,
+        &mut sw,
+    );
     let Fits {
         polys,
         lambda_scales,
@@ -522,13 +533,13 @@ fn fit_and_repair(
     img: &inkvec_trace::Rgba,
     args: &Args,
     cfg: &FitConfig,
-    map: &planar::PlanarMap,
+    (map, solved): (&planar::PlanarMap, &[Solved]),
     face_fill: &[gradient::FillFit],
     symmetry: &inkvec_trace::symmetry::Symmetry,
     fast: bool,
     sw: &mut inkvec_trace::Stopwatch,
 ) -> (Vec<FaceRings>, Fits, usize) {
-    let mut fits = fit_boundaries(img, args, cfg, map, face_fill, symmetry, fast);
+    let mut fits = fit_boundaries(img, args, cfg, (map, solved), face_fill, symmetry, fast);
     sw.mark("fit_dp");
     inkvec_core::progress::begin("repair");
     report_ring_times(fits.ring_times.as_deref());
@@ -746,7 +757,7 @@ fn fit_boundaries(
     img: &inkvec_trace::Rgba,
     args: &Args,
     cfg: &FitConfig,
-    map: &planar::PlanarMap,
+    (map, solved): (&planar::PlanarMap, &[Solved]),
     face_fill: &[gradient::FillFit],
     symmetry: &inkvec_trace::symmetry::Symmetry,
     fast: bool,
@@ -784,6 +795,13 @@ fn fit_boundaries(
     let ring_times: std::sync::Mutex<Vec<(f64, usize)>> = std::sync::Mutex::new(Vec::new());
     inkvec_core::progress::step("boundaries fitted", 0, map.edges.len() as u64);
     let live = inkvec_core::progress::handle();
+    // Drawn from the areas the polygons enclose, when that core is chosen; boundaries that are
+    // their own mirror image are drawn below, one side at a time.
+    let areas = (areas::wanted() && !fast && !solved.is_empty()).then(|| {
+        let known = |k: usize| along_frame(map, &map.edges[k], &polys[k]).is_some();
+        areas::Areas::new(map, solved, symmetry, known)
+    });
+    let areas = areas.as_ref();
     let results: Vec<(FittedPath, Option<PrimitiveFit>)> = if fast {
         fast::fit(args, map, face_fill)
     } else {
@@ -797,7 +815,7 @@ fn fit_boundaries(
                 live.check();
                 if let Some(path) = along_frame(map, &map.edges[k], poly) {
                     live.tick();
-                    return (path, None);
+                    return (areas.map_or(path.clone(), |a| a.attach(k, path)), None);
                 }
                 let poly = poly.clone();
                 // This boundary's own exchange rate. `cfg_k == *cfg` when the scale is 1.0,
@@ -815,10 +833,25 @@ fn fit_boundaries(
                     // that is symmetric, else is fitted on one side of the axis and
                     // reflected when that is no dearer (`mirror_fit::choose`); the rest as
                     // before.
-                    let plain = |p: &inkvec_core::Polyline| {
+                    let old = |p: &inkvec_core::Polyline| {
                         live.scoped(|| multimodel::optimal_multimodel(p, &cfg_k))
                     };
                     let mirrors = symmetry.self_mirrors(k);
+                    // Drawn from the areas the polygon encloses, when that core is chosen.
+                    if let Some(a) = areas {
+                        let or_old = |p: Option<FittedPath>, q: &inkvec_core::Polyline| {
+                            p.unwrap_or_else(|| old(q))
+                        };
+                        let path = if mirrors.is_empty() {
+                            or_old(a.take(k), &poly)
+                        } else {
+                            let part =
+                                |p: &inkvec_core::Polyline| or_old(a.part(k, p, &mirrors), p);
+                            mirror_fit::choose(&a.polyline(k), &mirrors, &cfg_k, &part)
+                        };
+                        return a.attach(k, path);
+                    }
+                    let plain = old;
                     let curve = if mirrors.is_empty() {
                         plain(&poly)
                     } else {

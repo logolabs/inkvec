@@ -499,6 +499,7 @@ impl<'a> Params<'a> {
         }
         let coords = Self::coordinates(map, fitted, &runs, &ids, &pos, &held);
         let (nums, mut b) = coords;
+        let through = through(map, fitted, prims, &nums, &ids, &mut b);
         let mut out = Params {
             fitted,
             prims,
@@ -521,7 +522,7 @@ impl<'a> Params<'a> {
                 Shape::Held
             } else {
                 let verts: Vec<Vertex> = ids[k].iter().map(|&i| nums[i as usize]).collect();
-                path_shape(&fitted[k], &runs[k], verts, &mut b)
+                path_shape(&fitted[k], &runs[k], verts, through[k], &mut b)
             };
             out.shapes.push(shape);
         }
@@ -1290,6 +1291,108 @@ fn prim_shape(path: &FittedPath, kind: &PrimitiveKind, b: &mut Builder) -> Shape
     }
 }
 
+/// The way an edge leaves one of its junctions: how its first or last piece runs there, seen from
+/// the junction, as fitted; and the two vertices of that piece, if it is a line.
+fn leaves(path: &FittedPath, verts: [Vertex; 4], end: bool) -> (Vec2, Option<[Vertex; 2]>) {
+    let n = path.segments.len();
+    let (at, i) = if end {
+        (path.segments[n - 1].end(), n - 1)
+    } else {
+        (path.start, 0)
+    };
+    let other = match (end, i) {
+        (false, _) => path.segments[0].end(),
+        (true, 0) => path.start,
+        (true, _) => path.segments[i - 1].end(),
+    };
+    match path.segments[i] {
+        Segment::Line(_) => {
+            let [a, b, c, d] = verts;
+            (other - at, Some(if end { [d, c] } else { [a, b] }))
+        }
+        Segment::Cubic(p, q, _) => ((if end { q } else { p }) - at, None),
+        Segment::Arc { .. } => (Vec2 { x: 0.0, y: 0.0 }, None),
+    }
+}
+
+/// The handles of edges that run on into one another through a junction: where two of the edges
+/// that meet there leave it in opposite directions, exactly, theirs is one direction. For each
+/// edge its first handle and its last, if it has such.
+fn through(
+    map: &PlanarMap,
+    fitted: &[FittedPath],
+    prims: &[Option<PrimitiveFit>],
+    nums: &[Vertex],
+    ids: &[Vec<u32>],
+    b: &mut Builder,
+) -> Vec<[Option<Handle>; 2]> {
+    let mut out = vec![[None; 2]; fitted.len()];
+    type Way = (usize, bool, Vec2, Option<[Vertex; 2]>);
+    let mut meet: std::collections::BTreeMap<u32, Vec<Way>> = std::collections::BTreeMap::new();
+    for (k, (e, path)) in map.edges.iter().zip(fitted).enumerate() {
+        if e.closed || path.segments.is_empty() || prims[k].is_some() {
+            continue;
+        }
+        let v = &ids[k];
+        let n = v.len();
+        let ends = [v[0], v[1], v[n - 2], v[n - 1]].map(|i| nums[i as usize]);
+        for (node, end) in [(e.start_node, false), (e.end_node, true)] {
+            let (d, line) = leaves(path, ends, end);
+            if d.norm() > STUCK {
+                meet.entry(node).or_default().push((k, end, d, line));
+            }
+        }
+    }
+    for ways in meet.values() {
+        let mut taken = vec![false; ways.len()];
+        for i in 0..ways.len() {
+            for j in 0..i {
+                let ((k, at_end, d, line), (l, at_end2, e, line2)) = (ways[i], ways[j]);
+                let on = |d: Vec2, e: Vec2| d.cross(e).det_atan2(-d.dot(e)).abs() < SMOOTH;
+                if taken[i] || taken[j] || !on(d, e) || line.is_some() && line2.is_some() {
+                    continue;
+                }
+                (taken[i], taken[j]) = (true, true);
+                let polar = |dir: Dir, sign: f64, len: u32| Some(Handle::Polar { dir, sign, len });
+                let level = |[p, q]: [Vertex; 2], d: Vec2| {
+                    if p[1] == q[1] {
+                        Dir::Fixed(d.x.signum(), 0.0)
+                    } else if p[0] == q[0] {
+                        Dir::Fixed(0.0, d.y.signum())
+                    } else {
+                        Dir::Along(p, q)
+                    }
+                };
+                match (line, line2) {
+                    (Some(v), _) => {
+                        let len = b.add(e.norm(), 0.5);
+                        out[l][usize::from(at_end2)] = polar(level(v, d), -1.0, len);
+                    }
+                    (_, Some(v)) => {
+                        let len = b.add(d.norm(), 0.5);
+                        out[k][usize::from(at_end)] = polar(level(v, e), -1.0, len);
+                    }
+                    _ => {
+                        let back = Vec2 { x: -e.x, y: -e.y };
+                        let dir = axis(d).or_else(|| axis(back)).unwrap_or_else(|| {
+                            let mean = Vec2 {
+                                x: d.x + back.x,
+                                y: d.y + back.y,
+                            };
+                            let long = 0.5 * (d.norm() + e.norm());
+                            Dir::Angle(b.add(mean.y.det_atan2(mean.x), long))
+                        });
+                        let lens = [d, e].map(|v| b.add(v.norm(), 0.5));
+                        out[k][usize::from(at_end)] = polar(dir, 1.0, lens[0]);
+                        out[l][usize::from(at_end2)] = polar(dir, -1.0, lens[1]);
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
 /// The axis a direction lies on exactly, if it does.
 fn axis(d: Vec2) -> Option<Dir> {
     if d.y.abs() < AXIS {
@@ -1373,11 +1476,13 @@ fn smooth_handles(
     handles
 }
 
-/// A path's pieces as unknowns.
+/// A path's pieces as unknowns. `through` are its first and its last handle where it runs on into
+/// another path.
 fn path_shape(
     path: &FittedPath,
     runs: &[(usize, usize)],
     verts: Vec<Vertex>,
+    through: [Option<Handle>; 2],
     b: &mut Builder,
 ) -> Shape {
     let n = runs.len();
@@ -1393,7 +1498,11 @@ fn path_shape(
             _ => None,
         })
         .collect();
-    let handles = smooth_handles(path, runs, &verts, (&ends, &offsets), closed, b);
+    let mut handles = smooth_handles(path, runs, &verts, (&ends, &offsets), closed, b);
+    if !closed {
+        handles[0][0] = through[0];
+        handles[n - 1][1] = through[1];
+    }
     let mut p = path.start;
     let mut geos = Vec::with_capacity(n);
     for (q, r) in runs.iter().enumerate() {

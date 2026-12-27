@@ -255,6 +255,10 @@ pub fn trace_color(img: &Rgba, opts: &ColorOptions) -> (PlanarMap, Palette) {
 pub struct ColorTrace {
     /// The planar map of faces and boundaries.
     pub map: PlanarMap,
+    /// Each edge as the boundary solve left it, a polygon with the picture's areas; the map's own
+    /// points are the same vertices moved onto the outline. Empty when the boundary was not
+    /// solved.
+    pub solved: Vec<boundary_opt::Solved>,
     /// What the global boundary solve did, when it ran and gained anything.
     pub boundary_opt: Option<boundary_opt::Report>,
     /// What order-first decoding did, when it ran and changed anything.
@@ -761,7 +765,7 @@ pub(crate) fn finish_color_trace_alpha(
     // placed by a one-dimensional argument of its own, and a pixel's value is the area
     // each face covers in it, so neighbouring points share evidence and have to be moved
     // together. See `boundary_opt` (and `boundary_opt::optimise_for` for when it runs).
-    let boundary_opt = boundary_opt::optimise_for(&mut map, rgb, &face_model, opts, alpha_pair);
+    let mut boundary_opt = boundary_opt::optimise_for(&mut map, rgb, &face_model, opts, alpha_pair);
     sw.mark("boundary_opt");
     if let Some(r) = boundary_opt.as_ref() {
         let (from, to, n) = (r.before, r.after, r.iters);
@@ -796,10 +800,15 @@ pub(crate) fn finish_color_trace_alpha(
     } else {
         symmetry::enforce(&mut map, &mut sym)
     };
-    boundary_opt::settle(&mut map, boundary_opt.as_ref());
+    let solved = boundary_opt::settle(
+        &mut map,
+        boundary_opt.as_mut(),
+        (rgb, &face_model, alpha_pair),
+    );
     sw.mark("symmetry");
     ColorTrace {
         map,
+        solved,
         symmetry: sym,
         symmetrised,
         boundary_opt,

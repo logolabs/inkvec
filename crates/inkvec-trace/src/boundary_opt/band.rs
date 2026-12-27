@@ -583,6 +583,59 @@ impl Problem<'_> {
         }
     }
 
+    /// Visit every pixel of the band that no boundary cuts (after [`Problem::bucket_band`]): its
+    /// place, the face that covers it, and how far the picture's colour (and the opacity where
+    /// that is a channel) is from that face's.
+    pub(super) fn visit_clear(
+        &self,
+        band: &Band,
+        mut f: impl FnMut((usize, usize), u16, [f64; 4], &dyn Fn(u16) -> Option<[f64; 4]>),
+    ) {
+        let mut rs = RunScratch::default();
+        for run in &band.runs {
+            let nf = run.nf as usize;
+            let faces = &band.faces[run.fstart as usize..run.fstart as usize + nf];
+            self.start_run(run, faces, &mut rs);
+            let row = run.y as usize * self.w + run.x0 as usize;
+            for i in 0..(run.x1 - run.x0 + 1) as usize {
+                let cell = row + i;
+                if self.head[cell] >= 0 {
+                    self.deposit(faces, cell, (run.x0 as usize + i) as f64 + 0.5, &mut rs);
+                    continue;
+                }
+                let bi = run.first as usize + i;
+                let Some(s) = rs.carry[..nf].iter().position(|&c| c > 0.99) else {
+                    continue;
+                };
+                if band.weight[bi] == 0.0 {
+                    continue;
+                }
+                let at = run.cstart as usize + i * nf;
+                let alpha = self.alpha.map(|(a, _)| a).filter(|_| band.alpha[bi]);
+                let side = |s: usize| {
+                    let c = band.colour[at + s];
+                    [
+                        c[0],
+                        c[1],
+                        c[2],
+                        alpha.map_or(0.0, |_| band.opacity[at + s]),
+                    ]
+                };
+                let t = self.rgb[cell];
+                let here = side(s);
+                let off = [
+                    f64::from(t[0]) - here[0],
+                    f64::from(t[1]) - here[1],
+                    f64::from(t[2]) - here[2],
+                    alpha.map_or(0.0, |a| f64::from(a[cell])) - here[3],
+                ];
+                f((run.x0 as usize + i, run.y as usize), faces[s], off, &|g| {
+                    faces.iter().position(|&x| x == g).map(side)
+                });
+            }
+        }
+    }
+
     /// The gradient at both ends of each piece of pixel `cell`: its area moves the energy by
     /// `da = g_L − g_R` here and its height by `ds`, the same difference summed over the
     /// pixels after it (`suf`). `A = s·off` gives `∂A/∂x = −s/2` at either end and

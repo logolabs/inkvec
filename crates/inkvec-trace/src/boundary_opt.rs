@@ -102,6 +102,8 @@ use std::collections::HashMap;
 
 use inkvec_core::Point;
 
+pub use reading::Reading;
+
 use crate::gradient::FillModel;
 use crate::planar::PlanarMap;
 
@@ -110,6 +112,7 @@ mod doubt;
 mod folds;
 mod lbfgs;
 mod linesearch;
+mod reading;
 pub mod refit;
 mod teeth;
 
@@ -674,10 +677,48 @@ pub(crate) fn optimise_for(
 /// back the overhang a polygon with the right areas has at every bend, and replace each point's
 /// sigma by how far off it may really be ([`doubt`]). A symmetry is confirmed against the
 /// solve's own sigmas, so this comes after `symmetry::enforce`.
-pub(crate) fn settle(map: &mut PlanarMap, solved: Option<&Report>) {
-    if let Some(seen) = solved.and_then(|r| r.seen.as_ref()) {
-        doubt::settle(map, seen);
-    }
+///
+/// Returns every edge as the solve left it, before the overhang is taken back, and what the
+/// picture has beyond that in each pixel, for `inkvec_invert` to draw from. Nothing when the solve
+/// did not run.
+pub(crate) fn settle(
+    map: &mut PlanarMap,
+    solved: Option<&mut Report>,
+    (rgb, face, alpha): (&[[f32; 3]], &[FillModel], Option<(&[f32], &[f32])>),
+) -> Vec<Solved> {
+    let Some((seen, band)) = solved.and_then(|r| {
+        let mut seen = r.seen.take()?;
+        let band = seen.band.take()?;
+        Some((seen, band))
+    }) else {
+        return Vec::new();
+    };
+    let scatter = doubt::jitter(map, &seen);
+    let readings = {
+        let vars = build_vars(map);
+        let mut prob = Problem::new(&*map, &vars, rgb, face, alpha);
+        prob.band = Some(band);
+        prob.bucket_band(&vars.start);
+        let band = prob.band.take().expect("just set");
+        reading::read(&prob, &band, &vars, &vars.start, scatter)
+    };
+    let solved = (map.edges.iter().zip(readings))
+        .map(|(e, readings)| Solved {
+            points: e.points.clone(),
+            readings,
+        })
+        .collect();
+    doubt::settle(map, &seen, scatter);
+    solved
+}
+
+/// An edge as the picture measured it.
+#[derive(Clone, Debug)]
+pub struct Solved {
+    /// A polygon whose area in every pixel it passes through is the picture's, or nearly.
+    pub points: Vec<Point>,
+    /// What the picture has beyond that, and how sure of it it is.
+    pub readings: Vec<Reading>,
 }
 
 /// Whether the trace's options ask for the solve: always in Quality, in Fast only when

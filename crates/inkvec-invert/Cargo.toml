@@ -1,0 +1,18 @@
+[package]
+name = "inkvec-invert"
+description = "Turns the areas a raster measured of an outline back into the simplest drawing that has them"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+inkvec-core = { workspace = true }
+
+[lints]
+workspace = true

@@ -105,10 +105,14 @@ struct Around {
 }
 
 /// [`Around`] for every point of every edge of the map.
-pub(super) struct Seen(Vec<Vec<Around>>);
+pub(super) struct Seen {
+    around: Vec<Vec<Around>>,
+    /// The pixels the solve looked at.
+    pub band: Option<super::band::Band>,
+}
 
 /// The two boundary points a piece lies between.
-fn ends(pc: &Piece) -> (u32, u32) {
+pub(super) fn ends(pc: &Piece) -> (u32, u32) {
     match (pc.from_prov, pc.to_prov) {
         (Prov::CrossV { a, b, .. } | Prov::CrossH { a, b, .. }, _)
         | (_, Prov::CrossV { a, b, .. } | Prov::CrossH { a, b, .. })
@@ -136,9 +140,11 @@ pub(super) fn look(prob: &mut Problem, vars: &Vars, pos: &[Point]) -> Seen {
             }
         }
     });
-    prob.band = Some(band);
     let of = |ids: &Vec<u32>| ids.iter().map(|&v| at[v as usize]).collect();
-    Seen(vars.var.iter().map(of).collect())
+    Seen {
+        around: vars.var.iter().map(of).collect(),
+        band: Some(band),
+    }
 }
 
 /// Whether an edge runs between two faces of the drawing, not along the picture's frame.
@@ -169,12 +175,12 @@ fn least(side: usize) -> f64 {
     (FLOOR * (side as f64 / SMALL).max(1.0)).min(RENDERED)
 }
 
-/// Take back the overhang and give every point its doubt.
-pub(super) fn settle(map: &mut PlanarMap, seen: &Seen) {
-    let noise = jitter(map, seen) * DRIFT * DRIFT;
+/// Take back the overhang and give every point its doubt, `scatter` being the points' [`jitter`].
+pub(super) fn settle(map: &mut PlanarMap, seen: &Seen, scatter: f64) {
+    let noise = scatter * DRIFT * DRIFT;
     let least = least(map.width.min(map.height));
     let reach = REACH as isize;
-    for (e, seen) in map.edges.iter_mut().zip(&seen.0) {
+    for (e, seen) in map.edges.iter_mut().zip(&seen.around) {
         if !inside(e) || seen.len() != e.points.len() {
             continue;
         }
@@ -234,9 +240,9 @@ fn without_overhang(e: &Edge) -> Vec<Point> {
 /// The colour the points' scatter about a smooth curve stands for, squared, in the picture as a
 /// whole: what a quadratic leaves of every five neighbours across the boundary, times the
 /// change of colour there; the median over the runs that can tell ([`tells`]).
-fn jitter(map: &PlanarMap, seen: &Seen) -> f64 {
+pub(super) fn jitter(map: &PlanarMap, seen: &Seen) -> f64 {
     let mut all: Vec<f64> = Vec::new();
-    for (e, seen) in map.edges.iter().zip(&seen.0) {
+    for (e, seen) in map.edges.iter().zip(&seen.around) {
         let n = e.points.len();
         if !inside(e) || seen.len() != n || n < 7 {
             continue;

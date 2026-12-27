@@ -3,6 +3,10 @@
 //!
 //! # Where this crate sits
 //!
+//! In Quality mode most outlines are found from the areas of their pixels, by `inkvec-invert`.
+//! This crate draws those of Fast mode, those that the other one has no areas for, and strokes;
+//! its choice between a curve and a whole shape is made for both.
+//!
 //! The tracer (`inkvec-trace`) extracts each region boundary as a [`Polyline`]: points in
 //! pixels, pixel centres at integer coordinates, each carrying its own measurement
 //! uncertainty `sigma` (px). This crate turns such a polyline into a [`FittedPath`], a

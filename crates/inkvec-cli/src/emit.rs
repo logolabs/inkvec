@@ -1097,8 +1097,10 @@ impl Writer<'_> {
         let mut ring_d = |ring: &Ring, own: bool| match (ring.len() == 1)
             .then(|| self.prims.get(ring[0].0).and_then(|p| p.as_ref()))
             .flatten()
-            .and_then(|pf| primitive_d(&pf.kind, decimals))
-        {
+            .and_then(|pf| match own {
+                true => primitive_d(&self.grown(i, ring[0], &pf.kind, under), decimals),
+                false => primitive_d(&pf.kind, decimals),
+            }) {
             Some(p) => d.push_str(&p),
             None if own && !under.is_empty() => fmt_ring_with(
                 ring,
@@ -1118,6 +1120,22 @@ impl Writer<'_> {
             }
         }
         d
+    }
+
+    /// The primitive `kind` that is the outline of face `i`, its edge `(k, reversed)`, as much
+    /// larger as `under` has that edge reach under the shape around it.
+    fn grown(
+        &self,
+        i: usize,
+        (k, reversed): (usize, bool),
+        kind: &PrimitiveKind,
+        under: &seams::Overrides,
+    ) -> PrimitiveKind {
+        let by = under.get(&(i, k)).map_or(0.0, |moved| match reversed {
+            true => seams::least_move(&self.fitted[k].reversed(), moved),
+            false => seams::least_move(&self.fitted[k], moved),
+        });
+        crate::primitive::grown(kind, by)
     }
 
     /// The element a face is written as on its own, and whether it is a primitive (or
@@ -1168,7 +1186,8 @@ impl Writer<'_> {
         if drawn.len() == 1 && self.order[i][drawn[0]].len() == 1 && self.holes[i].is_empty() {
             let (k, _) = self.order[i][drawn[0]][0];
             if let Some(pf) = self.prims.get(k).and_then(|p| p.as_ref()) {
-                if let Some(mut el) = primitive_element(&pf.kind, fill, alpha, self.decimals) {
+                let kind = self.grown(i, self.order[i][drawn[0]][0], &pf.kind, under);
+                if let Some(mut el) = primitive_element(&kind, fill, alpha, self.decimals) {
                     if let Some(sp) = el.find(' ') {
                         el.insert_str(sp, &format!(" id=\"{id}\""));
                     }

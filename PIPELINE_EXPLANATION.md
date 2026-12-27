@@ -1090,6 +1090,15 @@ Stage 09 implements an **order-first amodal recovery**:
 
 Stage 11 transforms the subpixel polyline of each edge into the minimal-cost sequence of vector primitives.
 
+> **Quality mode no longer finds its curves this way.** Since the release after 0.3.6 they are found from
+> areas, not points: a pixel says how much of it a shape covers, so an outline is held to those areas, its
+> joints may lie anywhere, and the price of a number follows from the pixels. That is
+> `crates/inkvec-invert`, described in
+> [docs/algorithm/17-areas-to-curves.md](docs/algorithm/17-areas-to-curves.md). What follows is the search
+> of Fast mode and of the outlines that the new core cannot take; `INKVEC_AREAS=0` uses it for everything.
+> Afterwards the finished drawing is moved to the pixels and its pieces may change
+> ([docs/algorithm/16-refit.md](docs/algorithm/16-refit.md)).
+
 #### 1. The Multi-Model Alphabet
 
 | Model | Emitted Command | Parameter Cost ($K$) | Rationale & Mathematical Derivation |

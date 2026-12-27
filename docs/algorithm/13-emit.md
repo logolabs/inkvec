@@ -420,6 +420,10 @@ showing all along it (`twemoji/1f91c-1f3fe`, round the thumb). Now that piece is
 the reach, then keeps its ends, and the pieces beside it taper to it. A run that cannot move at
 the full reach is tried whole at half of it.
 
+A run can also be a whole ring: a shape inside its own outline has one neighbour all round. Then
+nothing is pinned, every vertex moves, and a circle, ellipse or rectangle written as one grows by the
+same (`Writer::grown`). Until 0.3.6 such shapes were left as they were (`openmoji/1F49B`).
+
 A run ends at junctions, which do not move, so it has to come off them. A straight edge gets one
 more point twelve reaches in (`TAPER`), or two or four times as far where the neighbour comes to
 a point there and the first pixels hide nothing. A curve needs no point: its control point beside

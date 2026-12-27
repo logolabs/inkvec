@@ -38,6 +38,10 @@ the same currency the fitter uses — with a fidelity bound on top.
 
 ## The passes, for one face (`fit_face`, `ribbon.rs:327`)
 
+0. **Rings at rest** (`calm`, `ribbon.rs`). Which strokes there are is read from rings without the zigzag
+   that a codec leaves: each point goes towards its neighbours by at most twice what it is doubted
+   beyond 0.05 px. The one stroke of `lucide/omega` as a JPEG was read as five before. On a clean
+   picture no point is doubted that much, and the solve below always uses the points as measured.
 1. **Boundary and width by pairing** (`boundary.rs`). The face's rings after the boundary
    solve, with inward normals voted against the face mask. Every boundary point walks
    along its inward normal to the far side (`Boundary::across`, `boundary.rs:247`, a ray
@@ -221,9 +225,10 @@ becomes one stroked rectangle (7), as the artist drew it.
 | `MAX_VARS` | 400 | `refine.rs:101` | |
 | `FLAT_TOL` | 0.02 px | `refine.rs:547` | chords stand in for segments only in the search |
 | `MAX_SPLITS`, `SCREEN_KAPPA` | 12, 0.25 | `refine.rs:858`, `refine.rs:872` | see `SCREEN_KAPPA`'s measurement |
+| `CLEAN`, `ROUNDS` | 0.05 px, 4 | `ribbon.rs` | `calm`: clean pictures are left as they are |
 | `THIN`, `THIN_LEAST` | 8, 48 | `refine.rs` | no drawing of 492 changes |
 | `ROW_CAP` | 20 | `refine/normal.rs:88` | half-width plus two segments' variables |
-| `MITER_MIN_SEG`, `MITER_MAX_TURN_COS` | 0.5 px, -0.866 | `refine.rs:1067`, `refine.rs:1070` | renderers draw short or hairpin miters otherwise |
+| `MITER_MIN_SEG`, `MITER_MAX_TURN_COS` | 0.5 px, -0.866 | `refine/drawable.rs` | renderers draw short or hairpin miters otherwise |
 | `MITER_LIMIT` | 4 | `join.rs:39` | SVG's default `stroke-miterlimit` |
 | `MAX_MERGE_TRIALS` | 12 | `refine/merge.rs:25` | merges solved per face; one kept unsolved is free |
 | `MERGE_SLACK` | 1 | `refine/merge.rs:33` | the local estimate may sit at twice the price saved; the solve buys back part |

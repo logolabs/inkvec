@@ -140,6 +140,10 @@ three rounds of:
    the junction they share, and the ground would show through between the two (`between`).
    The round stands only if the total, squared error plus the price of the numbers, fell.
 
+An outline of a few pixels has too few measured points for a window: the tip of a finger, the corner of a
+small button. Before the last round it is offered a round end, one round corner or all its corners
+rounded (`pieces/small.rs`), which is solved and judged like any other change.
+
 So the total falls with every round that changes anything and never rises. Primitives, the
 outline of the image and mirrored copies are not touched. Last, what changed is refitted, up
 to three times, and with it the parts whose refit had stopped at the edge of the band: the

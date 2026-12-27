@@ -97,6 +97,26 @@ pub(crate) fn primitive_d(kind: &PrimitiveKind, decimals: usize) -> Option<Strin
     })
 }
 
+/// `kind` with its outline `by` px further out. A sharp corner stays sharp.
+pub(crate) fn grown(kind: &PrimitiveKind, by: f64) -> PrimitiveKind {
+    match *kind {
+        PrimitiveKind::Circle { c, r } => PrimitiveKind::Circle { c, r: r + by },
+        PrimitiveKind::Ellipse { c, rx, ry, angle } => PrimitiveKind::Ellipse {
+            c,
+            rx: rx + by,
+            ry: ry + by,
+            angle,
+        },
+        PrimitiveKind::RoundRect { x, y, w, h, rx } => PrimitiveKind::RoundRect {
+            x: x - by,
+            y: y - by,
+            w: w + 2.0 * by,
+            h: h + 2.0 * by,
+            rx: if rx.abs() < 1e-4 { rx } else { rx + by },
+        },
+    }
+}
+
 /// Largest distance, in pixels, that writing an annulus as one stroke may move any part of
 /// its two boundaries, however uncertain those are.
 const STROKE_TOL: f64 = 0.1;

@@ -27,6 +27,8 @@ target-*/
 *.ckpt
 *.safetensors
 *.bin
+# But for the 37 kB that are compiled into every build.
+!crates/inkvec-subpixel/src/weights.bin
 crates/inkvec-restore/models/
 
 # Third-party benchmark tools and runtimes (Potrace is GPL; ONNX Runtime ships its own

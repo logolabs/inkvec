@@ -735,8 +735,7 @@ pub(crate) fn parse_args_from(mut it: impl Iterator<Item = String>) -> Result<Ar
             "--bezier-cost" => a.bezier_cost = Some(parse_value(&mut it, "--bezier-cost")?),
             "--corner-angle" => a.corner_angle = Some(parse_value(&mut it, "--corner-angle")?),
             "--stroke-balance" => a.stroke_balance = parse_value(&mut it, "--stroke-balance")?,
-            "--harmonize" => a.harmonize = true,
-            "--no-harmonize" => a.harmonize = false,
+            "--harmonize" | "--no-harmonize" => a.harmonize = flag == "--harmonize",
             "--harmonize-threshold" => {
                 a.harmonize_threshold = parse_value(&mut it, "--harmonize-threshold")?
             }

@@ -173,7 +173,9 @@ For each opaque, flat-filled, not transparent face of 16 px² to half the image:
 `k_stroke < k_vanish`, and `χ²_stroke - χ²_outline <= FIT_MARGIN_SD·sqrt(2N)` on its `N`
 boundary points, `FIT_MARGIN_SD` = 2 (`ribbons.rs:291`; `decide`, `ribbons.rs:257`): the
 strokes must fit as well as the outline within two standard deviations of a chi-squared
-statistic. Each centreline is its own element, as stroke icon sets draw them: a `<path>`, or
+statistic. A stroke must also be as wide as its face, to 15 % (`drop_scribbles`, `ribbons.rs:344`),
+unless another stroke of the picture has its width: a pen that is thin enough covers any shape by
+scribbling, and a nose became a W that way. Each centreline is its own element, as stroke icon sets draw them: a `<path>`, or
 a stroked `<circle>`/`<ellipse>`/`<rect>` for a centreline that is a whole primitive. One
 element carries `fill="none" stroke=… stroke-width=… stroke-linecap=… stroke-linejoin=…`
 itself; several go in one `<g>` that carries them (`element`, `ribbons.rs:500`). One path
@@ -221,7 +223,9 @@ becomes one stroked rectangle (7), as the artist drew it.
 | `MERGE_SLACK` | 1 | `refine/merge.rs:33` | the local estimate may sit at twice the price saved; the solve buys back part |
 | `HALF_TURN_BAND_DEGREES` | 15° | `refine/merge.rs:44` | at 165° a radius rounded to 0.005 px moves the arc 0.04 px |
 | `MAX_SWEEP_DEGREES` | 350° | `refine/merge.rs:48` | closer to a full turn the centreline is a circle |
-| `FIT_MARGIN_SD` | 2 | `ribbons.rs:291` | the gear and `wxt` (see the code) |
+| `FIT_MARGIN_SD` | 2 | `ribbons.rs:386` | the gear and `wxt` (see the code) |
+| `WIDTH_OFF` | 0.15 | `ribbons.rs:336` | 1,434 of 1,456 strokes are within 0.09; scribbles are off by 0.20 to 0.64 |
+| `ONE_PEN` | 0.02 | `ribbons.rs:339` | two strokes of one pen |
 
 ## Measured (2026-10-04, switch on, judged as the gate judges)
 

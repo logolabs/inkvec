@@ -336,9 +336,15 @@ pub fn fit_face(
     let mut b =
         boundary::Boundary::new(rings, &|p| mask.contains(p), 2.0).ok_or(Decline::NoBoundary)?;
     b.mark_frame(mask.canvas.0, mask.canvas.1);
+    // Which strokes there are is read from a calmer copy of the outline, and where they run from
+    // the outline itself.
+    let still: Vec<Polyline> = rings.iter().map(calm).collect();
+    let mut still =
+        boundary::Boundary::new(&still, &|p| mask.contains(p), 2.0).ok_or(Decline::NoBoundary)?;
+    still.mark_frame(mask.canvas.0, mask.canvas.1);
     let reach = mask.w.max(mask.h) as f64;
     let (w0, share) =
-        boundary::stroke_width(&b.pair(reach)).ok_or(Decline::Unpaired { share: 0.0 })?;
+        boundary::stroke_width(&still.pair(reach)).ok_or(Decline::Unpaired { share: 0.0 })?;
     if share < MIN_PAIRED_SHARE {
         return Err(Decline::Unpaired { share });
     }
@@ -346,7 +352,8 @@ pub fn fit_face(
         return Err(Decline::TooThin { width: w0 });
     }
     let face = Face {
-        medial: graph::medial(&b, mask, w0),
+        medial: graph::medial(&still, mask, w0),
+        still: &still,
         b: &b,
         mask,
         w0,
@@ -385,6 +392,41 @@ pub fn fit_face(
         &mut fits,
     );
     cheaper(best, butt, cfg.lambda)
+}
+
+/// A ring without the zigzag that its own doubt explains.
+///
+/// The boundary solve gives every pixel its area, and with it what a codec did to that pixel: on a
+/// repaired JPEG the points stand up to 0.3 px off a smooth outline, to one side and the other. A
+/// curve fitted to them runs through the middle. But whether two sides are parallel is read from
+/// the sides themselves, and the one stroke of `lucide/omega` fell apart into five. Each point goes
+/// towards its neighbours, by no more than twice what it is doubted beyond `CLEAN`; an outline
+/// that is known better than that stays as it is.
+fn calm(ring: &Polyline) -> Polyline {
+    const ROUNDS: usize = 4;
+    /// The doubt, px, up to which the points are taken at their word.
+    const CLEAN: f64 = 0.05;
+    let (n, was) = (ring.points.len(), &ring.points);
+    let mut out = ring.clone();
+    if n < 5 {
+        return out;
+    }
+    for _ in 0..ROUNDS {
+        let now = out.points.clone();
+        for (i, at) in out.points.iter_mut().enumerate() {
+            let p = now[if i == 0 { n - 1 } else { i - 1 }];
+            let q = now[if i + 1 == n { 0 } else { i + 1 }];
+            let to = |a: f64, m: f64, b: f64| 0.25 * (a + b) + 0.5 * m;
+            let d = Vec2 {
+                x: to(p.x, now[i].x, q.x) - was[i].x,
+                y: to(p.y, now[i].y, q.y) - was[i].y,
+            };
+            let most = 2.0 * (ring.sigma.get(i).copied().unwrap_or(0.0) - CLEAN).max(0.0);
+            let share = (most / d.norm().max(1e-12)).min(1.0);
+            *at = Point::new(was[i].x + d.x * share, was[i].y + d.y * share);
+        }
+    }
+    out
 }
 
 /// The cheaper of two hypotheses by description length `χ²/2 + λ·k` (`lambda` nats per
@@ -522,6 +564,8 @@ const MAX_PRE_RMS: f64 = 0.15;
 struct Face<'a> {
     /// Its measured boundary.
     b: &'a boundary::Boundary,
+    /// The same without its zigzag ([`calm`]).
+    still: &'a boundary::Boundary,
     /// Its pixels.
     mask: &'a FaceMask,
     /// Its medial graph and centre samples, read once and shared by every reading.
@@ -583,7 +627,7 @@ fn reading(
     fits: &mut ChainFits,
 ) -> Result<Ribbon, Decline> {
     let (b, mask, w0, share) = (face.b, face.mask, face.w0, face.share);
-    let topo = graph::centrelines(&face.medial, b, mask, w0, opts);
+    let topo = graph::centrelines(&face.medial, face.still, mask, w0, opts);
     if inkvec_core::env::flag("INKVEC_RIBBONS_CHAINS") {
         for c in &topo.chains {
             let (a, z) = (c.pts[0], c.pts[c.pts.len() - 1]);
@@ -842,6 +886,27 @@ fn fit_chain(poly: &Polyline, cfg: &FitConfig) -> Centreline {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What a codec leaves on the points of a circle goes, and a clean circle is left alone.
+    #[test]
+    fn a_ring_is_calmed_by_what_it_is_doubted_and_no_more() {
+        let ring = |off: f64, sigma: f64| {
+            let points = (0..240).map(|i| {
+                let a = f64::from(i) * std::f64::consts::TAU / 240.0;
+                let r = 30.0 + if i % 2 == 0 { off } else { -off };
+                Point::new(40.0 + r * a.cos(), 40.0 + r * a.sin())
+            });
+            Polyline::new(points.collect(), vec![sigma; 240], true)
+        };
+        let off = |r: &Polyline| {
+            let far = |p: &Point| (p.dist(Point::new(40.0, 40.0)) - 30.0).abs();
+            r.points.iter().map(far).fold(0.0, f64::max)
+        };
+        assert!(off(&calm(&ring(0.1, 0.1))) < 0.02);
+        assert!((off(&calm(&ring(0.3, 0.1))) - 0.2).abs() < 0.02);
+        let clean = ring(0.1, 0.05);
+        assert_eq!(calm(&clean).points, clean.points);
+    }
 
     /// A rasterised round-capped straight stroke along `centre` (its first and last
     /// points), half-width `h`, on an `n` x `n` image: its label map (1 = ink, by pixel

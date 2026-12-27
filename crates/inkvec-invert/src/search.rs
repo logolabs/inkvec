@@ -18,6 +18,10 @@
 //! nothing is lost by that, and `Invert/Zone.lean` that what is found costs no more than any
 //! drawing with corners anywhere.
 //!
+//! Of the ways to a cut only the best few are kept, and what a piece has paid grows with every cell.
+//! So the cubics, the dearest to fit, are tried most promising first, until what the next one had
+//! paid before is more than the last way kept costs.
+//!
 //! People draw along the axes of the page ([`crate::price`]), so wherever a direction is free it
 //! is tried as it is and turned to the nearest axis, if that is within what the cells allow.
 
@@ -179,6 +183,10 @@ impl Live {
                         self.cubic = Cubic::Runs(Box::new(c));
                     }
                 }
+                if self.paid[kind as usize] > enough {
+                    self.cubic = Cubic::Over;
+                    return None;
+                }
                 if self.paid[kind as usize] > most {
                     return None;
                 }
@@ -252,38 +260,46 @@ pub fn cheapest(
         // The cheapest way to be past this cut whatever happens: a corner in the cell before it,
         // which pays for the pixels merged there like everything else.
         let afresh = search.least(a) + cells.least(a) + prices.slack;
-        let mut found: Vec<Arrival> = Vec::new();
-        for run in &mut live {
+        let mut found = Found::default();
+        // The cubics, and the least each can have paid by now.
+        let mut cubics: Vec<(f64, usize, Option<Fit>)> = Vec::new();
+        for (i, run) in live.iter_mut().enumerate() {
             let mut round = None;
-            for kind in Kind::ALL {
+            for kind in [Kind::Line, Kind::Round] {
                 let before = search.before(run.a, kind);
                 // As soon as this much is paid, a corner and a fresh piece would have done.
                 let enough = afresh + prices.range(kind, false).1 - before;
-                let least = found.iter().map(|x| x.cost).fold(f64::INFINITY, f64::min);
-                let pays = (enough, least + HOPE - before);
-                let Some(fit) = run.on(cells, kind, b, pays, round.as_ref()) else {
+                let pays = (enough, found.reach() - before);
+                let Some(fit) = run.on(cells, kind, b, pays, None) else {
                     continue;
                 };
                 if kind == Kind::Round {
                     round = Some(fit);
                 }
-                if before + fit.misfit > least + HOPE {
-                    continue;
+                if before + fit.misfit <= found.reach() {
+                    found.take(search.join(run.a, b, kind, &fit));
                 }
-                if let Some(x) = search.join(run.a, b, kind, &fit) {
-                    if x.cost < least + HOPE {
-                        found.push(x);
-                    }
-                }
+            }
+            let least = search.before(run.a, Kind::Cubic) + run.paid[Kind::Cubic as usize];
+            cubics.push((least, i, round));
+        }
+        // The most promising first. More cells only add to what one paid, so once that is more than
+        // the last way that is kept, it need not be fitted again, and nor need the rest.
+        cubics.sort_by(|p, q| p.0.total_cmp(&q.0));
+        for (least, i, round) in cubics {
+            let (run, kind) = (&mut live[i], Kind::Cubic);
+            let before = least - run.paid[kind as usize];
+            let enough = afresh + prices.range(kind, false).1 - before;
+            let pays = (enough, found.reach() - before);
+            let Some(fit) = run.on(cells, kind, b, pays, round.as_ref()) else {
+                continue;
+            };
+            if before + fit.misfit <= found.reach() {
+                found.take(search.join(run.a, b, kind, &fit));
             }
         }
         live.retain(|r| !r.over());
-        found.sort_by(|p, q| p.cost.total_cmp(&q.cost));
-        if let Some(best) = found.first().map(|x| x.cost) {
-            found.retain(|x| x.cost < best + HOPE);
-        }
-        found.truncate(KEEP);
-        search.at[b - first] = found;
+        search.at[b - first] = found.0;
     }
     let (cost, end, k) = search
         .ways(last)
@@ -303,6 +319,30 @@ pub fn cheapest(
         pieces.push(cap(cells, last, &p, &q)?);
     }
     Some(Chain { pieces, cost, end })
+}
+
+/// The cheapest ways found of getting to a cut, the cheapest first: at most [`KEEP`], within
+/// [`HOPE`] of each other.
+#[derive(Default)]
+struct Found(Vec<Arrival>);
+
+impl Found {
+    /// The most another may cost to be kept.
+    fn reach(&self) -> f64 {
+        let near = self.0.first().map_or(f64::INFINITY, |x| x.cost + HOPE);
+        self.0.get(KEEP - 1).map_or(near, |x| near.min(x.cost))
+    }
+
+    fn take(&mut self, x: Option<Arrival>) {
+        let Some(x) = x.filter(|x| x.cost < self.reach()) else {
+            return;
+        };
+        let at = self.0.partition_point(|y| y.cost <= x.cost);
+        self.0.insert(at, x);
+        self.0.truncate(KEEP);
+        let most = self.0[0].cost + HOPE;
+        self.0.retain(|y| y.cost < most);
+    }
 }
 
 /// A search under way.

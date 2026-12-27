@@ -359,3 +359,37 @@ fn crumbs_are_no_shapes_where_the_pixels_may_be_filtered() {
     assert_eq!(skins(&perhaps), 2, "two fingers: {perhaps:?}");
     assert!(speck(Exact::No).is_none());
 }
+
+/// A shading that the inks do not follow is no mixture of them. The hand is paler towards its
+/// lower edge; read as skin with a little page in it, it came out dotted with page.
+#[test]
+fn a_shading_is_not_dithered() {
+    let made = picture(&[PAGE, SKIN], |x, y| {
+        let ink = fingers(x, y);
+        let t = (0.1 * ((y - 14.5) / 4.0).clamp(0.0, 1.0)) as f32;
+        std::array::from_fn(|c| {
+            if ink == PAGE {
+                PAGE[c]
+            } else {
+                SKIN[c] + t * (PAGE[c] - SKIN[c])
+            }
+        })
+    });
+    let (map, _, faces, _) = found(made);
+    assert_eq!(faces.color.len(), 2, "a hand on a page");
+    for y in 16..19 {
+        let y = f64::from(y);
+        let page = length(&map, &faces, 0, Point::new(5.0, y), Point::new(18.0, y));
+        assert_eq!(page, 0.0, "row {y}");
+    }
+}
+
+/// The least shape is as long beside a large picture as beside a small one.
+#[test]
+fn the_least_shape_grows_with_the_picture() {
+    let of = |w, h| crumb(w, h);
+    assert_eq!(
+        (of(64, 64), of(128, 300), of(400, 400), of(512, 2000)),
+        (2, 2, 6, 8)
+    );
+}

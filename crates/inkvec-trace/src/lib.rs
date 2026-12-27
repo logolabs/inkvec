@@ -410,6 +410,9 @@ pub fn trace_color_full_with_alpha(
     despeckle(&mut labels, img.width, img.height, min_region);
     if let Some(known) = plateaus.as_ref().map(|p| p.colours.len()) {
         fast::clean_lossy_labels(&mut labels, img, &rgb, &pal, known, source_alpha);
+        // It moves borders pixel by pixel, and leaves crumbs of the codec's noise behind.
+        let least = fine::crumb(img.width, img.height).max(min_region);
+        despeckle(&mut labels, img.width, img.height, least);
     }
     sw.mark("despeckle");
     progress::begin("blend_absorb");

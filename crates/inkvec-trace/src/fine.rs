@@ -48,6 +48,10 @@ use shares::{Ink, Opacity, Reading};
 /// The largest picture read, in pixels. Its map of sub-squares has sixteen times as many.
 const LARGEST: usize = 1 << 20;
 
+/// The shorter side, in pixels, up to which [`speck`] is for a picture as it is; it grows with
+/// the side from there.
+const SMALL: usize = 128;
+
 /// The sub-squares that a shape must have: a pixel's worth. Where the pixels may carry marks of
 /// a filter it is two: laid out as shapes, those are crumbs that average to the right colour,
 /// two or three times as many as artists draw. `None` where the marks are known to be there.
@@ -57,6 +61,12 @@ pub(crate) fn speck(exact: Exact) -> Option<usize> {
         Exact::Perhaps => Some(2 * CELLS),
         Exact::Yes => Some(CELLS),
     }
+}
+
+/// The pixels that a shape must have in a picture whose pixels are marked by a codec: as many as
+/// where they may be marked by a filter.
+pub(crate) fn crumb(w: usize, h: usize) -> usize {
+    2 * w.min(h).max(SMALL) / SMALL
 }
 
 /// How well the outline of the sub-squares is placed, in pixels.
@@ -104,7 +114,10 @@ pub(crate) fn shapes(
 
     let (fw, fh) = (w * U, h * U);
     let mut top = place::sub_squares(&inside, w, h);
-    crate::despeckle(&mut top, fw, fh, speck);
+    // Of the same length beside the picture, whatever its size: strips along an edge, a third of
+    // a pixel wide, came out as dashes nobody can see.
+    let least = speck * w.min(h).max(SMALL) / SMALL;
+    crate::despeckle(&mut top, fw, fh, least);
     let (cells, src) = crate::split_components(&top, fw, fh);
     let mut map = planar::build(&cells, fw, fh, src.len());
     let on_grid = if mirrors.is_empty() {

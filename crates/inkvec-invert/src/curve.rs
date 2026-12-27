@@ -60,6 +60,16 @@ impl Poly {
         }
     }
 
+    /// How the velocity changes at `t`.
+    #[inline]
+    pub fn acceleration(&self, t: f64) -> Vec2 {
+        let h = |c: &[f64; 4]| 6.0 * c[3] * t + 2.0 * c[2];
+        Vec2 {
+            x: h(&self.x),
+            y: h(&self.y),
+        }
+    }
+
     /// Where on the curve, from 0 to 1, it comes closest to a point, looked for from `t`.
     pub fn closest(&self, to: Point, t: f64) -> f64 {
         let miss = |t: f64| (self.at(t) - to).dot(self.velocity(t));

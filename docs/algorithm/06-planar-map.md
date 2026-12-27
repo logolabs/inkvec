@@ -284,6 +284,8 @@ cover (Quality; not a JPEG or a picture with marks of a resize still in it), and
 holds a visible share of a colour the labels have nowhere around it, the map is built another way:
 
 1. **Shares** (`fine/shares.rs`). Every pixel is read as the cheapest mixture of at most three inks.
+   A shading that its fill does not quite follow is not a mixture: a pixel that is off by less than
+   20 levels, with neighbours off by nearly the same, keeps its one ink (`Reading::even`).
 2. **Layout** (`fine/place.rs`). Inside a mixed pixel, sixteen sub-squares are dealt out: each ink
    gets as many as it covers, where its shares around the pixel, enlarged like a picture, are
    highest. The dealing is exact, a small transport problem.
@@ -300,6 +302,15 @@ crumbs. On the 43 of 186 icons at 48 px where that happened after a bicubic filt
 from 3,143 to 2,126 and the typical error fell by 26 % (22 icons closer to the artist's file, 2 further).
 In every other one of them, patches smaller than four pixels of a 128 px picture went from 100 to 62; the
 artists drew 47.
+
+The least shape also grows with the picture, from 128 px on: at 512 px it is worth four pixels, which
+is as long beside the picture as one pixel is at 128. Without these two rules a shaded bubble in
+`noto-emoji/emoji_u1f6c0_1f3ff` at 512 px came out speckled and the picture had 120 shapes; it has 75,
+and the artist's has 45.
+
+On a JPEG this search does not run. There the labels are cleaned of the codec's marks pixel by pixel,
+which leaves crumbs of its own, so the least patch is asked for once more afterwards (two pixels at
+128 px, `fine::crumb`).
 
 **`--subpixel-net`** (off by default) has a small network rank the sub-squares in step 2
 (`crates/inkvec-subpixel`: seven residual convolutions, 35,872 weights, 37 kB, built in, plain

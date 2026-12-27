@@ -59,6 +59,8 @@ pub(super) const MOST_NEW: usize = 16;
 const SAME: f64 = 1.0;
 /// A colour this close to an ink, in levels, is that ink.
 const APART: f64 = 8.0;
+/// How far a shading may stray from the fill it was given, in levels.
+const SHADE: f64 = 20.0;
 /// Pixels a gradient's correction looks around itself.
 const REACH: isize = 5;
 /// The share of a pixel that must have been lost to the labels for the picture to be read
@@ -316,6 +318,7 @@ impl<'a> Reading<'a> {
         r.pure();
         r.accidents(small);
         r.solids();
+        r.even();
         r.near();
         let open: Vec<usize> = (0..n).filter(|&p| !r.done[p]).collect();
         if open.is_empty() && r.inks.len() == r.known {
@@ -620,6 +623,57 @@ impl<'a> Reading<'a> {
                 self.done[p] = true;
                 self.rms[p] = 0.0;
             }
+        }
+    }
+
+    /// Pixels that are off their label's ink but no more so than those around them hold that
+    /// ink alone: what is off is the fill, and no edge runs there.
+    ///
+    /// Say a pixel holds a share `t` of its lesser ink because an edge or a strip thinner than a
+    /// pixel runs through it. Beside an edge one side is all of one ink and the other all of the
+    /// other, and beside a strip there is none of it, so some pixel next to this one shows a share
+    /// that differs by `t` or more. Inside a shading, or an area whose colour the palette has a
+    /// little wrong, they all look alike. Read as mixtures those would be laid out as crumbs that
+    /// average to the right colour, which is dithering. Three quarters of `t` are asked, for the noise.
+    ///
+    /// A shading fades out, and where it does the pixels beside one are off by as much as the
+    /// pixel itself. So it goes on from pixel to pixel of a label for as long as it gets no
+    /// stronger. What is off by more than [`SHADE`] is no slip of a fill.
+    fn even(&mut self) {
+        let off: Vec<f64> = (0..self.w * self.h)
+            .into_par_iter()
+            .with_min_len(JOB)
+            .map(|p| match self.done[p] {
+                true => 0.0,
+                false => far(less(self.pixel(p), self.colour(self.own[p], p))),
+            })
+            .collect();
+        let flat = |p: usize| {
+            off[p] < SHADE
+                && (self.around(p)).all(|q| far(less(self.pixel(q), self.pixel(p))) < 0.75 * off[p])
+        };
+        let mut found: Vec<usize> = (0..self.w * self.h)
+            .into_par_iter()
+            .with_min_len(JOB)
+            .filter(|&p| !self.done[p] && flat(p))
+            .collect();
+        for &p in &found {
+            self.done[p] = true;
+        }
+        let mut i = 0;
+        while let Some(&p) = found.get(i) {
+            for q in self.around(p) {
+                if !self.done[q] && self.own[q] == self.own[p] && off[q] <= off[p] + SAME {
+                    self.done[q] = true;
+                    found.push(q);
+                }
+            }
+            i += 1;
+        }
+        for p in found {
+            self.mix[p] = Mix::pure(self.own[p]);
+            self.cost[p] = 0.0;
+            self.rms[p] = 0.0;
         }
     }
 

@@ -275,6 +275,15 @@ source alpha, as a fourth channel (`contrast`, `band/tables.rs:228-247`).
 no boundary can change, which the stopping rule subtracts from the energy it measures
 decreases against; `setup_within`).
 
+### Where two shadings meet
+
+An artist's one shading is sometimes cut into two gradients, and their colours nearly agree along the
+cut. The pixels then say next to nothing of where that line runs, and the label map's staircase was
+drawn. The areas read along such a seam (`boundary_opt/reading.rs`, `seam`) are doubted by up to a
+pixel; the doubt falls with the square of the step between the two shadings, so where they meet in a
+real edge nothing changes. It applies only with a gradient on both sides: asked of every faint edge, it
+lost faint details that the artist drew.
+
 ### Priors: kink and anchor
 
 `Problem::priors` (`boundary_opt.rs:431-510`) adds two terms. **Kink** is the *absolute*

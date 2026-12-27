@@ -13,8 +13,8 @@
       },
       "svg": {
         "x86_64-linux-gnu": {
-          "bytes": 15735,
-          "sha256": "9459779d461e69dbc93e926f76d8d341501bd8c78dc53f2dbfc359c0d698ef76"
+          "bytes": 15769,
+          "sha256": "204ee8dcc9a99ca3803eced8d313b33a249fd1c55297c27752f415c7ecfce398"
         }
       }
     },
@@ -32,8 +32,8 @@
       },
       "svg": {
         "x86_64-linux-gnu": {
-          "bytes": 15735,
-          "sha256": "9459779d461e69dbc93e926f76d8d341501bd8c78dc53f2dbfc359c0d698ef76"
+          "bytes": 15769,
+          "sha256": "204ee8dcc9a99ca3803eced8d313b33a249fd1c55297c27752f415c7ecfce398"
         }
       }
     },
@@ -53,8 +53,8 @@
       },
       "svg": {
         "x86_64-linux-gnu": {
-          "bytes": 7914,
-          "sha256": "37f05dee4764f1220c1467c155756e5cacea91b1d1fff13928fc5d7f0a55a53c"
+          "bytes": 8687,
+          "sha256": "f0a217cb656989332f5da0b64e4e4ad4c0da184ec311953e821a1ee79bfeb983"
         }
       }
     },
@@ -71,8 +71,8 @@
       },
       "svg": {
         "x86_64-linux-gnu": {
-          "bytes": 15755,
-          "sha256": "3fdb1f93f097d425e568320848c1fe16dfacf584f71760c59c93aa31189e34f7"
+          "bytes": 15789,
+          "sha256": "bb0117216158b725dbe1166e040822b18f18473afcc919e43b012deabfa52020"
         }
       }
     },
@@ -89,8 +89,8 @@
       },
       "svg": {
         "x86_64-linux-gnu": {
-          "bytes": 6534,
-          "sha256": "56895bdce7d54df797889e92a99ac0856b0912e3a1dcd37af2ddb5b127e73443"
+          "bytes": 6542,
+          "sha256": "1ec31616327dd22cae8225ecf199fa3e61de168b2d1889034043397f82109f59"
         }
       }
     },
@@ -110,8 +110,8 @@
       },
       "svg": {
         "x86_64-linux-gnu": {
-          "bytes": 6534,
-          "sha256": "56895bdce7d54df797889e92a99ac0856b0912e3a1dcd37af2ddb5b127e73443"
+          "bytes": 6542,
+          "sha256": "1ec31616327dd22cae8225ecf199fa3e61de168b2d1889034043397f82109f59"
         }
       }
     },
@@ -129,8 +129,8 @@
       },
       "svg": {
         "x86_64-linux-gnu": {
-          "bytes": 6550,
-          "sha256": "3d65c3c708b5f746463b2f3cc61160ccca2dc0c5e15bb0b7671ce25d3e7c8b57"
+          "bytes": 6558,
+          "sha256": "11bca887acd06c88145079e09e04be854ec41ea8322eab73270fefade4e7d266"
         }
       }
     },

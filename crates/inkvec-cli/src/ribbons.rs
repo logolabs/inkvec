@@ -38,7 +38,8 @@
 //! parameters to buy fidelity is not what this stage is for; and when the strokes fit
 //! the boundary as well as the outline does, or as well as the picture tells or anyone could
 //! see, to within the noise of the chi-squared statistic ([`allowed`]), because parameters
-//! saved do not buy back a visibly worse edge.
+//! saved do not buy back a visibly worse edge. And a stroke is as wide as its face
+//! ([`drop_scribbles`]).
 //!
 //! Method from: Rissanen (1978), Modeling by shortest data description, Automatica 14(5),
 //! doi:10.1016/0005-1098(78)90005-5 -- the two-part code the whole fitter uses, here
@@ -272,9 +273,12 @@ pub(crate) fn choose(inp: &Inputs) -> Ribbons {
         .collect();
     let mut out = Ribbons::default();
     let (mut saved, mut n_tried) = (0.0, 0usize);
-    for o in &outcomes {
+    let mut verdicts: Vec<Option<f64>> = (outcomes.iter())
+        .map(|o| decide(o, inp.cfg.lambda))
+        .collect();
+    drop_scribbles(&outcomes, &mut verdicts);
+    for (o, verdict) in outcomes.iter().zip(verdicts) {
         n_tried += 1;
-        let verdict = decide(o, inp.cfg.lambda);
         if debug() {
             debug_line(o, verdict);
         }
@@ -319,6 +323,38 @@ fn decide(o: &Outcome, lambda: f64) -> Option<f64> {
     let dl = 0.5 * (r.score.chi2 - o.chi2_outline) + lambda * (k - o.k_vanish);
     let as_good = r.score.chi2 <= allowed(o.chi2_outline, o.noise, r.points);
     (dl < 0.0 && as_good && k < o.k_vanish && dl.is_finite()).then_some(dl)
+}
+
+/// How far a stroke's width may be from the distance between the two sides of its face, as a
+/// share.
+///
+/// Any shape can be covered by a pen that is thin enough: a nose with a straight top became a
+/// scribbled W of 2.8 px where its sides are 4.3 px apart, close to every boundary point and
+/// still nothing like the shape. In a stroke the two are one number. Of the 1,456 strokes that
+/// the other rules let through in the test icons at 128 and 512 px, 1,434 have it to 9 %, and
+/// the scribbles miss it by 20 to 64 %.
+const WIDTH_OFF: f64 = 0.15;
+
+/// How far apart, as a share, the widths of two strokes of one pen may be.
+const ONE_PEN: f64 = 0.02;
+
+/// Turn back the strokes whose width is not the one measured across their face ([`WIDTH_OFF`]),
+/// unless the picture has another stroke of that width where it is: then it is the pen's, and
+/// only the measurement failed.
+fn drop_scribbles(outcomes: &[Outcome], verdicts: &mut [Option<f64>]) {
+    let off = |a: f64, b: f64| (a / b - 1.0).abs();
+    let taken = |o: &Outcome, v: Option<f64>| v.and(o.fit.as_ref().ok().map(|r| r.width));
+    let pens: Vec<f64> = (outcomes.iter().zip(verdicts.iter()))
+        .filter(|(o, _)| (o.fit.as_ref()).is_ok_and(|r| off(r.width, r.paired_width) <= WIDTH_OFF))
+        .filter_map(|(o, v)| taken(o, *v))
+        .collect();
+    for (o, v) in outcomes.iter().zip(verdicts) {
+        let Ok(r) = &o.fit else { continue };
+        let measured = off(r.width, r.paired_width) <= WIDTH_OFF;
+        if !measured && !pens.iter().any(|&p| off(r.width, p) <= ONE_PEN) {
+            *v = None;
+        }
+    }
 }
 
 /// How much worse than the outline the strokes may fit the face's `N` boundary points,
@@ -728,6 +764,31 @@ mod tests {
         assert!(decide(&outcome(Ok(r), f64::INFINITY, 20.0), 7.0).is_none());
         // A declined face is never written as strokes.
         assert!(decide(&outcome(Err(ribbon::Decline::NoCentreline), 0.0, 20.0), 7.0).is_none());
+    }
+
+    #[test]
+    fn a_pen_that_is_not_as_wide_as_the_shape_scribbles() {
+        let of = |width: f64, paired_width: f64| {
+            let r = Ribbon {
+                width,
+                paired_width,
+                ..ribbon(1.0, Join::Round)
+            };
+            outcome(Ok(r), 1.0, 40.0)
+        };
+        let left = |all: &[Outcome]| {
+            let mut v: Vec<Option<f64>> = all.iter().map(|o| decide(o, 7.0)).collect();
+            assert!(v.iter().all(Option::is_some));
+            drop_scribbles(all, &mut v);
+            v.iter().map(Option::is_some).collect::<Vec<_>>()
+        };
+        // The nose of a student at 128 px, a stroke of the same picture, and the face of a cat
+        // whose eyes are drawn with the same pen.
+        let (nose, line, cat) = (of(2.83, 4.32), of(2.0, 2.02), of(42.7, 64.0));
+        assert_eq!(left(&[nose, line]), [false, true]);
+        assert_eq!(left(&[cat, of(42.67, 42.5)]), [true, true]);
+        // Two scribbles do not vouch for each other.
+        assert_eq!(left(&[of(2.83, 4.32), of(2.83, 4.32)]), [false, false]);
     }
 
     #[test]

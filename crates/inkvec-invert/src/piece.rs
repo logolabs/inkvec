@@ -199,6 +199,9 @@ pub struct CubicRun {
     at: (Point, Point),
     /// The factor of the normal equations of the last fit.
     l: [Six; 6],
+    /// What the cells say about where it is now, and how far its control points have moved since
+    /// that was last added up over all of them, px.
+    known: Option<(Sums, f64)>,
 }
 
 /// How far a control point may move at one step for the linear reckoning to be taken at its word,
@@ -207,6 +210,10 @@ const TRUST: f64 = 0.03;
 
 /// How much a step may still gain for it to be the last, nats: next to a price that is nothing.
 const SETTLED: f64 = 0.3;
+
+/// How far its control points may move, by small steps, before the cells are gone through again,
+/// px.
+const DRIFT: f64 = 0.06;
 
 impl CubicRun {
     /// A run of one cell, from cut `a`.
@@ -222,6 +229,7 @@ impl CubicRun {
             ends: (cells.cuts[a].across(), cells.cuts[a + 1].across()),
             at: (p, q),
             l: [[0.0; 6]; 6],
+            known: None,
         }
     }
 
@@ -262,6 +270,7 @@ impl CubicRun {
             ends: (cells.cuts[a].across(), cells.cuts[b].across()),
             at: (cells.cuts[a].at, cells.cuts[b].at),
             l: [[0.0; 6]; 6],
+            known: None,
         }
     }
 
@@ -340,6 +349,7 @@ impl CubicRun {
                 && poly.at(t).dist(cut.at) < (0.3 * more).max(1.5)
         });
         self.t.push(1.0);
+        let known = self.known.take();
         let Some(t) = t else {
             self.through(cells);
             return;
@@ -352,6 +362,131 @@ impl CubicRun {
         for s in &mut self.t[..last] {
             *s /= t;
         }
+        self.known = known.map(|(sums, moved)| (self.carried(cells, &sums, 1.0 / t), moved));
+    }
+
+    /// What the cells said about the cubic before it was run on over the last one, said about the
+    /// one it is now, which passes the cut before the last at `t`; and what the last cell says.
+    ///
+    /// The two are one curve, so their six numbers answer to each other exactly and nothing has to
+    /// be added up again. That makes the work for a cell the same however long the piece is.
+    fn carried(&self, cells: &Cells, sums: &Sums, t: f64) -> Sums {
+        let cut = &cells.cuts[self.b - 1];
+        let poly = Poly::cubic(&self.p);
+        let (across, goes, x) = (cut.across(), poly.velocity(t), 1.0 - t);
+        let [h0, h1] = [self.p[1] - self.p[0], self.p[2] - self.p[1]];
+        // Its second handle's end moves on like this with `t`.
+        let slide = Vec2 {
+            x: 2.0 * (x * h0.x + t * h1.x),
+            y: 2.0 * (x * h0.y + t * h1.y),
+        };
+        let past = goes.dot(cut.along);
+        let past = if past.abs() < 1e-9 { 1e-9 } else { past };
+        let none = Vec2 { x: 0.0, y: 0.0 };
+        let mix = |of: [f64; 4], d: &[Vec2; 4], by: Vec2, on: f64| Vec2 {
+            x: (0..4).map(|i| of[i] * d[i].x).sum::<f64>() + by.x * on,
+            y: (0..4).map(|i| of[i] * d[i].y).sum::<f64>() + by.y * on,
+        };
+        // How the old six numbers answer to each of the new.
+        let old: [Six; 6] = std::array::from_fn(|k| {
+            let mut d = [none; 4];
+            match k {
+                0 => d[0] = self.ends.0,
+                1 => d[1].x = 1.0,
+                2 => d[1].y = 1.0,
+                3 => d[2].x = 1.0,
+                4 => d[2].y = 1.0,
+                _ => d[3] = self.ends.1,
+            }
+            let end = [x * x * x, 3.0 * x * x * t, 3.0 * x * t * t, t * t * t];
+            // The old end stays on its cut.
+            let on = -mix(end, &d, none, 0.0).dot(cut.along) / past;
+            let h = mix([x, t, 0.0, 0.0], &d, h0, on);
+            let g = mix([x * x, 2.0 * x * t, t * t, 0.0], &d, slide, on);
+            let e = mix(end, &d, goes, on);
+            [d[0].dot(self.ends.0), h.x, h.y, g.x, g.y, e.dot(across)]
+        });
+        let mut out = sums.seen(&old);
+        let w = poly.swept();
+        let from = up_to(&poly, &w, cut, t) - cells.swept[self.b - 1];
+        let to = up_to(&poly, &w, &cells.cuts[self.b], 1.0) - cells.swept[self.b];
+        let (before, after) = (self.answers(&poly, t), self.answers(&poly, 1.0));
+        let row: Six = std::array::from_fn(|k| after[k] - before[k]);
+        if let Some(calm) = cells.calm(self.b - 1) {
+            let (p, q) = (
+                self.passing(cut, &poly, t),
+                self.passing(&cells.cuts[self.b], &poly, 1.0),
+            );
+            out.merged(calm, &p, &q, to - from, &row);
+        } else {
+            let weight = 1.0 / (cells.doubt2[self.b] - cells.doubt2[self.b - 1]);
+            out.add(&row, to - from, weight);
+        }
+        out
+    }
+
+    /// The best cubic from what is known of the cells, if it is near enough to where they were
+    /// last gone through.
+    fn at_once(&mut self, cells: &Cells) -> Option<Fit> {
+        let (known, moved) = self.known.as_ref()?;
+        let mut all = known.clone();
+        self.expected(cells, &mut all);
+        let l = cholesky(&all.n)?;
+        let step = solve(&l, &all.g);
+        let far = self.aside(&step);
+        if far >= TRUST || moved + far >= DRIFT {
+            return None;
+        }
+        let left = (all.cost - 0.5 * dot(&step, &all.g)).max(0.0);
+        self.l = l;
+        self.shift(cells, &step, 1.0);
+        Some(self.describe(&l, left))
+    }
+
+    /// How far a step takes it to its side, px. Its handles are free to slide along it by far more
+    /// and it is the same curve, but for the square of how far they do.
+    fn aside(&self, step: &Six) -> f64 {
+        let (p, (u, v)) = (&self.p, self.ends);
+        let way = |a: Point, b: Point| {
+            let d = b - a;
+            let l = d.norm().max(1e-9);
+            Vec2 {
+                x: d.x / l,
+                y: d.y / l,
+            }
+        };
+        let end = |across: Vec2, by: f64, along: Vec2| (across.cross(along) * by).abs();
+        let mid = |x: f64, y: f64| Vec2 { x, y };
+        let poly = Poly::cubic(p);
+        let inner = [0.25, 0.5, 0.75].map(|t: f64| {
+            let x = 1.0 - t;
+            let w = [x * x * x, 3.0 * x * x * t, 3.0 * x * t * t, t * t * t];
+            let d = mid(
+                w[0] * u.x * step[0] + w[1] * step[1] + w[2] * step[3] + w[3] * v.x * step[5],
+                w[0] * u.y * step[0] + w[1] * step[2] + w[2] * step[4] + w[3] * v.y * step[5],
+            );
+            let g = poly.velocity(t);
+            (d.cross(g) / g.norm().max(1e-9)).abs()
+        });
+        let slide = step.iter().fold(0.0f64, |m, s| m.max(s.abs()));
+        inner
+            .into_iter()
+            .chain([
+                end(u, step[0], way(p[0], p[1])),
+                end(v, step[5], way(p[2], p[3])),
+            ])
+            .fold(0.0, f64::max)
+            + slide * slide / p[0].dist(p[3]).max(1.0)
+    }
+
+    /// Move it by less than changes what the cells say in more than the first order.
+    fn shift(&mut self, cells: &Cells, step: &Six, scale: f64) {
+        let far = scale * self.aside(step);
+        self.known = self.known.take().map(|(mut sums, moved)| {
+            sums.shift(&step.map(|s| -s * scale));
+            (sums, moved + far)
+        });
+        self.move_by(cells, step, scale);
     }
 
     /// Start afresh from the cuts themselves: the cubic that passes them best, each as far along
@@ -414,6 +549,9 @@ impl CubicRun {
     /// The best cubic over the cells taken in, or `None` when there is none that stays near them.
     /// One that would cost more than `enough` need not be exact.
     pub fn fit(&mut self, cells: &Cells, enough: f64) -> Option<Fit> {
+        if let Some(f) = self.at_once(cells) {
+            return Some(f);
+        }
         if let Some(f) = self.improve(cells, enough) {
             return Some(f);
         }
@@ -424,22 +562,30 @@ impl CubicRun {
     fn improve(&mut self, cells: &Cells, enough: f64) -> Option<Fit> {
         let mut last = f64::INFINITY;
         for round in 0..8 {
-            let Sums { cost, n, g } = self.look(cells)?;
+            self.known = None;
+            let cells_say = self.look(cells)?;
+            let mut all = cells_say.clone();
+            self.expected(cells, &mut all);
+            let Sums { cost, n, g } = all;
             let l = cholesky(&n)?;
             let step = solve(&l, &g);
             let gain = 0.5 * dot(&step, &g);
             let far = step.iter().fold(0.0f64, |m, s| m.max(s.abs()));
-            let done = far < TRUST || gain < SETTLED || round == 7;
+            let aside = self.aside(&step);
+            let done = aside < TRUST || gain < SETTLED || round == 7;
             self.l = l;
             if done && cost <= last + 1.0 {
                 let left = (cost - gain).max(0.0);
                 let kept = self.p;
-                self.move_by(cells, &step, 1.0);
-                let out = self.describe(&l, left);
-                if far >= TRUST {
+                if aside >= TRUST {
+                    self.move_by(cells, &step, 1.0);
+                    let out = self.describe(&l, left);
                     self.p = kept;
+                    return Some(out);
                 }
-                return Some(out);
+                self.known = Some((cells_say, 0.0));
+                self.shift(cells, &step, 1.0);
+                return Some(self.describe(&l, left));
             }
             if cost - gain > 4.0 * enough && far < 10.0 * TRUST {
                 return Some(self.describe(&l, cost - gain));
@@ -462,7 +608,7 @@ impl CubicRun {
         self.p[3] = Point::new(self.p[3].x + v.x * s[5], self.p[3].y + v.y * s[5]);
     }
 
-    /// The cost where it stands, and the normal equations there.
+    /// What the cells it is over say about where it stands, all gone through.
     fn look(&mut self, cells: &Cells) -> Option<Sums> {
         let poly = Poly::cubic(&self.p);
         let w = poly.swept();
@@ -508,7 +654,6 @@ impl CubicRun {
             }
             before = (area, j);
         }
-        self.expected(cells, &mut sums);
         Some(sums)
     }
 
@@ -551,7 +696,7 @@ impl CubicRun {
                 y: n.y / by,
             },
         );
-        let by_angle = moves(
+        let mut by_angle = moves(
             [
                 -3.0 * x * x,
                 3.0 * x * (x - 2.0 * t),
@@ -563,6 +708,19 @@ impl CubicRun {
                 y: n.y / long,
             },
         );
+        // It passes the cut at another place of its own then, where it goes another way.
+        let bends = n.dot(poly.acceleration(t)) / long;
+        let slide = -bends / d.dot(cut.along).max(0.3 * long.sqrt());
+        let slides = moves(
+            [x * x * x, 3.0 * x * x * t, 3.0 * x * t * t, t * t * t],
+            Vec2 {
+                x: cut.along.x * slide,
+                y: cut.along.y * slide,
+            },
+        );
+        for (a, s) in by_angle.iter_mut().zip(slides) {
+            *a += s;
+        }
         Passing {
             place: (poly.at(t) - cut.at).dot(cut.across()),
             angle: d.y.det_atan2(d.x),
@@ -725,8 +883,9 @@ struct Passing {
     by_angle: Six,
 }
 
-/// What a cubic pays, and its normal equations, as they add up.
-#[derive(Default)]
+/// What a cubic pays, and its normal equations, as they add up. Of the equations, which are
+/// symmetric, only the lower half is kept.
+#[derive(Clone, Debug, Default)]
 struct Sums {
     cost: f64,
     n: [Six; 6],
@@ -734,6 +893,40 @@ struct Sums {
 }
 
 impl Sums {
+    /// Once the six numbers have moved by `d`.
+    fn shift(&mut self, d: &Six) {
+        let by = self.times(d);
+        self.cost += dot(&self.g, d) + 0.5 * dot(&by, d);
+        for (g, b) in self.g.iter_mut().zip(by) {
+            *g += b;
+        }
+    }
+
+    /// The equations times six numbers.
+    fn times(&self, d: &Six) -> Six {
+        std::array::from_fn(|i| {
+            (0..6)
+                .map(|j| self.n[i.max(j)][i.min(j)] * d[j])
+                .sum::<f64>()
+        })
+    }
+
+    /// The same, said of six other numbers: `old[k]` is how these answer to the `k`-th of them.
+    fn seen(&self, old: &[Six; 6]) -> Self {
+        let by = old.map(|o| self.times(&o));
+        let mut n = [[0.0; 6]; 6];
+        for i in 0..6 {
+            for j in 0..=i {
+                n[i][j] = dot(&old[i], &by[j]);
+            }
+        }
+        Self {
+            cost: self.cost,
+            n,
+            g: old.map(|o| dot(&o, &self.g)),
+        }
+    }
+
     /// One number that is off by `r`, and answers to the six like this.
     fn add(&mut self, row: &Six, r: f64, weight: f64) {
         self.cost += 0.5 * weight * r * r;
@@ -820,6 +1013,41 @@ mod tests {
         assert!(fits > 5);
     }
 
+    /// What is carried along as a piece grows is what adding everything up again gives.
+    #[test]
+    fn nothing_is_lost_by_carrying_the_sums_along() {
+        let truth = [
+            Point::new(2.3, 41.9),
+            Point::new(2.1, 15.2),
+            Point::new(27.4, 1.3),
+            Point::new(44.6, 2.7),
+        ];
+        let plain = measured(&truth, 0.02);
+        for cells in [plain.clone(), plain.only(&plain.merged())] {
+            let mut run = CubicRun::new(&cells, 0);
+            let mut carried = 0;
+            while run.b < cells.last() {
+                run.fit(&cells, 1e3).expect("a cubic fits its own cells");
+                run.known = run.look(&cells).map(|all| (all, 0.0));
+                run.grow(&cells);
+                let Some((known, _)) = run.known.clone() else {
+                    continue;
+                };
+                let all = run.look(&cells).expect("near its cells");
+                let near = |a: f64, b: f64, size: f64| (a - b).abs() < 1e-6 * size;
+                assert!(near(known.cost, all.cost, 1.0 + all.cost));
+                for i in 0..6 {
+                    let size = |j: usize| (all.n[i][i] * all.n[j][j]).sqrt();
+                    assert!((0..=i).all(|j| near(known.n[i][j], all.n[i][j], size(j))));
+                    let steep = (all.n[i][i] * (1.0 + all.cost)).sqrt();
+                    assert!(near(known.g[i], all.g[i], steep));
+                }
+                carried += 1;
+            }
+            assert!(2 * carried > cells.last(), "{carried} of {}", cells.last());
+        }
+    }
+
     /// The claimed doubt of an end is the doubt it has: noise on the areas moves it by as much.
     #[test]
     fn the_claimed_doubt_is_the_real_one() {
@@ -853,6 +1081,7 @@ mod tests {
             free.fit(&clean, 1e3).unwrap();
         }
         let base = free.fit(&clean, 1e3).unwrap();
+        free.known = None; // What follows is other cells.
         for _ in 0..trials {
             let mut cells = clean.clone();
             let mut sum = 0.0;

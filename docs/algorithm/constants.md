@@ -56,9 +56,9 @@ stage's own reference document — this table only summarizes. Paths are relativ
 | `SWALLOWED` | 0.33 | `inkvec-cli/src/alpha.rs:325-330` | share of drawn-and-translucent mass a matte may swallow | motivated |
 | `LOST_TO_WHITE` | 0.5 | `inkvec-cli/src/alpha.rs:332-342` | share of the silhouette lost to a white matte above which the cutout is turned on (without native alpha) | measured (white marks on transparent read 1.00, no screen-set icon above 0.32; the dE00-10 margin cost `emoji_u1f5a8` 0.53 -> 0.76) |
 | `DRAWN` | 0.5 | `inkvec-cli/src/alpha.rs:410-418` | alpha above which a pixel counts as silhouette, not glow | motivated |
-| `DRAWN_FLOOR` | 0.05 | `inkvec-cli/src/alpha.rs:419` | alpha below which a pixel is ignored entirely | none |
-| `SOFT_SHARE` | 0.05 | `inkvec-cli/src/alpha.rs:439` | glow share that keeps white without the candidate ladder | none |
-| `FLAT_ALPHA` | 0.02 | `inkvec-cli/src/alpha.rs:440` | neighbour-alpha spread counted as "flat" translucency | none |
+| `DRAWN_FLOOR` | 0.05 | `inkvec-cli/src/alpha.rs:487` | alpha below which a pixel is ignored entirely | none |
+| `SOFT_SHARE` | 0.05 | `inkvec-cli/src/alpha.rs:415` | glow share that keeps white without the candidate ladder | none |
+| `FLAT_ALPHA` | 0.02 | `inkvec-cli/src/alpha.rs:507` | neighbour-alpha spread counted as "flat" translucency | none |
 | `DEGRADED_RESIDUAL` / `--sr-threshold` | 0.5 | `inkvec-sr/src/detect.rs:13-36` | interior-residual threshold above which `--sr auto` cleans | measured (30 icons, 5 conditions) |
 | `--sr-scale` default | 2 | `inkvec-cli/src/args.rs:278` | output scale of the SR pre-pass | none |
 | interior-residual normalisation | `sum / 9n` | `inkvec-sr/src/detect.rs:103-110` | matches the reference Python implementation | derived (deliberate match, not a bug) |
@@ -85,7 +85,7 @@ stage's own reference document — this table only summarizes. Paths are relativ
 | `MIN_SAMPLES` (`ringing_score`) | 64 | `inkvec-trace/src/coverage.rs:635-636` | fewest core, ring or hot-pair samples for a non-zero score | motivated |
 | `EDGE_FLOOR` (`intake_scale`) | 2/255 | `inkvec-trace/src/coverage.rs:833-834` | minimum first difference counted as a real edge | motivated |
 | `MAX_W` | 64.0 | `inkvec-trace/src/coverage.rs:835-837` | clamp on a single edge-width observation | motivated |
-| `MIN_W` | 0.25 | `inkvec-trace/src/coverage.rs:838` | lower clamp on a single edge-width observation | none |
+| `MIN_W` | 0.25 | `inkvec-trace/src/coverage.rs:839` | lower clamp on a single edge-width observation | none |
 | minimum edge observations | 16 | `inkvec-trace/src/coverage.rs:876-878` | below this, `intake_scale` returns 1.0 | none |
 | `OVERSAMPLE_TOL` | 3.0 (8-bit levels) | `inkvec-trace/src/coverage/oversample.rs:10-24` | absolute round-trip error threshold for `oversample_factor` | measured; only safe downstream of `intake_scale`, never as a gate alone |
 | `OVERSAMPLE_KEEP` | 0.5 (of `flat_error`) | `inkvec-trace/src/coverage/oversample.rs:26-53` | largest share of the image's detail a round trip may lose and still count as lossless (relative test, so a lone small shape on an empty canvas is not read as 8x) | measured (margins, 2026-10-02: corpus icons at 512/1024 px at most 0.31/0.17, the 38 px² disc 0.36/0.77/1.60 at /2, /4, /8; the half is a choice between them) |
@@ -164,7 +164,7 @@ stage's own reference document — this table only summarizes. Paths are relativ
 | `MIN_RAMP_SUPPORT` | 0.10 | `inkvec-trace/src/gradient.rs:101-107` | least fraction of samples a gradient must visibly shade | motivated (concrete regressions, value not derived) |
 | `QUANT_HALF_STEP` | 0.5/255 | `inkvec-trace/src/gradient.rs:109-129` | residual dead zone from 8-bit quantisation | derived |
 | `MIN_SHARED_BOUNDARY` | 3 | `inkvec-trace/src/gradient/bands.rs:26-27` | fewest seam pixel pairs before a union is considered | none |
-| `DISTINCT_FLATS` | 2.5/255 | `inkvec-trace/src/gradient/bands.rs:100` | two flat fills further apart are merged only if the union explains their own pixels as well as they do | motivated (`noto-emoji/emoji_u1f377`) |
+| `DISTINCT_FLATS` | 2.5/255 | `inkvec-trace/src/gradient/bands.rs:101` | two flat fills further apart are merged only if the union explains their own pixels as well as they do | motivated (`noto-emoji/emoji_u1f377`) |
 | `REGION_PARAMS` | 8 | `inkvec-trace/src/gradient/bands/recut.rs:60` | numbers a region or a layer of the re-cut is charged besides its fill's | motivated; measured (4 and 16: no difference) |
 | `MISFIT`, `FLAT_MISFIT` | 1.6/255, 1.01/255 | `inkvec-trace/src/gradient/bands/recut.rs:73` | how close a fill, or a flat, must come to a pixel to explain it | motivated (one level of rounding) |
 | `EDGE_REACH` | 2 px | `inkvec-trace/src/gradient/bands/recut.rs:85` | how far the two flats may be whose soft edge a pixel is | motivated (the evidence radius); measured (3: no difference) |
@@ -198,13 +198,13 @@ stage's own reference document — this table only summarizes. Paths are relativ
 | `CENTRE_SEARCH_SAMPLES` | 1024 | `inkvec-trace/src/gradient/budget.rs:43-45` | samples a radial or elliptical centre search evaluates per candidate centre | none |
 | `LINEAR_LIGHT` | 50 nats | `inkvec-trace/src/gradient/bands/linear.rs` | what it takes to call a gradient blended in linear light | measured (9: up to one in eight gradients of the 29 icons, where the artists have none; 300: pictures made that way are missed) |
 | `MAX_ASPECT` | 8.0 | `inkvec-trace/src/gradient/fit.rs:723-725` | largest aspect of an elliptical gradient | motivated |
-| `RIM_REACH` | 1 px | `inkvec-trace/src/gradient/fit.rs:616` | how near a sample must be to a radial's centre for the centre's colour to be read off the ramp even past black or white | motivated (one step of the ramp) |
-| `STRAIGHT_BOW` | 1 px | `inkvec-trace/src/gradient/fit.rs:639` | a radial started at its rim whose colour lines bow by less across the region is a linear gradient, and not a candidate | measured (0.5 px: 1 % more colour error at 512 px) |
+| `RIM_REACH` | 1 px | `inkvec-trace/src/gradient/fit.rs:609` | how near a sample must be to a radial's centre for the centre's colour to be read off the ramp even past black or white | motivated (one step of the ramp) |
+| `STRAIGHT_BOW` | 1 px | `inkvec-trace/src/gradient/fit.rs:632` | a radial started at its rim whose colour lines bow by less across the region is a linear gradient, and not a candidate | measured (0.5 px: 1 % more colour error at 512 px) |
 | `SPLINE_KNOTS` | 8 | `inkvec-trace/src/gradient/fit.rs:62-67` | knots of the piecewise-linear profile the profile-aware radial search scores geometries under | measured by the round-2 research (`INKVEC_R2_SPLINE`), not tuned |
 | `LM_MAX_EVALS` | 60 | `inkvec-trace/src/gradient/fit/profile.rs:122-125` | most score evaluations of one profile-aware refinement (Levenberg–Marquardt) | measured (mean 14.5 per search on `noto-emoji/emoji_u1f36a`; the compass search it replaced allowed 600 and 824) |
 | `LM_REL_TOL` | 1e-9 | `inkvec-trace/src/gradient/fit/profile.rs:127-129` | relative score decrease below which an accepted refinement step ends the search | none |
 | `LM_MU_MAX` | 1e10 | `inkvec-trace/src/gradient/fit/profile.rs:131-132` | damping at which the refinement gives up | none |
-| `LM_STEP_TOL` | 0.01 px, 0.01 px, 0.001, 0.001 | `inkvec-trace/src/gradient/fit/profile.rs:137` | accepted step below which (in every coordinate) the refinement ends | motivated (the compass search it replaced stopped at 0.03 px) |
+| `LM_STEP_TOL` | 0.01 px, 0.01 px, 0.001, 0.001 | `inkvec-trace/src/gradient/fit/profile.rs:135` | accepted step below which (in every coordinate) the refinement ends | motivated (the compass search it replaced stopped at 0.03 px) |
 | `EDGE_STEP` | 6.0 (OKLab × 100) | `inkvec-trace/src/gradient/regions.rs:49-56` | pixel-pair step above which a seam pair is a discontinuity; a seam with more than half such pairs is an edge no union crosses (`is_edge`) | motivated (Chakraborty et al. 2025's `τ_d` at acda7ac's value for 128 px icons; 4 measured no better) |
 | `IMPERCEPTIBLE_STOP_OKLAB` | 0.02 (OKLab) | `inkvec-trace/src/gradient/score.rs:143-146` | a gradient fitted to one region whose stops all lie closer than this is refused in model selection | derived (not below the emitter's `LEAST_SEEN`, so what is priced is drawn) |
 | `IMPERCEPTIBLE_STEP` | 6/255 (sRGB, every channel) | `inkvec-trace/src/gradient/score.rs:147-151` | the same for stops this close in every channel; decides next to black, which OKLab stretches | motivated (greys 0.02 apart in OKLab differ by 5 to 7 levels) |
@@ -219,7 +219,7 @@ stage's own reference document — this table only summarizes. Paths are relativ
 | `BLEED` | 26/255 | `inkvec-trace/src/fast/codec.rs` | how far such a pixel's chroma may be from its two inks' blend | as `LOSSY_CHROMA_TOL` |
 | `BORDER_REACH` | 4 px | `inkvec-trace/src/fast/codec.rs` | how far such a border may move | motivated (the bleed's width); measured (1 px: +1 % colour error on the icons with gradients) |
 | `CODEC_BAND` | 2 px | `inkvec-trace/src/gradient/carve.rs` | on a lossy intake, how far inside its region a pixel must lie to be carved | measured (`quality-web`, 1/2/3 px: 2 px is the one reach no gated axis reads worse at) |
-| `CARVED_GAP` | 4 px | `inkvec-trace/src/native.rs:831` | fewest see-through pixels for which a carved feature is cut into paint and gap | derived (the fewest a feature is minted from) |
+| `CARVED_GAP` | 4 px | `inkvec-trace/src/native.rs:832` | fewest see-through pixels for which a carved feature is cut into paint and gap | derived (the fewest a feature is minted from) |
 | `CARVED_PAINT_ALPHA` | 0.5 | `inkvec-trace/src/native.rs:691-700` | mean opacity at or above which a carved feature named by the clear ink is renamed to the nearest visible ink (native-alpha path, `name_carved_paint`) | measured (residue 0.14-0.36, painting it cost dE00 on 5 of 8 icons; paint 0.80-1.00) |
 | `SOLID_SHARE` | 0.9 | `inkvec-trace/src/native.rs` | share of the pixels well inside a face of a see-through ink that must be solid for it to get a solid ink | measured (38 of the 40 faces with any such pixel are solid throughout, the other two at 35 % and 0.1 %) |
 | `bic_lambda(n)` | 0.5 * ln(n) | `inkvec-trace/src/gradient.rs:405-412` | fill-selection lambda | derived (Bayesian information criterion) |
@@ -245,9 +245,10 @@ The rows below say what the comment beside each constant says.
 | name | value | file:line | controls | basis |
 |---|---|---|---|---|
 | `LARGEST` | `1 << 20` | `inkvec-trace/src/fine.rs:49` | the largest picture read, in pixels. Its map of sub-squares has sixteen times as many | motivated |
-| `SIGMA` | `0.03` | `inkvec-trace/src/fine.rs:63` | how well the outline of the sub-squares is placed, in pixels | motivated |
-| `ONE` | `2.0` | `inkvec-trace/src/fine.rs:135` | colours this close, in levels, are one | motivated |
-| `FEW` | `5` | `inkvec-trace/src/fine.rs:183` | the most pixels of a face that is small enough to be an accident | motivated |
+| `SMALL` | `128` | `inkvec-trace/src/fine.rs:53` | the shorter side, px, up to which the least shape stays the same; from there it grows with the side | motivated |
+| `SIGMA` | `0.03` | `inkvec-trace/src/fine.rs:73` | how well the outline of the sub-squares is placed, in pixels | motivated |
+| `ONE` | `2.0` | `inkvec-trace/src/fine.rs:148` | colours this close, in levels, are one | motivated |
+| `FEW` | `5` | `inkvec-trace/src/fine.rs:196` | the most pixels of a face that is small enough to be an accident | motivated |
 | `MOST` | `3` | `inkvec-trace/src/fine/shares.rs:37` | the most inks one pixel mixes | motivated |
 | `TRIED` | `7` | `inkvec-trace/src/fine/shares.rs:39` | the most inks tried in one pixel | motivated |
 | `FEW` | `4.0` | `inkvec-trace/src/fine/shares.rs:41` | the price of one more ink in a pixel, in nats | motivated |
@@ -261,11 +262,12 @@ The rows below say what the comment beside each constant says.
 | `MOST_NEW` | `16` | `inkvec-trace/src/fine/shares.rs:57` | the most new inks a picture may get | motivated |
 | `SAME` | `1.0` | `inkvec-trace/src/fine/shares.rs:59` | pixels this close, in levels, show the same colour | motivated |
 | `APART` | `8.0` | `inkvec-trace/src/fine/shares.rs:61` | a colour this close to an ink, in levels, is that ink | motivated |
-| `REACH` | `5` | `inkvec-trace/src/fine/shares.rs:63` | pixels a gradient's correction looks around itself | motivated |
-| `LOST` | `0.15` | `inkvec-trace/src/fine/shares.rs:66` | the share of a pixel that must have been lost to the labels for the picture to be read again | motivated |
-| `ALIKE` | `0.25` | `inkvec-trace/src/fine/shares.rs:68` | shares that differ by no more than this are the same on both sides of a mirror | motivated |
-| `JOB` | `256` | `inkvec-trace/src/fine/shares.rs:70` | pixels a thread takes at a time | motivated |
-| `BELL` | table | `inkvec-trace/src/fine/shares.rs:854` | `exp(−d² / 4.5)`: a bell of one and a half pixels | derived |
+| `SHADE` | `20.0` | `inkvec-trace/src/fine/shares.rs:63` | how far a shading may stray from the fill it was given, in levels | swept: none, 20, 40, no limit |
+| `REACH` | `5` | `inkvec-trace/src/fine/shares.rs:65` | pixels a gradient's correction looks around itself | motivated |
+| `LOST` | `0.15` | `inkvec-trace/src/fine/shares.rs:68` | the share of a pixel that must have been lost to the labels for the picture to be read again | motivated |
+| `ALIKE` | `0.25` | `inkvec-trace/src/fine/shares.rs:70` | shares that differ by no more than this are the same on both sides of a mirror | motivated |
+| `JOB` | `256` | `inkvec-trace/src/fine/shares.rs:72` | pixels a thread takes at a time | motivated |
+| `BELL` | table | `inkvec-trace/src/fine/shares.rs:908` | `exp(−d² / 4.5)`: a bell of one and a half pixels | derived |
 | `U` | `4` | `inkvec-trace/src/fine/place.rs:22` | sub-squares per pixel side | derived |
 | `TAPS` | `taps()` | `inkvec-trace/src/fine/place.rs:117` | cubic interpolation (Catmull–Rom) at the centres of the sub-squares: the weights of the five pixels around, from two before to two after | derived |
 | `STEP` | `0.4` | `inkvec-trace/src/fine/place.rs:151` | the mean step, large steps counting more, as a part of the whole change | motivated |
@@ -276,31 +278,31 @@ The rows below say what the comment beside each constant says.
 
 | name | value | file:line | controls | basis |
 |---|---|---|---|---|
-| `MIN_UNMIX_CONTRAST` | 0.02 | `inkvec-trace/src/planar.rs:417` | floor on unmixing contrast below which a point does not move | none |
+| `MIN_UNMIX_CONTRAST` | 0.02 | `inkvec-trace/src/planar.rs:418` | floor on unmixing contrast below which a point does not move | none |
 | `CORNER_COS` | 0.5 (60 deg) | `inkvec-trace/src/planar/chord.rs:15` | turning angle above which the tangent window narrows to 1 point | motivated (geometric bound) |
-| `PAR_VERTICES` | 64 | `inkvec-trace/src/planar.rs:499` | fewest points before an edge's vertices are refined in parallel; smallest chunk one thread takes | motivated (a task of ~30 µs at 0.44 µs per vertex against rayon's few-µs split cost); schedule only, output identical |
-| `PAR_MAP_VERTICES` | 512 | `inkvec-trace/src/planar.rs:513` | fewest boundary vertices in the map for the refinement, and symmetry detection beside it, to use threads | measured (per-icon serial/parallel timings by vertex count, `planar.rs:505-512`); schedule only, output identical |
+| `PAR_VERTICES` | 64 | `inkvec-trace/src/planar.rs:509` | fewest points before an edge's vertices are refined in parallel; smallest chunk one thread takes | motivated (a task of ~30 µs at 0.44 µs per vertex against rayon's few-µs split cost); schedule only, output identical |
+| `PAR_MAP_VERTICES` | 512 | `inkvec-trace/src/planar.rs:523` | fewest boundary vertices in the map for the refinement, and symmetry detection beside it, to use threads | measured (per-icon serial/parallel timings by vertex count, `planar.rs:505-512`); schedule only, output identical |
 | `SUBPX_WIN` (was `INKVEC_SUBPX_WIN`, *removed*) | 1 (the variable allowed 1..=8) | `inkvec-trace/src/planar/chord.rs:7-10` (measurement at `:47-58`) | width of the tangent-estimation window | measured (two points each side improved dE00 on a 620-icon subset but cost DISTS and caused a face-order regression on one icon; left at 1, LOG-43) |
 | `REACH` (strip reading) | 3 px | `inkvec-trace/src/planar/strip.rs:41` | how far along a column the window's flanks are searched, from the inner neighbour's mean | motivated (geometric: a boundary within 45 deg of the column's normal crosses at most two of its pixels) |
 | `SATURATED` (strip reading) | 0.06 | `inkvec-trace/src/planar/strip.rs:44` | unmixed coverage within this of 0 or 1 makes a pixel a window's flank | none (the flanks' own values are summed, so the sum stays unbiased: `strip_unbiased`) |
 | `SIDE_TOL` (strip reading) | 0.05 px | `inkvec-trace/src/planar/strip.rs:52` | the corner test: largest disagreement at the vertex's border between the central and the one-sided cubics | derived (every cubic passes exactly, `side_stencil_cubic`; noise gain 0.7 per difference) |
 | `MAX_STEP` (strip reading) | 1.5 px | `inkvec-trace/src/planar/strip.rs:56` | largest difference between adjacent column means, about 56 deg | none |
-| `DEFAULT_SIGMA_MODEL` | 0.05 px | `inkvec-trace/src/coverage.rs:81` | see 02-coverage.md | measured |
-| `CONTRAST_REF` | 0.25 | `inkvec-trace/src/planar.rs:1207` | reference contrast for `simplify_faint`'s inflation | none |
-| `MAX_INFLATION` | 4.0 | `inkvec-trace/src/planar.rs:1208` | cap on `simplify_faint`'s sigma multiplier | none |
-| `JUNCTION_MAX_MOVE` | 1.5 px | `inkvec-trace/src/planar/junctions.rs:73` | rejects an intersection solution beyond this move | none (the doc comment says only what it bounds; the 0.5 px trial 07-subpixel.md cites is not in the code) |
-| `JUNCTION_MIN_CONDITION` | 0.02 | `inkvec-trace/src/planar/junctions.rs:78` | minimum eigenvalue ratio admitted for a junction intersection | derived (equivalent to rejecting crossings below ~16 degrees) |
+| `DEFAULT_SIGMA_MODEL` | 0.05 px | `inkvec-trace/src/coverage.rs:82` | see 02-coverage.md | measured |
+| `CONTRAST_REF` | 0.25 | `inkvec-trace/src/planar.rs:1297` | reference contrast for `simplify_faint`'s inflation | none |
+| `MAX_INFLATION` | 4.0 | `inkvec-trace/src/planar.rs:1298` | cap on `simplify_faint`'s sigma multiplier | none |
+| `JUNCTION_MAX_MOVE` | 1.5 px | `inkvec-trace/src/planar/junctions.rs:74` | rejects an intersection solution beyond this move | none (the doc comment says only what it bounds; the 0.5 px trial 07-subpixel.md cites is not in the code) |
+| `JUNCTION_MIN_CONDITION` | 0.02 | `inkvec-trace/src/planar/junctions.rs:79` | minimum eigenvalue ratio admitted for a junction intersection | derived (equivalent to rejecting crossings below ~16 degrees) |
 | `junction_fit_points()` | 6 | `inkvec-trace/src/planar/junctions.rs:36` | interior points for near-junction extrapolation | none |
 | `junction_skip()` | 1 | `inkvec-trace/src/planar/junctions.rs:43` | points nearest the junction excluded from the tangent fit | motivated |
 | `junction_curvature_points()` | 16 | `inkvec-trace/src/planar/junctions.rs:50` | points used to test for significant curvature | none |
-| `MIN_QUADRATIC_POINTS` | 5 | `inkvec-trace/src/planar/junctions.rs:215` | minimum points before a quadratic tangent model is tried | none |
-| `CURVATURE_SIGNIFICANCE` | 3.0 | `inkvec-trace/src/planar/junctions.rs:216` | sigma threshold for preferring a quadratic tangent | motivated ("3-sigma" convention) |
-| `TAPER_DEGREES` | 55.0 | `inkvec-trace/src/planar/junctions.rs:468` | branch angle admitted for taper testing | motivated (deliberately loose; see 07-subpixel.md) |
-| `TAPER_MAX_MOVE` | 8.0 px | `inkvec-trace/src/planar/junctions.rs:470` | largest move a taper estimate may make | motivated |
-| `TAPER_MAX_CONSUMED` | 0.35 | `inkvec-trace/src/planar/junctions.rs:472` | fraction of the shortest incident boundary a taper move may consume | none (the doc comment says what it bounds, not why 0.35) |
-| `TAPER_MAX_SIGMA` | 1.0 px | `inkvec-trace/src/planar/junctions.rs:474` | largest standard error a taper estimate may carry | motivated |
-| `TRIM_MIN_POINTS` | 4 | `inkvec-trace/src/planar/junctions.rs:402` | fewest points an edge keeps after trimming | motivated |
-| `TRIM_LOOK` | 3 | `inkvec-trace/src/planar/junctions.rs:405` | how far ahead to look when deciding an edge's direction | motivated |
+| `MIN_QUADRATIC_POINTS` | 5 | `inkvec-trace/src/planar/junctions.rs:216` | minimum points before a quadratic tangent model is tried | none |
+| `CURVATURE_SIGNIFICANCE` | 3.0 | `inkvec-trace/src/planar/junctions.rs:217` | sigma threshold for preferring a quadratic tangent | motivated ("3-sigma" convention) |
+| `TAPER_DEGREES` | 55.0 | `inkvec-trace/src/planar/junctions.rs:469` | branch angle admitted for taper testing | motivated (deliberately loose; see 07-subpixel.md) |
+| `TAPER_MAX_MOVE` | 8.0 px | `inkvec-trace/src/planar/junctions.rs:471` | largest move a taper estimate may make | motivated |
+| `TAPER_MAX_CONSUMED` | 0.35 | `inkvec-trace/src/planar/junctions.rs:473` | fraction of the shortest incident boundary a taper move may consume | none (the doc comment says what it bounds, not why 0.35) |
+| `TAPER_MAX_SIGMA` | 1.0 px | `inkvec-trace/src/planar/junctions.rs:475` | largest standard error a taper estimate may carry | motivated |
+| `TRIM_MIN_POINTS` | 4 | `inkvec-trace/src/planar/junctions.rs:403` | fewest points an edge keeps after trimming | motivated |
+| `TRIM_LOOK` | 3 | `inkvec-trace/src/planar/junctions.rs:406` | how far ahead to look when deciding an edge's direction | motivated |
 | `MIN_WIDTH` / `MAX_WIDTH` | 0.05 / 6.0 px | `inkvec-trace/src/taper.rs:104,108` | taper sample admission band | motivated |
 | `MIN_SAMPLES` | 4 | `inkvec-trace/src/taper.rs:111` | fewest taper samples trusted | none |
 | `MAX_DEFECT` | 0.15 px | `inkvec-trace/src/taper.rs:121` | largest tangent-circle residual admitted | measured (calibrated against three worked cases) |
@@ -309,14 +311,14 @@ The rows below say what the comment beside each constant says.
 
 | name | value | file:line | controls | basis |
 |---|---|---|---|---|
-| `MAX_STEP` | 0.35 px | `inkvec-trace/src/boundary_opt.rs:115` | largest displacement of any point in one L-BFGS step | none |
-| `MAX_TOTAL` | 1.0 px | `inkvec-trace/src/boundary_opt.rs:119` | total leash from the point's starting position; also why the band never moves | motivated |
-| `K_KINK` | 0.05 | `inkvec-trace/src/boundary_opt.rs:126` | kink weight, fraction of the data term's initial value | motivated (scaling rule derived, value not swept) |
-| `K_ANCHOR` | 0.10 | `inkvec-trace/src/boundary_opt.rs:129` | anchor weight: a point 1 px from its start costs this fraction of the average point's share of the data term's initial value | motivated (scaling rule derived, value not swept) |
-| `JUNCTION_ANCHOR` | 4.0 | `inkvec-trace/src/boundary_opt.rs:131` | multiplier on `w_anchor` at a junction point | none (its doc comment gives the reason, `planar::refine_junctions` has already placed the point, but not why fourfold) |
-| `MIN_CONTRAST` | 2.0/255 | `inkvec-trace/src/boundary_opt.rs:133` | colour or opacity difference that counts as a boundary when choosing where alpha is a fourth channel | none |
-| `GRID_LIMIT` | 1e9 px | `inkvec-trace/src/boundary_opt.rs:227` | largest coordinate whose gridlines `crossings` walks; a segment beyond it contributes no crossings | motivated (far inside the range where `m += 1.0` is exact, far outside any image) |
-| `GRID_MAX_SPAN` | 2^20 gridlines | `inkvec-trace/src/boundary_opt.rs:231` | most gridlines `crossings` walks along one axis of one segment | motivated (a segment inside the image crosses at most its width or height) |
+| `MAX_STEP` | 0.35 px | `inkvec-trace/src/boundary_opt.rs:120` | largest displacement of any point in one L-BFGS step | none |
+| `MAX_TOTAL` | 1.0 px | `inkvec-trace/src/boundary_opt.rs:124` | total leash from the point's starting position; also why the band never moves | motivated |
+| `K_KINK` | 0.05 | `inkvec-trace/src/boundary_opt.rs:131` | kink weight, fraction of the data term's initial value | motivated (scaling rule derived, value not swept) |
+| `K_ANCHOR` | 0.10 | `inkvec-trace/src/boundary_opt.rs:134` | anchor weight: a point 1 px from its start costs this fraction of the average point's share of the data term's initial value | motivated (scaling rule derived, value not swept) |
+| `JUNCTION_ANCHOR` | 4.0 | `inkvec-trace/src/boundary_opt.rs:136` | multiplier on `w_anchor` at a junction point | none (its doc comment gives the reason, `planar::refine_junctions` has already placed the point, but not why fourfold) |
+| `MIN_CONTRAST` | 2.0/255 | `inkvec-trace/src/boundary_opt.rs:138` | colour or opacity difference that counts as a boundary when choosing where alpha is a fourth channel | none |
+| `GRID_LIMIT` | 1e9 px | `inkvec-trace/src/boundary_opt.rs:232` | largest coordinate whose gridlines `crossings` walks; a segment beyond it contributes no crossings | motivated (far inside the range where `m += 1.0` is exact, far outside any image) |
+| `GRID_MAX_SPAN` | 2^20 gridlines | `inkvec-trace/src/boundary_opt.rs:236` | most gridlines `crossings` walks along one axis of one segment | motivated (a segment inside the image crosses at most its width or height) |
 | `EPS` (in `priors`) | 1e-4 | `inkvec-trace/src/boundary_opt.rs:445` | floor inside the kink term's square root | motivated |
 | fold-guard halving | ½ per round to 1/16, then 0 | `inkvec-trace/src/boundary_opt.rs:757-761` | how a boundary in a new self-crossing is backed off (only the boundaries in one) | none |
 | `TURN` | 60° | `inkvec-trace/src/boundary_opt/teeth.rs` | least turn, left and right in turn, that makes a point part of a run of teeth | motivated (teeth turn by 95 to 135°); measured (45: level; 90: less smooth) |
@@ -327,10 +329,10 @@ The rows below say what the comment beside each constant says.
 | `TABLE_BUDGET_FLOOR` | 256 MiB | `inkvec-trace/src/boundary_opt/band/tables.rs:9` | floor of the band-table budget `max(TABLE_BUDGET_FLOOR, TABLE_BUDGET_PER_PIXEL · w · h)`; past the budget the boundary solve is skipped and the measured boundary kept | measured (11x the gate's largest band table, 22.2 MB on the 2048 px masthead; 2.4x the largest of 772 stress images, 106 MB; `INKVEC_DIAG`, 2026-10-02) |
 | `TABLE_BUDGET_PER_PIXEL` | 32 bytes a pixel | `inkvec-trace/src/boundary_opt/band/tables.rs:13` | growth of the band-table budget above its floor (binds above about 2900 x 2900 px) | motivated (lets an uncapped 8192 px trace keep twice the masthead's 14 bytes a pixel) |
 | frame snap | 1e-3 px | `inkvec-trace/src/boundary_opt/band.rs:901` | how close to a frame line a point of a frame edge is snapped onto it and pinned | none |
-| `MEMORY` | 3 | `inkvec-trace/src/boundary_opt/lbfgs.rs:102` | L-BFGS pairs kept | measured (3 did as well as 7, 15 or 30 with the Armijo search; 7 read -4.26 % against -4.37 % for 3 at 512 px with the Wolfe search) |
-| `MAX_ITERS` | 64 | `inkvec-trace/src/boundary_opt/lbfgs.rs:110` | iterations per independent part (the former `INKVEC_BOPT_ITERS`, *removed*) | measured (-4.15 % dE00 at 512 px against -4.37 % at 128 iterations, 1.13x against 1.28-1.30x v0.2.5's trace time, 2026-10-03) |
-| `FUNC_TOL` | 1e-7 | `inkvec-trace/src/boundary_opt/lbfgs.rs:116` | stop a part once a step lowers the energy by less than this fraction of the whole problem's changeable energy at the start | measured (a quarter as many parts at the cap as a part-relative 1e-6, -4.35 % against -4.13 % at 512 px) |
-| `PG_TOL` | 1e-6 | `inkvec-trace/src/boundary_opt/lbfgs.rs:122` | stop a part once its projected gradient is below this fraction of the whole problem's largest gradient at the start | none (rarely fires: 0 of 13,285 steps) |
+| `MEMORY` | 3 | `inkvec-trace/src/boundary_opt/lbfgs.rs:103` | L-BFGS pairs kept | measured (3 did as well as 7, 15 or 30 with the Armijo search; 7 read -4.26 % against -4.37 % for 3 at 512 px with the Wolfe search) |
+| `MAX_ITERS` | 64 | `inkvec-trace/src/boundary_opt/lbfgs.rs:111` | iterations per independent part (the former `INKVEC_BOPT_ITERS`, *removed*) | measured (-4.15 % dE00 at 512 px against -4.37 % at 128 iterations, 1.13x against 1.28-1.30x v0.2.5's trace time, 2026-10-03) |
+| `FUNC_TOL` | 1e-7 | `inkvec-trace/src/boundary_opt/lbfgs.rs:117` | stop a part once a step lowers the energy by less than this fraction of the whole problem's changeable energy at the start | measured (a quarter as many parts at the cap as a part-relative 1e-6, -4.35 % against -4.13 % at 512 px) |
+| `PG_TOL` | 1e-6 | `inkvec-trace/src/boundary_opt/lbfgs.rs:123` | stop a part once its projected gradient is below this fraction of the whole problem's largest gradient at the start | none (rarely fires: 0 of 13,285 steps) |
 | `FTOL` | 1e-4 | `inkvec-trace/src/boundary_opt/linesearch.rs:82` | Moré–Thuente sufficient-decrease constant | motivated (the textbook value, Nocedal & Wright 2006) |
 | `GTOL` | 0.9 | `inkvec-trace/src/boundary_opt/linesearch.rs:86` | Moré–Thuente curvature constant | motivated (the textbook value for quasi-Newton directions) |
 | `XTOL` | 0.1 | `inkvec-trace/src/boundary_opt/linesearch.rs:89` | relative width of the interval of uncertainty below which a search stops | motivated (MINPACK-2's) |
@@ -347,25 +349,25 @@ The `decode` module is compiled only in a research build (`inkvec-trace/src/lib.
 
 | name | value | file:line | controls | basis |
 |---|---|---|---|---|
-| `LEAK_GATE` | 0.05 | `inkvec-trace/src/decode.rs:62` | diagnostic threshold on `leak` (not gated on) | none |
+| `LEAK_GATE` | 0.05 | `inkvec-trace/src/decode.rs:63` | diagnostic threshold on `leak` (not gated on) | none |
 | `MIN_VERTS` / `MAX_VERTS` | 3 / 16 | `inkvec-trace/src/decode.rs:64-65` | vertex-count range a candidate order may propose | none |
-| `MAX_DEV` | 2.0 px | `inkvec-trace/src/decode.rs:67` | worst-case chord deviation before a face is "something else" | none |
-| `CURVE_BIAS_PX` | 0.35 px | `inkvec-trace/src/decode.rs:69` | mean-offset threshold in `is_polygonal`'s curve test | none |
-| `MIN_GAIN` | 0.5 | `inkvec-trace/src/decode.rs:76` | residual-cut fraction of `sse0` required for a decode | measured (screen set: 10 worse/7 better at 1.0, better on every axis at 0.5) |
-| `EVIDENCE_OVERRIDE` | 0.0 (off) | `inkvec-trace/src/decode.rs:87` | residual-ratio threshold to skip the post-solve shape recheck | measured trade-off (0.5 fixes one case, costs 0.6% objective; default declines the trade) |
-| `CURVE_MIN_SAMPLES` | 8 | `inkvec-trace/src/decode.rs:89` | fewest ring samples before the curve test applies | none |
-| `THIN_PX` | 2.5 px | `inkvec-trace/src/decode.rs:95` | width above which a face is not attempted | measured (conditioning cliff location) |
-| `PARAMS_PER_RIBBON` | 10.0 | `inkvec-trace/src/decode.rs:97` | parameter charge for one pooled ribbon | derived |
-| `SHARE_MAX_PX` | 1.75 px | `inkvec-trace/src/decode.rs:100` | widest ribbon `share_widths` will pool | motivated |
-| `MAX_RING_POINTS` | 512 | `inkvec-trace/src/decode.rs:102` | largest ring `ring_of` will accept | motivated |
-| `PIXELS_PER_UNKNOWN` | 4 | `inkvec-trace/src/decode.rs:112` | boundary-cut band pixels required per free coordinate | motivated |
-| `MAX_BBOX_PIXELS` | 20,000 | `inkvec-trace/src/decode.rs:113` | largest face bounding box attempted | none |
-| `GN_ITERS` | 14 | `inkvec-trace/src/decode.rs:118` | Gauss-Newton iteration cap | none |
-| `FD_STEP` | 0.01 px | `inkvec-trace/src/decode.rs:119` | finite-difference step for the coverage derivative | none |
-| `MAX_STEP` | 0.35 px | `inkvec-trace/src/decode.rs:120` | per-iteration vertex step clamp; shared value with `boundary_opt::MAX_STEP` | motivated |
-| `MAX_TOTAL` | 1.0 px | `inkvec-trace/src/decode.rs:129` | cumulative leash from a vertex's starting position | measured (uncapped: one emoji frame drifted to a 13-sided polygon) |
-| `DECODED_SIGMA` | 0.05 px | `inkvec-trace/src/decode.rs:1261` | sigma given to written-back samples | motivated (matches `coverage::DEFAULT_SIGMA_MODEL`) |
-| `SAMPLE_PX` | 1.0 px | `inkvec-trace/src/decode.rs:1262` | spacing of written-back samples along a decoded edge | motivated |
+| `MAX_DEV` | 2.0 px | `inkvec-trace/src/decode.rs:68` | worst-case chord deviation before a face is "something else" | none |
+| `CURVE_BIAS_PX` | 0.35 px | `inkvec-trace/src/decode.rs:70` | mean-offset threshold in `is_polygonal`'s curve test | none |
+| `MIN_GAIN` | 0.5 | `inkvec-trace/src/decode.rs:77` | residual-cut fraction of `sse0` required for a decode | measured (screen set: 10 worse/7 better at 1.0, better on every axis at 0.5) |
+| `EVIDENCE_OVERRIDE` | 0.0 (off) | `inkvec-trace/src/decode.rs:88` | residual-ratio threshold to skip the post-solve shape recheck | measured trade-off (0.5 fixes one case, costs 0.6% objective; default declines the trade) |
+| `CURVE_MIN_SAMPLES` | 8 | `inkvec-trace/src/decode.rs:90` | fewest ring samples before the curve test applies | none |
+| `THIN_PX` | 2.5 px | `inkvec-trace/src/decode.rs:96` | width above which a face is not attempted | measured (conditioning cliff location) |
+| `PARAMS_PER_RIBBON` | 10.0 | `inkvec-trace/src/decode.rs:98` | parameter charge for one pooled ribbon | derived |
+| `SHARE_MAX_PX` | 1.75 px | `inkvec-trace/src/decode.rs:101` | widest ribbon `share_widths` will pool | motivated |
+| `MAX_RING_POINTS` | 512 | `inkvec-trace/src/decode.rs:103` | largest ring `ring_of` will accept | motivated |
+| `PIXELS_PER_UNKNOWN` | 4 | `inkvec-trace/src/decode.rs:113` | boundary-cut band pixels required per free coordinate | motivated |
+| `MAX_BBOX_PIXELS` | 20,000 | `inkvec-trace/src/decode.rs:114` | largest face bounding box attempted | none |
+| `GN_ITERS` | 14 | `inkvec-trace/src/decode.rs:119` | Gauss-Newton iteration cap | none |
+| `FD_STEP` | 0.01 px | `inkvec-trace/src/decode.rs:120` | finite-difference step for the coverage derivative | none |
+| `MAX_STEP` | 0.35 px | `inkvec-trace/src/decode.rs:121` | per-iteration vertex step clamp; shared value with `boundary_opt::MAX_STEP` | motivated |
+| `MAX_TOTAL` | 1.0 px | `inkvec-trace/src/decode.rs:130` | cumulative leash from a vertex's starting position | measured (uncapped: one emoji frame drifted to a 13-sided polygon) |
+| `DECODED_SIGMA` | 0.05 px | `inkvec-trace/src/decode.rs:1277` | sigma given to written-back samples | motivated (matches `coverage::DEFAULT_SIGMA_MODEL`) |
+| `SAMPLE_PX` | 1.0 px | `inkvec-trace/src/decode.rs:1278` | spacing of written-back samples along a decoded edge | motivated |
 | GN damping schedule | mu0 1e-3, x4/reject, /3/accept, floor 1e-7, cap 1e9 | `inkvec-trace/src/decode.rs:1066,1181,1185-1186` | Levenberg step damping | motivated (standard schedule shape) |
 | ridge in `varpro` | `1e-6 * trace / k` | `inkvec-trace/src/decode.rs:402` | regularises a fill column with no pixel support | motivated |
 | turning-corner angle floor | 0.4 rad | `inkvec-trace/src/decode.rs:251` | minimum turning angle counted as a corner | none |
@@ -380,33 +382,33 @@ half-integer lattice points (`inkvec-trace/src/symmetry.rs:19-21,176-186,220,243
 
 | name | value | file:line | controls | basis |
 |---|---|---|---|---|
-| `PARAMS_LINE` | 2.0 | `inkvec-fit/src/lib.rs:119` | line parameter cost | derived |
+| `PARAMS_LINE` | 2.0 | `inkvec-fit/src/lib.rs:135` | line parameter cost | derived |
 | `PRUNE_SLACK` | 4.0 | `inkvec-fit/src/lib.rs:127` (shared by `inkvec-fit/src/multimodel.rs:139`) | safety factor on the scan cut-off | motivated |
-| `CORNER_CHAMFER` | 1.0 px | `inkvec-fit/src/lib.rs:585` | corner-adjustment chamfer allowance | derived (one level-set sampling step) |
-| `CORNER_TURN_MIN` | pi/6 (30 deg) | `inkvec-fit/src/lib.rs:588` | when a vertex meeting is treated as a corner | none |
-| `CORNER_DEGREES` | 45.0 | `inkvec-fit/src/lib.rs:921` | corner-vs-smooth-join threshold of `fit_path` | none |
+| `CORNER_CHAMFER` | 1.0 px | `inkvec-fit/src/lib.rs:601` | corner-adjustment chamfer allowance | derived (one level-set sampling step) |
+| `CORNER_TURN_MIN` | pi/6 (30 deg) | `inkvec-fit/src/lib.rs:604` | when a vertex meeting is treated as a corner | none |
+| `CORNER_DEGREES` | 45.0 | `inkvec-fit/src/lib.rs:937` | corner-vs-smooth-join threshold of `fit_path` | none |
 | max-shift factor | 3.0x max(sigma), floor 0.25 | `inkvec-fit/src/multimodel.rs:991` | corner intersection displacement cap | motivated |
-| `PARAMS_CUBIC` | 6.0 | `inkvec-fit/src/multimodel.rs:131` | default cubic parameter cost (`--bezier-cost` reprices it per trace, `cost.rs`) | derived |
-| `PRUNE_PATIENCE` | 8 | `inkvec-fit/src/multimodel.rs:147` | consecutive over-budget spans before the scan stops | measured, value not stated |
-| `DP_MAX_POINTS` | 768 | `inkvec-fit/src/multimodel.rs:152` | decimation threshold | none |
-| `DP_PAR_MIN_POINTS` | 128 | `inkvec-fit/src/multimodel/scan.rs:78` | shortest polyline whose scan is shared between threads | motivated (speed only) |
-| `G1_BREAK_DEGREES` | 10.0 | `inkvec-fit/src/tangents.rs:23` | tangent break below which a join is nearly free (`--corner-angle` overrides) | none; swept empirically |
-| `TANGENT_WINDOW_MAX` | 16 | `inkvec-fit/src/tangents.rs:26` | widest one-sided tangent window | none |
-| `MAX_RESIDUAL_SAMPLES` | 32 | `inkvec-fit/src/candidates.rs:42` | cubic residual evaluation points (O(1) cap) | none |
-| `NEWTON_STEPS` | 3 | `inkvec-fit/src/candidates.rs:45` | Newton steps for point-to-cubic projection | none |
+| `PARAMS_CUBIC` | 6.0 | `inkvec-fit/src/multimodel.rs:139` | default cubic parameter cost (`--bezier-cost` reprices it per trace, `cost.rs`) | derived |
+| `PRUNE_PATIENCE` | 8 | `inkvec-fit/src/multimodel.rs:160` | consecutive over-budget spans before the scan stops | measured, value not stated |
+| `DP_MAX_POINTS` | 768 | `inkvec-fit/src/multimodel.rs:165` | decimation threshold | none |
+| `DP_PAR_MIN_POINTS` | 128 | `inkvec-fit/src/multimodel/scan.rs:86` | shortest polyline whose scan is shared between threads | motivated (speed only) |
+| `G1_BREAK_DEGREES` | 10.0 | `inkvec-fit/src/tangents.rs:25` | tangent break below which a join is nearly free (`--corner-angle` overrides) | none; swept empirically |
+| `TANGENT_WINDOW_MAX` | 16 | `inkvec-fit/src/tangents.rs:28` | widest one-sided tangent window | none |
+| `MAX_RESIDUAL_SAMPLES` | 32 | `inkvec-fit/src/candidates.rs:43` | cubic residual evaluation points (O(1) cap) | none |
+| `NEWTON_STEPS` | 3 | `inkvec-fit/src/candidates.rs:46` | Newton steps for point-to-cubic projection | none |
 | `MAX_ARM` | 1.0 | `inkvec-fit/src/candidates.rs:48` (used by `inkvec-fit/src/merge.rs:138`) | largest admissible control arm, as a fraction of chord | derived |
-| `FREE_MAX_SWING` | 75.0 deg | `inkvec-fit/src/candidates.rs:52` | how far a free cubic's tangent may depart from the estimate | none |
-| `DIRECTION_SAMPLES` | 8 | `inkvec-fit/src/candidates.rs:1137` | monotone-sweep samples for arc validity | none (asserted) |
-| `MAX_ASPECT` | 12.0 | `inkvec-fit/src/candidates.rs:1298` | most elongated ellipse worth fitting | none |
+| `FREE_MAX_SWING` | 75.0 deg | `inkvec-fit/src/candidates.rs:53` | how far a free cubic's tangent may depart from the estimate | none |
+| `DIRECTION_SAMPLES` | 8 | `inkvec-fit/src/candidates.rs:1182` | monotone-sweep samples for arc validity | none (asserted) |
+| `MAX_ASPECT` | 12.0 | `inkvec-fit/src/candidates.rs:1354` | most elongated ellipse worth fitting | none |
 | `MIN_POINTS` (ellipse) | 24 | `inkvec-fit/src/candidates.rs:1299` | minimum points to try an ellipse | none |
-| `LENGTH_STRIDE` | 16 | `inkvec-fit/src/candidates.rs:1300` | ellipse candidate-length sampling | motivated (keeps the O(n) fit to a sparse grid) |
+| `LENGTH_STRIDE` | 16 | `inkvec-fit/src/candidates.rs:1321` | ellipse candidate-length sampling | motivated (keeps the O(n) fit to a sparse grid) |
 | bow-penalty factor | 4.0 | `inkvec-fit/src/candidates.rs:921` | arc-vs-line residual ratio that triggers the bow penalty | none |
-| `PARAMS_ARC` | 5.0 | `inkvec-fit/src/curves.rs:194` | circular arc cost (default prices) | derived |
-| `PARAMS_ARC_WRITTEN` | 7.0 | `inkvec-fit/src/curves.rs:220` | circular arc cost under the written-arcs prices (`CostModel::with_written_arcs`, experimental, not exposed) | the numbers SVG writes |
+| `PARAMS_ARC` | 5.0 | `inkvec-fit/src/curves.rs:188` | circular arc cost (default prices) | derived |
+| `PARAMS_ARC_WRITTEN` | 7.0 | `inkvec-fit/src/curves.rs:214` | circular arc cost under the written-arcs prices (`CostModel::with_written_arcs`, experimental, not exposed) | the numbers SVG writes |
 | `CAP_TURN_DEGREES` | 90.0 | `inkvec-fit/src/candidates/turn.rs:43` | turn past which one cubic is charged as two, under the written-arcs prices | derived (Goldapp 1991: a cubic's circle error grows as the sweep to the sixth); 90 not swept |
-| `PARAMS_ELLIPTICAL_ARC` | 7.0 | `inkvec-fit/src/curves.rs:227` | elliptical arc cost | derived |
-| `MAX_ARC_DEGREES` | 120.0 | `inkvec-fit/src/primitives.rs:60` | longest single-arc sweep | derived (conditioning argument) |
-| `MAX_REDUCED_CHI2` | 4.0 | `inkvec-fit/src/primitives.rs:416` | primitive acceptance gate | derived (tau^2 at default tau=2) |
+| `PARAMS_ELLIPTICAL_ARC` | 7.0 | `inkvec-fit/src/curves.rs:221` | elliptical arc cost | derived |
+| `MAX_ARC_DEGREES` | 120.0 | `inkvec-fit/src/primitives.rs:61` | longest single-arc sweep | derived (conditioning argument) |
+| `MAX_REDUCED_CHI2` | 4.0 | `inkvec-fit/src/primitives.rs:436` | primitive acceptance gate | derived (tau^2 at default tau=2) |
 | `PARAMS_CIRCLE` / `PARAMS_ELLIPSE` / `PARAMS_ROUND_RECT` / `PARAMS_RECT` | 3.0 / 5.0 / 6.0 / 4.0 | `inkvec-fit/src/primitives.rs:42-49` | primitive parameter costs | derived |
 | cost-floor slack | `1e-9·(tr S + Σw·C²)` | `inkvec-fit/src/choice.rs:214` | absolute shrink of the single-line chi² floor that lets the image frame skip its dynamic program | derived (dwarfs the rounding of the scatter and of the sampled chi² below 2^20 points) |
 | `BREAK_PARAMS` | 2.0 | `inkvec-fit/src/merge.rs:95` | joins a free cubic no longer meets smoothly (`INKVEC_MERGE_BREAK` *removed*) | derived |
@@ -431,13 +433,13 @@ half-integer lattice points (`inkvec-trace/src/symmetry.rs:19-21,176-186,220,243
 | `SHARPEN_MIN_TURN` | `CORNER_TURN_MIN` | `inkvec-fit/src/merge.rs:592` | corner-vs-smooth threshold | shared with `CORNER_TURN_MIN` by design since 2026-09-08 |
 | `FIT.credit` | 1.0 | `inkvec-fit/src/extrema.rs:78` | parameters credited per node whose direction the extremum convention fixes | derived (the one coordinate it does not write, R0.2); measured: 2.0 also passed the 30 % sample, with the written count free |
 | `FIT.same_count` | true | `inkvec-fit/src/extrema.rs:79` | a re-segmentation must write as many numbers as the run it replaces | measured (free: ratio_gap +0.11 % at quality-128ss, 4 icons closer and 9 further, where the trace already writes fewer numbers than noto's and twemoji's artists) |
-| `RUN_BREAK_DEGREES` | 30.0 | `inkvec-fit/src/extrema.rs:99` | a join turning this much ends a smooth run | motivated (the artists' joins between curves are smooth or turn by more, R3.1); not swept |
-| `WIGGLE_PX` | 0.5 px | `inkvec-fit/src/extrema.rs:102` | two extrema of one axis this close in value are a wiggle and get no node | none |
-| `END_GAP_PX` | 1.0 px | `inkvec-fit/src/extrema.rs:104` | no node for an extremum this close (arc length) to a run's end | none |
-| `DEDUP_PX` | 0.25 px | `inkvec-fit/src/extrema.rs:107` | two extrema of one axis this close (arc length) are one | none |
-| `MIN_INTERIOR` | 2 | `inkvec-fit/src/extrema.rs:109` | fewest measured points inside a span | motivated (the arms need points to fit) |
-| `MAX_REACH` | 8 | `inkvec-fit/src/extrema.rs:111` | candidates one span may reach in the search | motivated (bounds the search); not swept |
-| `FAR_PX` | 3.0 px | `inkvec-fit/src/extrema.rs:114` | a path node with no measured point this close leaves the path alone, and the refinement takes no node further off | none |
+| `RUN_BREAK_DEGREES` | 30.0 | `inkvec-fit/src/extrema.rs:100` | a join turning this much ends a smooth run | motivated (the artists' joins between curves are smooth or turn by more, R3.1); not swept |
+| `WIGGLE_PX` | 0.5 px | `inkvec-fit/src/extrema.rs:103` | two extrema of one axis this close in value are a wiggle and get no node | none |
+| `END_GAP_PX` | 1.0 px | `inkvec-fit/src/extrema.rs:105` | no node for an extremum this close (arc length) to a run's end | none |
+| `DEDUP_PX` | 0.25 px | `inkvec-fit/src/extrema.rs:108` | two extrema of one axis this close (arc length) are one | none |
+| `MIN_INTERIOR` | 2 | `inkvec-fit/src/extrema.rs:110` | fewest measured points inside a span | motivated (the arms need points to fit) |
+| `MAX_REACH` | 8 | `inkvec-fit/src/extrema.rs:112` | candidates one span may reach in the search | motivated (bounds the search); not swept |
+| `FAR_PX` | 3.0 px | `inkvec-fit/src/extrema.rs:115` | a path node with no measured point this close leaves the path alone, and the refinement takes no node further off | none |
 | `REFINE_ROUNDS`, `REFINE_STEPS` | 3; 0.5 … 0.03 px | `inkvec-fit/src/extrema.rs:116`, `:118` | the node refinement's compass search | none |
 | `PARAMS_AXIS_LINE` (research) | 1.0 | `inkvec-fit/src/merge/snap.rs:17` | axis-snapped line cost | derived |
 | `MAX_AXIS_DEV_SIGMA` (research) | 3.0 | `inkvec-fit/src/merge/snap.rs:22` | per-sample axis-snap deviation cap | none |
@@ -450,14 +452,14 @@ half-integer lattice points (`inkvec-trace/src/symmetry.rs:19-21,176-186,220,243
 
 | name | value | file:line | controls | basis |
 |---|---|---|---|---|
-| `ROUNDS` | 10 | `inkvec-cli/src/rings.rs:282` | max rounds of the outer repair loop (each refit pinned or halved) | none |
-| `MERGE_BUDGET` | 96 segments | `inkvec-cli/src/rings.rs:525` | per-boundary merge affordability (4x this is the global ceiling) | measured (~8ms/segment) |
-| `RING_SAMPLES` | 4 | `inkvec-cli/src/rings.rs:994` | interior samples per curved segment for area/containment | none |
+| `ROUNDS` | 10 | `inkvec-cli/src/rings.rs:283` | max rounds of the outer repair loop (each refit pinned or halved) | none |
+| `MERGE_BUDGET` | 96 segments | `inkvec-cli/src/rings.rs:526` | per-boundary merge affordability (4x this is the global ceiling) | measured (~8ms/segment) |
+| `RING_SAMPLES` | 4 | `inkvec-cli/src/rings.rs:995` | interior samples per curved segment for area/containment | none |
 | crossing-pair limit | 32 | `inkvec-cli/src/rings.rs:366,664` | max crossing pairs reported per ring per call | none |
 | explosion thresholds | `c > 32 && c > 4*f` | `inkvec-cli/src/rings.rs:630` | when a capped refit is discarded for the unconstrained fit | measured (`bulma` case); the pair (32, 4) not separately justified |
 | cap initial value | `polys[k].len().max(2)` | `inkvec-cli/src/rings.rs:409` | starting span cap per edge | derived |
 | halving rule | `(cap[k]/2).max(1)` | `inkvec-cli/src/rings.rs:479,325` | tightening schedule, keeps repair logarithmic | derived |
-| `LOCAL_ROUNDS` | 4 | `inkvec-cli/src/rings.rs:687` | pinned refits per edge before the repair only halves its cap | none (bounds the pins, so the cap still terminates) |
+| `LOCAL_ROUNDS` | 4 | `inkvec-cli/src/rings.rs:688` | pinned refits per edge before the repair only halves its cap | none (bounds the pins, so the cap still terminates) |
 | pin or cap | lower `MultimodelFit::cost`, ties to the pin | `inkvec-cli/src/rings.rs:483` | which refit a crossing edge keeps | the fit's own objective |
 | `BLK` | 16 | `inkvec-fit/src/simple.rs:306` | bounding-box block size for the all-pairs prune | motivated (speed only) |
 
@@ -468,7 +470,7 @@ half-integer lattice points (`inkvec-trace/src/symmetry.rs:19-21,176-186,220,243
 | name | value | file:line | controls | basis |
 |---|---|---|---|---|
 | `EMIT_DECIMALS` | 2 | `inkvec-cli/src/pathdata.rs:44` | coordinate decimal places | derived — see 13-emit.md, "Coordinate precision" |
-| `MIN_RING_AREA` | 0.25 px² | `inkvec-cli/src/rings.rs:34` | smallest ring area worth emitting | motivated |
+| `MIN_RING_AREA` | 0.25 px² | `inkvec-cli/src/rings.rs:35` | smallest ring area worth emitting | motivated |
 | `S`-shorthand tolerance (`fmt_ring_with`) | 10^-decimals (0.01 px default) | `inkvec-cli/src/pathdata.rs:216` | rounded-space reflection test | derived |
 | `S`-shorthand tolerance (`fmt_fitted`) | 5e-4 px, raw-space | `inkvec-cli/src/pathdata.rs:76` | stroke-path reflection test | none |
 | ring segment minimum | 2 | `inkvec-cli/src/pathdata.rs:275` | a ring is discarded below this | derived (it encloses nothing) |
@@ -498,22 +500,22 @@ half-integer lattice points (`inkvec-trace/src/symmetry.rs:19-21,176-186,220,243
 
 | name | value | file:line | controls | basis |
 |---|---|---|---|---|
-| `AXIS_SNAP` | 2.5° | `inkvec-cli/src/editable.rs:77` | a handle this close to an axis snaps onto it | motivated (the artists' axis spike: 29 % of 313k handles within 0.05°); the window not swept |
-| `DIAG_SNAP` | 1.5° | `inkvec-cli/src/editable.rs:80` | a handle this close to 45° snaps onto it | motivated (a 5× lift at 45° in the artists' handles); the window not swept |
-| `G1_SNAP_DEG` | 3° | `inkvec-cli/src/editable.rs:82` | a join within a ring this close to smooth counts as smooth: its handles are snapped together | motivated (the artists' G1 lift); not swept |
-| `KINK_DEG` | 30° | `inkvec-cli/src/editable.rs:87` | a join within a ring turning at most this much is made smooth (`pass_g1`), if the ring still guards | motivated (the artists' joins between curves are smooth or turn by more than 30°: 8.6 % of them in 3-30°, against 25.0 % of the trace's; R3.1) |
-| `COLLINEAR_DEG` | 0.5° | `inkvec-cli/src/editable.rs:90` | two lines meeting at most this far from straight are written as one (`pass_collinear`) | derived (the battery's `collinear` threshold, `AXIS_DEG` in `bench/inkvec_bench/design.py`) |
-| `LEN_MATCH` | 0.10 | `inkvec-cli/src/editable.rs:92` | handle lengths within this ratio are equalised | motivated (the artists' handle-length lift); not swept |
-| `NODE_ALIGN` | 0.30 px | `inkvec-cli/src/editable.rs:94` | node coordinates this close share one value | motivated (98 % of the artists' nodes share a coordinate with another); not swept |
-| `MIRROR_KEEP` | 0.95 | `inkvec-cli/src/editable.rs:96` | share of points whose reflection must find a partner for a mirror lock | none |
-| `EDIT_SLACK` | 0.5 px | `inkvec-cli/src/editable.rs:100` | absolute slack on top of `3σ` in every pass's guard | measured (the deviation the artists' own handles carry from the pixel-optimal fit) |
-| `MIRROR_SLACK` | 1.5 px | `inkvec-cli/src/editable.rs:104` | a mirror lock's guard | motivated (traced halves differ by 1-3 px) |
-| `EMIT_GRID` | 0.01 px | `inkvec-cli/src/editable.rs:111` | the mirror axis snaps to the emitter's step | derived (`EMIT_DECIMALS`) |
-| `AXIS_NODE` | 1.0 px | `inkvec-cli/src/editable.rs:115` | a node this close to the mirror axis is the crossing | none |
-| `EDIT_PREFERENCE` | credit 3.0, written count free | `inkvec-cli/src/editable/curves.rs:25` | the extremum re-segmentation's preference in this mode | none (more than the fit's 1.0; held to `EDIT_SLACK`) |
+| `AXIS_SNAP` | 2.5° | `inkvec-cli/src/editable.rs:81` | a handle this close to an axis snaps onto it | motivated (the artists' axis spike: 29 % of 313k handles within 0.05°); the window not swept |
+| `DIAG_SNAP` | 1.5° | `inkvec-cli/src/editable.rs:84` | a handle this close to 45° snaps onto it | motivated (a 5× lift at 45° in the artists' handles); the window not swept |
+| `G1_SNAP_DEG` | 3° | `inkvec-cli/src/editable.rs:86` | a join within a ring this close to smooth counts as smooth: its handles are snapped together | motivated (the artists' G1 lift); not swept |
+| `KINK_DEG` | 30° | `inkvec-cli/src/editable.rs:91` | a join within a ring turning at most this much is made smooth (`pass_g1`), if the ring still guards | motivated (the artists' joins between curves are smooth or turn by more than 30°: 8.6 % of them in 3-30°, against 25.0 % of the trace's; R3.1) |
+| `COLLINEAR_DEG` | 0.5° | `inkvec-cli/src/editable.rs:94` | two lines meeting at most this far from straight are written as one (`pass_collinear`) | derived (the battery's `collinear` threshold, `AXIS_DEG` in `bench/inkvec_bench/design.py`) |
+| `LEN_MATCH` | 0.10 | `inkvec-cli/src/editable.rs:96` | handle lengths within this ratio are equalised | motivated (the artists' handle-length lift); not swept |
+| `NODE_ALIGN` | 0.30 px | `inkvec-cli/src/editable.rs:98` | node coordinates this close share one value | motivated (98 % of the artists' nodes share a coordinate with another); not swept |
+| `MIRROR_KEEP` | 0.95 | `inkvec-cli/src/editable.rs:100` | share of points whose reflection must find a partner for a mirror lock | none |
+| `EDIT_SLACK` | 0.5 px | `inkvec-cli/src/editable.rs:104` | absolute slack on top of `3σ` in every pass's guard | measured (the deviation the artists' own handles carry from the pixel-optimal fit) |
+| `MIRROR_SLACK` | 1.5 px | `inkvec-cli/src/editable.rs:108` | a mirror lock's guard | motivated (traced halves differ by 1-3 px) |
+| `EMIT_GRID` | 0.01 px | `inkvec-cli/src/editable.rs:115` | the mirror axis snaps to the emitter's step | derived (`EMIT_DECIMALS`) |
+| `AXIS_NODE` | 1.0 px | `inkvec-cli/src/editable.rs:119` | a node this close to the mirror axis is the crossing | none |
+| `EDIT_PREFERENCE` | credit 3.0, written count free | `inkvec-cli/src/editable/curves.rs:26` | the extremum re-segmentation's preference in this mode | none (more than the fit's 1.0; held to `EDIT_SLACK`) |
 | arc handle length | `4/3·tan(Δ/4)·r` | `inkvec-cli/src/editable/curves.rs` (`arc_as_cubics`) | the cubic standing for a piece of circle of `Δ ≤ 112.5°` | derived (Riškus 2006: 0.5523·r for a quarter, radial error ≤ 2.73e-4·r; 1.04e-3·r at 112.5°, computed) |
-| `ARC_CUT_GAP_PX` | 1.0 px (and at most 22.5°) | `inkvec-cli/src/editable/curves.rs:68` | no cut at an extremum this close to an arc's end, along the arc | motivated (a 0.4 px sliver's handles are too short for two decimals to point; the fit's `END_GAP_PX`); not swept |
-| `JUNCTION_G1_DEG` | 30° | `inkvec-cli/src/editable/junctions.rs:30` | a join between two edges turning at most this much is made smooth, if both still guard | motivated (the artists' kinked band, 3-30°: 8.6 % of their curve joins, 25.0 % of the trace's) |
+| `ARC_CUT_GAP_PX` | 1.0 px (and at most 22.5°) | `inkvec-cli/src/editable/curves.rs:93` | no cut at an extremum this close to an arc's end, along the arc | motivated (a 0.4 px sliver's handles are too short for two decimals to point; the fit's `END_GAP_PX`); not swept |
+| `JUNCTION_G1_DEG` | 30° | `inkvec-cli/src/editable/junctions.rs:31` | a join between two edges turning at most this much is made smooth, if both still guard | motivated (the artists' kinked band, 3-30°: 8.6 % of their curve joins, 25.0 % of the trace's) |
 
 ## 14 — Fast mode ([14-fast-mode.md](14-fast-mode.md))
 
@@ -540,8 +542,8 @@ those say so, and none of them can change the output. The fitter round of 2026-0
 | `KEEP_OWN` | 3.0 x `merge_distance` | `inkvec-trace/src/fast/palette.rs:1117` | how near its own nearest ink an unexplained pixel must be to keep it | motivated |
 | `PARALLEL_MIN_PIXELS` (palette) | 65,536 px (256 x 256) | `inkvec-trace/src/fast/palette.rs:1135` | below this, and with one rayon worker, every palette pass runs on the calling thread | measured (at 128 px each parallel pass cost more than it saved); schedule only |
 | `F32_COUNT_LIMIT` | 2^24 | `inkvec-trace/src/fast/palette.rs:1379` | where the old f32 running count of ones stopped growing, reproduced in `ink_shares` | derived |
-| `BLEND_TOL` | 0.04 (sRGB and opacity) | `inkvec-trace/src/fast/faces.rs:157` | largest distance from a pixel to the line between two inks for it to count as their blend | none |
-| `SAME_ALPHA` | 0.02 | `inkvec-trace/src/fast/faces.rs:198` | largest opacity difference between two inks that can be one ink | none |
+| `BLEND_TOL` | 0.04 (sRGB and opacity) | `inkvec-trace/src/fast/faces.rs:164` | largest distance from a pixel to the line between two inks for it to count as their blend | none |
+| `SAME_ALPHA` | 0.02 | `inkvec-trace/src/fast/faces.rs:205` | largest opacity difference between two inks that can be one ink | none |
 | `HALO_REACH` | 2 px | `inkvec-trace/src/fast/faces/halos.rs` | lossy intake only: a component with no pixel whose 5 x 5 window is all its own label is thin (a codec halo can be one; the thin-variant merge of `merge_same_inks` uses the same radius) | measured (`docs/theory/noise.md`: the codec's luma error 4.5 / 3.1 / 2.3 levels under 1 / 1-2 / 2-3 px from an edge, 0.2 in the interiors) |
 | `HALO_OVERSHOOT` | 0.2 | `inkvec-trace/src/fast/faces/halos.rs` | how far beyond either ink, as a share of their difference, a halo's channel may lie | motivated (ringing overshoots its step; the dark halo of `twemoji/1f1fa` sits 5 % beyond the blue in luma) |
 | `HALO_SLACK` | 0.02 (YCbCr, about 5 levels) | `inkvec-trace/src/fast/faces/halos.rs` | absolute slack on each channel of the halo hull, for channels in which the two inks barely differ | motivated |
@@ -558,8 +560,8 @@ those say so, and none of them can change the output. The fitter round of 2026-0
 | `RATIO` / `SLACK` | 1.25 / 1/255 | `inkvec-trace/src/fast/bands.rs:54, 61` | a gradient is kept when its RMS residual is at most `RATIO` x the bands' plus `SLACK` | motivated |
 | `FLAT_ENOUGH` / `INVISIBLE` | 1.5/255 / 2/255 | `inkvec-trace/src/fast/bands.rs:56, 59` | two bands this well explained stay flat / a gradient this close is kept regardless | motivated |
 | `FastFit` defaults | `poly_tol` 0.5, `vertex_box` 0.5, `corner_tol` `CORNER_TOL`, `opt_tol` 0.2, `flat` 0.05 px | `inkvec-trace/src/fast/mod.rs:117-127` | the fitter's tolerances: polygon, vertex box, corner test (Potrace's `alphamax` as a distance), curve merge (Potrace's `opttolerance`), cubic-to-line | none |
-| `CORNER_TOL` | 0.1 px (0.25 until 2026-10-04) | `inkvec-trace/src/fast/mod.rs:115` | a vertex is a corner when its smoothing cubic misses the points by more than this and by more than twice what the polyline through it misses them by | measured (r2-fastq sweep, saturates by 0.05; gate 2026-10-04: fast-128ss dE00 −1.5 %, ratio −4.3 %, 512 px ratio −1.6 %) |
-| `BALANCED_TOL_SCALE` | 0.75 | `inkvec-trace/src/fast/mod.rs:141` | balanced mode's polygon, vertex-box and merge tolerances, as a fraction of Fast's (`FastFit::balanced`) | measured (r2-fastq Pareto front with the 4-iteration solve) |
+| `CORNER_TOL` | 0.1 px (0.25 until 2026-10-04) | `inkvec-trace/src/fast/mod.rs:117` | a vertex is a corner when its smoothing cubic misses the points by more than this and by more than twice what the polyline through it misses them by | measured (r2-fastq sweep, saturates by 0.05; gate 2026-10-04: fast-128ss dE00 −1.5 %, ratio −4.3 %, 512 px ratio −1.6 %) |
+| `BALANCED_TOL_SCALE` | 0.75 | `inkvec-trace/src/fast/mod.rs:143` | balanced mode's polygon, vertex-box and merge tolerances, as a fraction of Fast's (`FastFit::balanced`) | measured (r2-fastq Pareto front with the 4-iteration solve) |
 | `BALANCED_SOLVE_ITERS` | 8 | `inkvec-cli/src/fast.rs:88` | balanced mode's boundary-solve iteration cap, per independent part (steps accepted by the Moré–Thuente line search) | measured (gate sweep on the rewritten solve, caps 2 / 4 / 8 / 16: 128ss dE00 −29 / −36 / −38 / −40 %, ratio +6.6 / +3.0 / −0.2 / −2.0 %, engine 1.9 / 2.1 / 2.4 / 3.0x Fast; 4 on the solve of v0.2.5) |
 | `BALANCED_MAX_SIDE` | 1024 px | `inkvec-cli/src/fast.rs:66` | longest traced side up to which balanced adds its stages; above it, balanced is Fast byte for byte | measured (21 cases, cap 8: 1024 px median dE00 −25 %, 2048 px −14 % with +35 % parameters at 3.3x the engine time) |
 | `FAINT` / `GRADIENT_LOOSEN` / `MAX_LOOSEN` | 0.12 / 1.6 / 3.0 | `inkvec-trace/src/fast/mod.rs:262, 263, 265` | tolerances grow as `FAINT / contrast` up to `MAX_LOOSEN` on a faint boundary; a gradient face's boundary is fitted as if its contrast were at most `FAINT / GRADIENT_LOOSEN` | motivated |
@@ -572,8 +574,8 @@ those say so, and none of them can change the output. The fitter round of 2026-0
 | `PARALLEL_MIN` (polygon) | 2048 points | `inkvec-trace/src/fast/polygon.rs:502` | boundaries this long scan their anchors in parallel before the sequential relaxation | measured (phase-1 replay: none of 6,645 screen edges, 16 of 564 at 2048 px, which include the image frame and set the fit's wall time); schedule only |
 | `PARALLEL_CHUNK` | 128 anchors | `inkvec-trace/src/fast/polygon.rs:505` | anchors per parallel task (rayon `with_min_len`) | motivated (enough that a task outweighs its scheduling); schedule only |
 | `CORNER_COS` (`denoise`) | 0.64 (50 deg) | `inkvec-trace/src/fast/smooth.rs:277` | two-step turn above which the smoothing filter keeps a point as a corner | none |
-| `JOIN_MAX` | 0.5 px | `inkvec-trace/src/fast/smooth.rs:280` | largest distance a join is moved off its side's line towards the data | none |
-| `RIDGE` | 1e-3 | `inkvec-trace/src/fast/smooth.rs:169` | pull towards the polygon's own vertex in the constrained vertex placement | motivated (keeps parallel sides well posed) |
+| `JOIN_MAX` | 0.5 px | `inkvec-trace/src/fast/smooth.rs:281` | largest distance a join is moved off its side's line towards the data | none |
+| `RIDGE` | 1e-3 | `inkvec-trace/src/fast/smooth.rs:170` | pull towards the polygon's own vertex in the constrained vertex placement | motivated (keeps parallel sides well posed) |
 | `MAX_TURN` / `MAX_RUN` | 3.10 rad / 24 pieces | `inkvec-trace/src/fast/curve.rs:21, 24` | most a merge of two or more pieces may turn in total / longest run one merge may cover; a single piece is always its own cubic whatever it turns (since `3513beb`) | motivated |
 | turn-sign threshold (`optimise_run`) | 1e-6 rad | `inkvec-trace/src/fast/curve.rs:299` | a piece turning less than this counts as turning either way in the one-way test of a merge | none |
 | `TOL` (prims) | 0.3 px | `inkvec-trace/src/fast/prims.rs:20` | largest distance from any point to an accepted circle or ellipse; `2 * TOL` is the screen for the Kasa circle and Taubin's conic | none |

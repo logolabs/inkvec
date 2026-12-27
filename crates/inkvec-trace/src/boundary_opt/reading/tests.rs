@@ -133,3 +133,13 @@ fn a_tip_is_read_to_its_end() {
         }
     }
 }
+
+/// Between two shades of one shading the outline may be a pixel off; at an edge that can be seen it
+/// may not.
+#[test]
+fn only_a_seam_is_doubted() {
+    let levels = |d: f64| super::seam(&[d / 255.0, d / 255.0, d / 255.0, 0.0]);
+    assert_eq!((levels(0.0), levels(8.0)), (1.0, 1.0));
+    assert!((levels(16.0).sqrt() - 0.25).abs() < 1e-12);
+    assert!(levels(100.0).sqrt() < 0.007);
+}

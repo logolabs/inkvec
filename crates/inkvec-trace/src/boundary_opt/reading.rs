@@ -23,6 +23,7 @@
 use super::doubt::ends;
 use super::{Problem, Vars};
 use crate::codec_noise::{along as noise_along, CodecNoise};
+use crate::gradient::FillModel;
 use inkvec_core::Point;
 
 /// What the picture says of an edge in one pixel.
@@ -83,6 +84,8 @@ struct Passage {
     step: [f64; 4],
     /// How far off its polygon's area may be, squared.
     free: f64,
+    /// And what [`seam`] adds to its doubt, squared.
+    seam: f64,
 }
 
 /// Finds which side of an edge's polygon runs between two unknowns.
@@ -138,6 +141,10 @@ pub(super) fn read(
             .unwrap_or(noise[noise.len() - 1])
     };
 
+    let shaded = |f: u16| {
+        let fill = prob.face.get(f as usize);
+        fill.is_some_and(|m| !matches!(m, FillModel::Flat(_)))
+    };
     let mut here: Vec<Passage> = Vec::new();
     prob.visit_cut(band, |res, pieces| {
         here.clear();
@@ -164,6 +171,11 @@ pub(super) fn read(
                 mid: Point::new(0.5 * (pc.from.x + pc.to.x), 0.5 * (pc.from.y + pc.to.y)),
                 step,
                 free: 0.0,
+                seam: if shaded(pc.l) && shaded(pc.r) {
+                    seam(&step)
+                } else {
+                    0.0
+                },
             });
         }
         one_each(&mut here, vars);
@@ -174,7 +186,7 @@ pub(super) fn read(
             // Where the solve weighs all channels alike, this is what the noise moves it by.
             let square = p.step.iter().map(|d| d * d).sum::<f64>().max(1e-9);
             let by = codec.map_or(0.0, |_| noise_along(&noise, &p.step) / (square * square));
-            p.free = AREA * AREA + by.min(FAR * FAR);
+            p.free = AREA * AREA + by.min(FAR * FAR) + p.seam;
         }
         let Some(m) = inverse(&here, &noise) else {
             return;
@@ -182,7 +194,7 @@ pub(super) fn read(
         for p in &here {
             let by = times(&m, p.step).map(|v| p.free * v);
             let dot = |v: [f64; 4]| by.iter().zip(v).map(|(a, b)| a * b).sum::<f64>();
-            let open = p.free * (1.0 - dot(p.step)).max(0.0);
+            let open = p.free * (1.0 - dot(p.step)).max(0.0) + p.seam;
             out[p.edge].push(Reading {
                 side: (p.side, along(vars, pos, p.edge, p.side, p.mid)),
                 pixel: (p.mid.x.round() as i64, p.mid.y.round() as i64),
@@ -301,6 +313,22 @@ fn noise(prob: &Problem, band: &super::band::Band, scatter: f64) -> (Vec<f64>, N
         .collect();
     out.push(always);
     (out, near)
+}
+
+/// The step between two shadings, in each of red, green and blue, that says where they meet to a
+/// pixel.
+const SEAM: f64 = 8.0 / 255.0;
+
+/// How far off the area beside the seam of two shadings may be, squared, px⁴.
+///
+/// Where one shading of the artist's was cut into two gradients, they meet where their colours
+/// nearly do, and any line there would do as well. The picture says next to nothing of which it
+/// was; the label map's staircase did, and was drawn. The doubt is one pixel for a step of
+/// [`SEAM`] and falls with its square, to nothing where two shadings truly meet in an edge.
+fn seam(step: &[f64; 4]) -> f64 {
+    let square = step.iter().map(|d| d * d).sum::<f64>();
+    let off = 3.0 * SEAM * SEAM / square.max(3.0 * SEAM * SEAM);
+    off * off
 }
 
 /// Make one passage of the pieces of an edge in a pixel that follow one another, and of the two

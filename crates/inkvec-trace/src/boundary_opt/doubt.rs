@@ -107,8 +107,6 @@ struct Around {
 /// [`Around`] for every point of every edge of the map.
 pub(super) struct Seen {
     around: Vec<Vec<Around>>,
-    /// The pixels the solve looked at.
-    pub band: Option<super::band::Band>,
 }
 
 /// The two boundary points a piece lies between.
@@ -143,7 +141,6 @@ pub(super) fn look(prob: &mut Problem, vars: &Vars, pos: &[Point]) -> Seen {
     let of = |ids: &Vec<u32>| ids.iter().map(|&v| at[v as usize]).collect();
     Seen {
         around: vars.var.iter().map(of).collect(),
-        band: Some(band),
     }
 }
 

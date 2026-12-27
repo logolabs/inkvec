@@ -21,8 +21,12 @@ answer?
   error is spread over the cells of the group. An error that is the same everywhere is never lost.
   So where the gap is, is where the cells have to be told apart again.
 
-The fit runs on this: it merges cells where the outline is calm, searches, weighs the drawing on
-all cells, and splits the groups whose own part of the gap is worth a piece.
+The fit runs on this: it merges cells where the outline is calm, searches on what is left, and
+weighs the drawing it found on all cells, so every outline comes with both numbers. Its merged
+cells also keep what their pixels say together of one smooth piece through them, which is the
+second term of `merging_loses` for such pieces and brings the least cost closer to the most. That
+part is tested, not proved: of a corner inside a merged cell the term says too much, and the fit
+merges no cells that could hide a corner worth having.
 -/
 
 namespace Inkvec.Invert

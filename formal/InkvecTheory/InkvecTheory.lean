@@ -27,6 +27,10 @@ import InkvecTheory.Fit.Overhang
 import InkvecTheory.Fit.Envelope
 import InkvecTheory.Fit.Price
 import InkvecTheory.Fit.Joints
+import InkvecTheory.Invert.Zone
+import InkvecTheory.Invert.Merge
+import InkvecTheory.Invert.Search
+import InkvecTheory.Invert.Corner
 
 /-!
 # Inkvec theory: inverting box-filter rasterisation

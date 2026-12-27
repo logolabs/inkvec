@@ -885,3 +885,95 @@ fn borders(a: f64, b: f64, mut found: impl FnMut(f64)) {
         line += 1.0;
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::arc::{round, ArcRun};
+    use crate::piece::{CubicRun, LineRun};
+    use crate::price::Kind;
+    use crate::tests::{line, measured, polygon};
+
+    /// `Invert/Merge.lean`, `merged_le`, and that next to nothing is lost by it: over a whole
+    /// outline with noise on it, the best piece pays on the merged cells what it pays on all of
+    /// them. A curve that hid some of its noise there would be preferred to lines that do not.
+    #[test]
+    fn a_piece_pays_on_merged_cells_what_it_pays_on_all() {
+        let p = |x: f64, y: f64| Point::new(x, y);
+        let shapes = [
+            line(p(3.2, 7.1), p(118.4, 41.9)),
+            (
+                Kind::Round,
+                false,
+                false,
+                round(p(3.2, 7.1), p(98.4, 71.9), 0.7),
+            ),
+            (
+                Kind::Cubic,
+                false,
+                false,
+                [p(3.2, 7.1), p(52.0, 3.0), p(81.0, 66.0), p(119.4, 52.3)],
+            ),
+        ];
+        for (seed, shape) in shapes.into_iter().enumerate() {
+            let (all, noise) = measured(&[shape], false, (0.03, 0.03), seed as u64);
+            let few = all.only(&all.merged());
+            assert!(2 * few.n < all.n, "{} of {}", few.n, all.n);
+            let pays = |cells: &Cells| {
+                let misfit = match shape.0 {
+                    Kind::Line => {
+                        let mut run = LineRun::new(0);
+                        (0..cells.n).for_each(|_| _ = run.grow(cells));
+                        run.fit(cells).misfit
+                    }
+                    Kind::Round => {
+                        ArcRun::along(cells, 0, cells.last())
+                            .fit(cells)
+                            .unwrap()
+                            .misfit
+                    }
+                    Kind::Cubic => {
+                        let mut run = CubicRun::along(cells, 0, cells.last(), &shape.3);
+                        run.fit(cells, 1e3).unwrap().misfit
+                    }
+                };
+                misfit
+            };
+            let (whole, part) = (pays(&all), pays(&few));
+            assert!(
+                whole < noise + 0.1,
+                "{:?}: {whole} against {noise}",
+                shape.0
+            );
+            assert!(
+                (whole - part).abs() < 0.03 * whole,
+                "{:?}: {part} of {whole}",
+                shape.0
+            );
+        }
+    }
+
+    /// The tip of a wedge turns inside its cell, whatever the noise, and nothing but a corner does.
+    #[test]
+    fn noise_is_not_taken_for_a_corner() {
+        let wedge = polygon(&[(5.3, 6.1), (45.2, 14.8), (6.9, 22.4)]);
+        for seed in 0..8 {
+            let (cells, _) = measured(&wedge, true, (0.05, 0.05), seed);
+            let near = |i: usize, k: usize| cells.cuts[i].at.dist(wedge[k].3[0]) < 5.0;
+            let sharp: Vec<usize> = (0..cells.n).filter(|&i| cells.sharp[i]).collect();
+            assert!(sharp.iter().any(|&i| near(i, 1)), "{seed}");
+            assert!(sharp.iter().all(|&i| (0..3).any(|k| near(i, k))), "{seed}");
+        }
+    }
+    /// Where the border between two rows of pixels runs up into a tip, its two sides are cut apart
+    /// a pixel at a time, a tenth of a pixel from each other. Next to the end they are one cell.
+    #[test]
+    fn the_two_sides_of_a_tip_are_one_cell() {
+        let leaf = polygon(&[(4.2, 11.1), (45.3, 14.5), (4.2, 17.9)]);
+        let (cells, _) = measured(&leaf, true, (0.01, 0.01), 0);
+        let tip = leaf[1].3[0];
+        let near = cells.cuts[..cells.n].iter().map(|c| c.at.dist(tip));
+        let near = near.fold(f64::INFINITY, f64::min);
+        assert!((1.0..3.0).contains(&near), "{near}");
+    }
+}

@@ -59,6 +59,10 @@ pub(crate) const PAD: usize = 2;
 /// colour by up to a dozen levels beside a shape.
 const SAME: f32 = 16.0 / 255.0;
 
+/// A point of an outline this close to the picture's border is on it, px: where the art is cut off is
+/// known, and a side of it that is only a pixel or two long is not measured any better.
+const ON: f64 = 0.05;
+
 /// The pixel to continue `img` with past its border, when art reaches the border and what is
 /// round it is known: clear when the raster has transparency anywhere, else its page's
 /// colour ([`page`]). `None` leaves the raster as it is.
@@ -141,7 +145,8 @@ pub(crate) fn pad(img: &Rgba, ground: [f32; 4]) -> Rgba {
 ///
 /// * `<path d>`: the coordinates of every absolute command (`M L T` pairs, `H` x, `V` y,
 ///   `C S Q` control and end points, `A`'s end point but not its radii, rotation or flags);
-///   relative commands move nothing, except a path's first `m`, which is absolute;
+///   relative commands move nothing, except a path's first `m`, which is absolute; what then is
+///   within [`ON`] of the original canvas's edge is put on it;
 /// * `<rect x y>`, `<circle cx cy>`, `<ellipse cx cy>`, `<line x1 y1 x2 y2>`, and an
 ///   ellipse's `transform="rotate(a cx cy)"` centre;
 /// * `<linearGradient x1 y1 x2 y2>` and `<radialGradient cx cy fx fy>` in
@@ -213,7 +218,7 @@ pub(crate) fn crop(svg: &str, w: usize, h: usize) -> Option<String> {
                 }
             }
             "path" | "rect" | "circle" | "ellipse" | "line" if in_defs > 0 => None,
-            "path" => shift_path(tag, p),
+            "path" => shift_path(tag, p, [w, h]),
             "rect" => no_transform(tag)
                 .and_then(|t| shift_attrs(&t, &["x", "y"], p))
                 .map(|t| page_rect(t, w, h)),
@@ -361,28 +366,43 @@ fn prepend_translate(list: &str, p: f64) -> Option<String> {
 
 /// A `<path>` with every absolute coordinate of its `d` moved by `−p` (see [`crop`]), or
 /// `None` when it has a `transform` or its data does not parse.
-fn shift_path(tag: &str, p: f64) -> Option<String> {
+fn shift_path(tag: &str, p: f64, size: [usize; 2]) -> Option<String> {
     if attr(tag, "transform").is_some() {
         return None;
     }
     let Some((d, range)) = attr(tag, "d") else {
         return Some(tag.to_string());
     };
-    let moved = shift_path_data(d, p)?;
+    let moved = shift_path_data(d, p, size)?;
     let mut t = tag.to_string();
     t.replace_range(range, &moved);
     Some(t)
 }
 
-/// Path data with every absolute coordinate moved by `−p`; separators and the numbers that
-/// do not move are copied as they were.
+/// A coordinate moved by `−p` ([`shift_number`]), and onto the edge of a canvas `size` px long if it
+/// is within [`ON`] of it.
+fn shift_onto(text: &str, p: f64, size: usize) -> Option<String> {
+    let moved = shift_number(text, p)?;
+    let (v, decimals) = (
+        moved.parse::<f64>().ok()?,
+        moved.split_once('.').map_or(0, |(_, f)| f.len()),
+    );
+    let edge = [-0.5, size as f64 - 0.5]
+        .into_iter()
+        .find(|e| (v - e).abs() < ON && decimals > 0);
+    Some(edge.map_or(moved, |e| format!("{e:.decimals$}")))
+}
+
+/// Path data with every absolute coordinate moved by `−p`, and onto the edges of a canvas of `size`
+/// (width, height) where it is as good as there; separators and the numbers that do not move are
+/// copied as they were.
 ///
 /// A token is a command letter or a number (`-?digits[.digits][e±digits]`); a command's
 /// numbers are taken in groups of its argument count (a command letter may be followed by
 /// several groups), and within a group the positions holding an x or a y are moved. A
 /// number that does not fit its command's grammar (an incomplete group, a number before
 /// any command) makes the whole data refused.
-fn shift_path_data(d: &str, p: f64) -> Option<String> {
+fn shift_path_data(d: &str, p: f64, size: [usize; 2]) -> Option<String> {
     // Per command: the argument count, and for each argument 0 (not a coordinate), 1 (x)
     // or 2 (y).
     fn shape(c: char) -> Option<&'static [u8]> {
@@ -462,7 +482,7 @@ fn shift_path_data(d: &str, p: f64) -> Option<String> {
         // in its first group (absolute by definition).
         let absolute = k.is_ascii_uppercase() || (first_m_abs && group == 0);
         if role != 0 && absolute {
-            out.push_str(&shift_number(tok, p)?);
+            out.push_str(&shift_onto(tok, p, size[usize::from(role) - 1])?);
         } else {
             out.push_str(tok);
         }

@@ -140,13 +140,33 @@ fn every_emitted_form_moves_by_minus_pad() {
 #[test]
 fn relative_commands_keep_their_deltas_but_a_leading_m_moves() {
     assert_eq!(
-        shift_path_data("m5,6l1,1c1,2 3,4 5,6z", 2.0).unwrap(),
+        shift_path_data("m5,6l1,1c1,2 3,4 5,6z", 2.0, [20, 20]).unwrap(),
         "m3,4l1,1c1,2 3,4 5,6z"
     );
     // Several pairs after one M are linetos, all absolute.
-    assert_eq!(shift_path_data("M5,6 7,8", 2.0).unwrap(), "M3,4 5,6");
+    assert_eq!(
+        shift_path_data("M5,6 7,8", 2.0, [20, 20]).unwrap(),
+        "M3,4 5,6"
+    );
     // After the first pair, a relative m's further pairs are relative linetos.
-    assert_eq!(shift_path_data("m5,6 7,8", 2.0).unwrap(), "m3,4 7,8");
+    assert_eq!(
+        shift_path_data("m5,6 7,8", 2.0, [20, 20]).unwrap(),
+        "m3,4 7,8"
+    );
+}
+
+#[test]
+fn what_is_as_good_as_on_the_edge_goes_on_it() {
+    // A canvas of 12 by 10: its edges are at -0.5, 11.5 and 9.5.
+    assert_eq!(
+        shift_path_data(
+            "M1.53,11.46L13.52,1.44A9.53,9.53 0 0 1 11.50,1.48",
+            2.0,
+            [12, 10]
+        )
+        .unwrap(),
+        "M-0.50,9.50L11.50,-0.56A9.53,9.53 0 0 1 9.50,-0.50"
+    );
 }
 
 #[test]

@@ -687,21 +687,20 @@ pub(crate) fn settle(
     (rgb, face, alpha): (&[[f32; 3]], &[FillModel], Option<(&[f32], &[f32])>),
     codec: Option<&crate::CodecNoise>,
 ) -> Vec<Solved> {
-    let Some((seen, band)) = solved.and_then(|r| {
-        let mut seen = r.seen.take()?;
-        let band = seen.band.take()?;
-        Some((seen, band))
-    }) else {
+    let Some(seen) = solved.and_then(|r| r.seen.take()) else {
         return Vec::new();
     };
     let scatter = doubt::jitter(map, &seen);
     let readings = {
         let vars = build_vars(map);
+        // The pixels around the boundary where it is now: a sharp tip has moved up to a pixel on
+        // from where the solve began, and what is left of it shows in the pixel after that.
         let mut prob = Problem::new(&*map, &vars, rgb, face, alpha);
-        prob.band = Some(band);
-        prob.bucket_band(&vars.start);
-        let band = prob.band.take().expect("just set");
-        reading::read(&prob, &band, &vars, &vars.start, scatter, codec)
+        band::setup_pixels(&mut prob);
+        match prob.band.take() {
+            Some(band) => reading::read(&prob, &band, &vars, &vars.start, scatter, codec),
+            None => vec![Vec::new(); map.edges.len()],
+        }
     };
     let solved = (map.edges.iter().zip(readings))
         .map(|(e, readings)| Solved {

@@ -12,9 +12,10 @@ use rayon::prelude::*;
 use std::collections::{BTreeMap, HashMap};
 use std::f64::consts::PI;
 
-/// Whether the boundaries are drawn from their areas.
+/// Whether the boundaries are drawn from their areas. Without, they are drawn by the curve program
+/// over their points (`inkvec_fit::multimodel`).
 pub(crate) fn wanted() -> bool {
-    inkvec_core::env::flag("INKVEC_AREAS")
+    inkvec_core::env::switch("INKVEC_AREAS", true)
 }
 
 /// How far off the solve may have put a junction, px. It only knows the mixture of three colours
@@ -752,3 +753,7 @@ fn arc(from: Point, end: Point, half: f64, out: &mut Vec<Segment>) {
 /// from its circle by less than a thousandth of the radius, and of the arcs that artists write one
 /// in fifty turns further.
 const MOST: f64 = 0.96;
+
+#[cfg(test)]
+#[path = "areas_tests.rs"]
+mod tests;

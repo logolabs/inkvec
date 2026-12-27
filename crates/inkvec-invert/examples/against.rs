@@ -7,10 +7,8 @@
 //! `artist M` and M lines `line x0 y0 x1 y1 x2 y2 x3 y3`.
 use inkvec_core::{Point, Vec2};
 use inkvec_invert::arc::{round, MOST};
-use inkvec_invert::curve::Poly;
-use inkvec_invert::hang::Lay;
 use inkvec_invert::price::Kind;
-use inkvec_invert::search::{along, cheapest, Close, Joint, Piece};
+use inkvec_invert::search::{along, cheapest, Close};
 use inkvec_invert::solve::{self, Whole};
 use inkvec_invert::{draw, Cells, Prices, Reading, Segment};
 
@@ -137,62 +135,20 @@ fn cost(
 ) -> Option<(f64, f64)> {
     let s = whole_lines(shapes);
     let n = s.len();
-    let found: Vec<Piece> = (0..n)
+    let pieces: Vec<_> = (0..n)
         .map(|k| {
             let before = &s[(k + n - 1) % n];
             let (line, p) = s[k];
-            let joint = if turn(&before.1, &p).abs() < smooth && !(before.0 && line) {
-                Joint::Smooth
-            } else {
-                Joint::Corner
-            };
+            let smooth = turn(&before.1, &p).abs() < smooth && !(before.0 && line);
             let kind = match kind(line, &p) {
                 Kind::Round if !arcs => Kind::Cubic,
                 k => k,
             };
-            Piece {
-                kind,
-                joint,
-                level: aslant(p[1] - p[0]) < axis && (line || !before.0 && joint == Joint::Smooth),
-                axis: axis_of(p[1] - p[0]),
-                paid: [0.0; 2],
-                a: 0,
-                b: 0,
-                shape: p,
-            }
+            let level = aslant(p[1] - p[0]) < axis && (line || !before.0 && smooth);
+            (kind, smooth, level, p)
         })
         .collect();
-    let corner = found[0].joint == Joint::Corner;
-    let near: Vec<(usize, f64, Point)> = s
-        .iter()
-        .enumerate()
-        .flat_map(|(k, x)| {
-            let poly = Poly::cubic(&x.1);
-            let m = 64 + (12.0 * x.1[0].dist(x.1[3])) as usize;
-            (0..=m).map(move |i| {
-                let t = i as f64 / m as f64;
-                (k, t, poly.at(t))
-            })
-        })
-        .collect();
-    let crossings: Vec<(usize, f64)> = (0..=cells.n)
-        .map(|i| {
-            let at = cells.cuts[i].at;
-            let best = near
-                .iter()
-                .min_by(|a, b| a.2.dist(at).total_cmp(&b.2.dist(at)))
-                .unwrap();
-            (best.0, best.1)
-        })
-        .collect();
-    let lay = Lay {
-        first: 0,
-        last: cells.n,
-        closed: true,
-        corner,
-        ends: None,
-    };
-    let mut whole = Whole::new(&found, &cells, &lay);
+    let (mut whole, lay, crossings) = Whole::given(&pieces, cells);
     let best = solve::settle(&mut whole, cells, &lay, &crossings)?;
     Some((prices.of(&whole.shapes(), true), best.cost))
 }
@@ -250,11 +206,6 @@ fn read(text: &str) -> Vec<Outline> {
         });
     }
     out
-}
-
-/// The axis nearest to a direction, radians.
-fn axis_of(d: Vec2) -> f64 {
-    (d.y.atan2(d.x) / std::f64::consts::FRAC_PI_2).round() * std::f64::consts::FRAC_PI_2
 }
 
 fn main() {

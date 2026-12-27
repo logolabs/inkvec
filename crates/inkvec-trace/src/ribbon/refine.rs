@@ -288,7 +288,8 @@ impl Model {
                 large,
                 sweep,
             } => match r {
-                Some(i) => Segment::circular_arc(t[i], large, sweep, pt(t, end)),
+                // The solve may cross over to a radius below zero; an arc has none.
+                Some(i) => Segment::circular_arc(t[i].abs(), large, sweep, pt(t, end)),
                 None => Segment::Arc {
                     rx,
                     ry,

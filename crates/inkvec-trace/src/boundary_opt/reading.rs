@@ -8,11 +8,11 @@
 //! of many ways to share it out.
 //!
 //! So the picture is read once more against the final polygons. In a pixel with the edges `i`,
-//! across which the colour steps by `sᵢ`, whose polygons are off by areas `aᵢ` of doubt [`AREA`],
-//! the colour is off by `Σ aᵢ·sᵢ` and by a noise of covariance `N`. What that says of the areas is
+//! across which the colour steps by `sᵢ`, whose polygons are off by areas `aᵢ` of variance `fᵢ`
+//! ([`AREA`] squared, and more where the noise of a JPEG has moved the solve), the colour is off by
+//! `Σ aᵢ·sᵢ` and by a noise of covariance `N`. What that says of the areas is
 //!
-//! `aᵢ = AREA²·sᵢ·M⁻¹·off`, to within `AREA²·(1 − AREA²·sᵢ·M⁻¹·sᵢ)`, with
-//! `M = AREA²·Σ sᵢ·sᵢᵀ + N`.
+//! `aᵢ = fᵢ·sᵢ·M⁻¹·off`, to within `fᵢ·(1 − fᵢ·sᵢ·M⁻¹·sᵢ)`, with `M = Σ fᵢ·sᵢ·sᵢᵀ + N`.
 //!
 //! Where one edge steps from black to white that is the area to a thousandth of a pixel. Where two
 //! sides of a hairline share the pixel it is what they have together, and next to nothing of
@@ -194,7 +194,7 @@ pub(super) fn read(
                     side: (side, along(vars, pos, edge, side, at)),
                     pixel: (pixel.0 as i64, pixel.1 as i64),
                     area,
-                    doubt,
+                    doubt: (least * least + doubt * doubt).sqrt(),
                 });
             }
         }
@@ -415,9 +415,9 @@ fn tip(
             if best.as_ref().is_some_and(|b| b.0 <= far) {
                 continue;
             }
-            // The way round it goes with the pixel on the one side or the other.
-            let left = d.cross(centre - at) > 0.0;
-            let area = if left { -area } else { area };
+            // The edge is off towards the face that the pixel is in. (Not towards the side of
+            // this piece that the pixel lies on: past the end of a tip that can be either.)
+            let area = if pc.r == face { -area } else { area };
             best = Some((far, (pc.edge as usize, ends(pc), at, area, doubt)));
         }
     }
@@ -442,3 +442,6 @@ fn around(x: usize, y: usize, w: usize, h: usize) -> impl Iterator<Item = (usize
         inside.then_some((cx as usize, cy as usize))
     })
 }
+
+#[cfg(test)]
+mod tests;

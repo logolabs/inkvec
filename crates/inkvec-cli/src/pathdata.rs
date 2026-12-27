@@ -52,10 +52,11 @@ pub(crate) fn emit_decimals(_precision: f64) -> usize {
 
 /// Writes an arc that starts at `from`, `between` its two flags.
 ///
-/// The radius of a circle's arc gets as many decimals as it needs for the arc to rise as far
-/// above its chord as it should, to within the grid everything else is written on. Near half a
-/// turn that is more than the others need: an arc of 16 px whose radius is 0.005 px more than
-/// half its chord rises 0.4 px less than a semicircle does.
+/// The radius of a circle's arc is the one with which the arc rises as far above its chord as it
+/// should, the chord being the one that is written, and it gets as many decimals as that takes, to
+/// within the grid everything else is written on. Near half a turn that is more than the others
+/// need: an arc of 16 px whose radius is 0.005 px more than half its chord rises 0.4 px less than
+/// a semicircle does.
 fn fmt_arc(from: Point, arc: &Segment, decimals: usize, between: char, d: &mut String) {
     let Segment::Arc {
         rx,
@@ -68,6 +69,8 @@ fn fmt_arc(from: Point, arc: &Segment, decimals: usize, between: char, d: &mut S
     else {
         return;
     };
+    // A reader drops the sign of a radius.
+    let (rx, ry) = (rx.abs(), ry.abs());
     let write = |v: f64| format!("{v:.decimals$}");
     let (x, y) = (write(end.x), write(end.y));
     let radii = if arc.is_circular() {
@@ -80,11 +83,12 @@ fn fmt_arc(from: Point, arc: &Segment, decimals: usize, between: char, d: &mut S
         };
         let (want, chord) = (rise(rx, from.dist(end)), read(from).dist(read(end)));
         let grid = 10f64.powi(-(decimals as i32));
-        let r = (decimals..decimals + 4)
-            .flat_map(|n| {
-                let less = (rx * 10f64.powi(n as i32)).floor() / 10f64.powi(n as i32);
-                [format!("{rx:.n$}"), format!("{less:.n$}")]
-            })
+        let exact = (want * want + 0.25 * chord * chord) / (2.0 * want);
+        let r = std::iter::once(write(rx))
+            .chain((decimals..decimals + 4).flat_map(|n| {
+                let less = (exact * 10f64.powi(n as i32)).floor() / 10f64.powi(n as i32);
+                [format!("{exact:.n$}"), format!("{less:.n$}")]
+            }))
             .find(|r| (rise(value(r), chord) - want).abs() < grid)
             .unwrap_or_else(|| write(rx));
         format!("{r},{r}")
@@ -373,6 +377,46 @@ mod tests {
             line((4.0, 4.0), (0.0, 0.0)),
         ];
         (vec![(0, false), (1, true), (2, false)], fitted)
+    }
+
+    /// Half a turn, all but a few thousandths of a pixel: how high an arc rises over its chord hangs
+    /// on digits of its radius that nothing else needs.
+    #[test]
+    fn an_arc_rises_as_high_as_drawn_when_read_back() {
+        for (radius, large_arc) in [(16.0, true), (16.0, false), (7.004, false), (90.0, true)] {
+            for (short, sign) in [
+                (0.0, 1.0),
+                (4e-4, 1.0),
+                (3e-3, 1.0),
+                (0.02, -1.0),
+                (3.0, -1.0),
+            ] {
+                let chord: f64 = 2.0 * (radius - short);
+                let (from, end) = (Point::new(3.25, 4.0), Point::new(3.25 + chord, 4.0));
+                let arc = Segment::Arc {
+                    // A reader drops the sign.
+                    rx: sign * radius,
+                    ry: sign * radius,
+                    phi: 0.0,
+                    large_arc,
+                    sweep: true,
+                    end,
+                };
+                let mut d = String::new();
+                fmt_arc(from, &arc, 2, ' ', &mut d);
+                let read = |s: &str| s.parse::<f64>().unwrap();
+                let r = read(d[1..].split(',').next().unwrap());
+                let x = read(d.rsplit(' ').next().unwrap().split(',').next().unwrap());
+                let rise = |r: f64, chord: f64| {
+                    let up = (r * r - 0.25 * chord * chord).max(0.0).sqrt();
+                    r.max(0.5 * chord) + if large_arc { up } else { -up }
+                };
+                let off = rise(r, x - 3.25) - rise(radius, chord);
+                assert!(off.abs() <= 0.0101, "{d} for {radius} over {chord}: {off}");
+                // And no more digits than that takes.
+                assert!(short < 3.0 || d.contains(&format!("A{radius:.2},")), "{d}");
+            }
+        }
     }
 
     #[test]

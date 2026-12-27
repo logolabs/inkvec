@@ -14,7 +14,7 @@ use crate::hang::{Crossing, Lay};
 use crate::meet::{outside, straight, turn};
 use crate::piece::turns;
 use crate::price::Kind;
-use crate::search::Piece;
+use crate::search::{Joint, Piece};
 use inkvec_core::math::DetMath;
 use inkvec_core::{Point, Vec2};
 
@@ -254,6 +254,58 @@ impl Whole {
             }
         }
         out
+    }
+
+    /// A closed drawing that is given, its pieces as [`Whole::shapes`] has them, how it lies on the
+    /// cells of an outline, and where it passes each cut.
+    pub fn given(
+        pieces: &[(Kind, bool, bool, [Point; 4])],
+        cells: &Cells,
+    ) -> (Self, Lay, Vec<Crossing>) {
+        let found: Vec<Piece> = pieces
+            .iter()
+            .map(|&(kind, smooth, level, shape)| {
+                let out = shape[1] - shape[0];
+                let quarter = std::f64::consts::FRAC_PI_2;
+                Piece {
+                    kind,
+                    joint: if smooth { Joint::Smooth } else { Joint::Corner },
+                    level,
+                    axis: (out.y.det_atan2(out.x) / quarter).round() * quarter,
+                    paid: [0.0; 2],
+                    a: 0,
+                    b: 0,
+                    shape,
+                }
+            })
+            .collect();
+        let lay = Lay {
+            first: 0,
+            last: cells.n,
+            closed: true,
+            corner: !pieces[0].1,
+            ends: None,
+        };
+        let near: Vec<(Crossing, Point)> = pieces
+            .iter()
+            .enumerate()
+            .flat_map(|(k, x)| {
+                let poly = Poly::cubic(&x.3);
+                let steps = 64 + (12.0 * x.3[0].dist(x.3[3])) as usize;
+                (0..=steps).map(move |i| {
+                    let t = i as f64 / steps as f64;
+                    ((k, t), poly.at(t))
+                })
+            })
+            .collect();
+        let crossings = (0..=cells.n)
+            .filter_map(|i| {
+                let far = |x: &(Crossing, Point)| x.1.dist(cells.cuts[i].at);
+                near.iter().min_by(|a, b| far(a).total_cmp(&far(b)))
+            })
+            .map(|x| x.0)
+            .collect();
+        (Self::new(&found, cells, &lay), lay, crossings)
     }
 
     /// Give the two ends of a line that runs along an axis one height, or let it be if its
@@ -828,18 +880,26 @@ pub fn settle(whole: &mut Whole, cells: &Cells, lay: &Lay, crossings: &[Crossing
     for grip in &GRIPS[..2] {
         crossings = descend(whole, cells, all, crossings, grip)?.crossings;
     }
-    // A piece that has shrunk to nothing has no direction, and only keeps its neighbours apart.
-    while let Some((less, there)) = whole
-        .vanished(GONE)
-        .and_then(|k| whole.without(k, &crossings))
-    {
-        *whole = less;
-        crossings = descend(whole, cells, all, there, &GRIPS[1])?.crossings;
+    loop {
+        // A piece that has shrunk to nothing has no direction, and only keeps its neighbours
+        // apart. Some do so only once the drawing is held to its areas exactly.
+        while let Some((less, there)) = whole
+            .vanished(GONE)
+            .and_then(|k| whole.without(k, &crossings))
+        {
+            *whole = less;
+            crossings = descend(whole, cells, all, there, &GRIPS[1])?.crossings;
+        }
+        if whole.let_go(BENT) {
+            crossings = descend(whole, cells, all, crossings, &GRIPS[1])?.crossings;
+        }
+        let paid = descend(whole, cells, all, crossings, &GRIPS[2])?;
+        let more = whole.vanished(GONE);
+        if more.is_none_or(|k| whole.without(k, &paid.crossings).is_none()) {
+            return Some(paid);
+        }
+        crossings = paid.crossings;
     }
-    if whole.let_go(BENT) {
-        crossings = descend(whole, cells, all, crossings, &GRIPS[1])?.crossings;
-    }
-    descend(whole, cells, all, crossings, &GRIPS[2])
 }
 
 /// Solve a drawing again with its two ends held.
@@ -1373,5 +1433,124 @@ impl Factor {
                 g[k] -= a[i][k - from[i]] * x;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tests::{exact, line};
+
+    /// Every equation answers to every unknown as it says it does.
+    #[test]
+    fn the_equations_are_the_derivatives() {
+        // A level line, an arc and a cubic that carry on smoothly, a corner, a cubic between two
+        // corners, a line, and an arc that comes back to the start smoothly.
+        let p = |x: f64, y: f64| Point::new(x, y);
+        let drawing = [
+            (Kind::Line, true, true, straight(p(8.2, 5.4), p(19.7, 5.4))),
+            (
+                Kind::Round,
+                true,
+                false,
+                round(p(19.7, 5.4), p(27.1, 10.2), 0.55),
+            ),
+            (
+                Kind::Cubic,
+                true,
+                false,
+                [p(27.1, 10.2), p(29.0, 14.0), p(31.0, 20.0), p(26.4, 24.3)],
+            ),
+            (
+                Kind::Cubic,
+                false,
+                false,
+                [p(26.4, 24.3), p(21.0, 22.0), p(18.0, 27.0), p(12.6, 26.1)],
+            ),
+            line(p(12.6, 26.1), p(4.1, 11.3)),
+            (
+                Kind::Round,
+                false,
+                false,
+                round(p(4.1, 11.3), p(8.2, 5.4), 0.62),
+            ),
+        ];
+        let cells = exact(&drawing);
+        let (whole, lay, crossings) = Whole::given(&drawing, &cells);
+        let at = |w: &Whole| {
+            let mut there = w.on_parts(&crossings);
+            equations(w, &cells, lay.first, lay.last, &mut there, &GRIPS[1]).expect("a drawing")
+        };
+        let (_, rows, places) = at(&whole);
+        assert!(places.count > 15);
+        // The areas and the joins; what is merely expected of a piece takes its chord as given.
+        let held = cells.n + joins(&whole, &places, &GRIPS[1]).len();
+        assert_eq!(held, cells.n + 3);
+        let h = 1e-5;
+        for i in 0..places.count {
+            let step: Vec<f64> = (0..places.count)
+                .map(|j| f64::from(u8::from(i == j)))
+                .collect();
+            let (ahead, behind) = (
+                at(&whole.moved(&places, &step, -h)).1,
+                at(&whole.moved(&places, &step, h)).1,
+            );
+            for (k, row) in rows.iter().enumerate().take(held) {
+                let said: f64 = row.of.iter().filter(|x| x.0 == i).map(|x| x.1).sum();
+                let real = (ahead[k].off - behind[k].off) / (2.0 * h);
+                assert!(
+                    (said - real).abs() < 1e-3 * (1.0 + real.abs()),
+                    "unknown {i}, equation {k} of {}: {said} is {real}",
+                    cells.n
+                );
+            }
+        }
+    }
+
+    /// Of a joint that is said to be smooth where the outline has a corner. Held smooth it would
+    /// hold the whole drawing off its areas.
+    #[test]
+    fn a_joint_that_cannot_be_smooth_becomes_a_corner() {
+        let (a, b) = (Point::new(6.3, 8.1), Point::new(27.9, 8.1));
+        let bow = |smooth| {
+            [
+                (Kind::Line, smooth, false, straight(a, b)),
+                (Kind::Round, smooth, false, round(b, a, 0.6)),
+            ]
+        };
+        let cells = exact(&bow(false));
+        let (mut whole, lay, crossings) = Whole::given(&bow(true), &cells);
+        let paid = settle(&mut whole, &cells, &lay, &crossings).expect("a drawing");
+        assert!(paid.cost < 1.0, "{}", paid.cost);
+        assert!(whole.nodes.iter().all(|n| !n.smooth));
+    }
+
+    /// Of an arc that the search put where a curve and a line meet in a plain corner.
+    #[test]
+    fn a_piece_that_shrinks_to_nothing_leaves_a_corner() {
+        let (a, c, b) = (
+            Point::new(5.2, 6.1),
+            Point::new(30.4, 9.3),
+            Point::new(17.6, 28.8),
+        );
+        let bow = [a, Point::new(13.0, 1.0), Point::new(22.0, 3.0), c];
+        let truth = [(Kind::Cubic, false, false, bow), line(c, b), line(b, a)];
+        let cells = exact(&truth);
+        // The arc turns by as much as the corner, half a pixel before and after it.
+        let (u, v) = (unit(c - bow[2]).0, unit(b - c).0);
+        let from = Point::new(c.x - 0.5 * u.x, c.y - 0.5 * u.y);
+        let to = Point::new(c.x + 0.5 * v.x, c.y + 0.5 * v.y);
+        let half = 0.5 * u.cross(v).det_atan2(u.dot(v));
+        let drawing = [
+            (Kind::Cubic, false, false, [a, bow[1], bow[2], from]),
+            (Kind::Round, true, false, round(from, to, half)),
+            (Kind::Line, true, false, straight(to, b)),
+            truth[2],
+        ];
+        let (mut whole, lay, crossings) = Whole::given(&drawing, &cells);
+        let paid = settle(&mut whole, &cells, &lay, &crossings).expect("a drawing");
+        assert_eq!(whole.pieces.len(), 3);
+        assert!(paid.cost < 1.0, "{}", paid.cost);
+        assert!(whole.nodes.iter().any(|n| n.at.dist(c) < 0.02));
     }
 }

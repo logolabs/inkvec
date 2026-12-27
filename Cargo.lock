@@ -4293,6 +4293,7 @@ dependencies = [
  "image",
  "inkvec-core",
  "inkvec-fit",
+ "inkvec-invert",
  "inkvec-verified",
  "moxcms 0.9.2",
  "rayon",

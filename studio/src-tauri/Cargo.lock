@@ -2162,6 +2162,7 @@ dependencies = [
  "inkvec-invert",
  "inkvec-restore",
  "inkvec-sr",
+ "inkvec-subpixel",
  "inkvec-svgmin",
  "inkvec-trace",
  "inkvec-verified",
@@ -2285,6 +2286,14 @@ dependencies = [
  "serde_json",
  "wasm-bindgen",
  "wasm-bindgen-rayon",
+]
+
+[[package]]
+name = "inkvec-subpixel"
+version = "0.3.6"
+dependencies = [
+ "inkvec-core",
+ "rayon",
 ]
 
 [[package]]

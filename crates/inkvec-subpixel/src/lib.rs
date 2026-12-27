@@ -15,8 +15,8 @@
 //! tracer calls it. It is ordinary arithmetic in a fixed order, with no runtime and no
 //! download, so the same picture gives the same drawing on every machine.
 //!
-//! The network is residual: one 5 by 5 convolution, then [`LAYERS`] of 3 by 3 that add to
-//! what they are given, [`WIDTH`] channels wide, and one 1 by 1 that gives the scores.
+//! The network is residual: one 5 by 5 convolution, then `LAYERS` of 3 by 3 that add to
+//! what they are given, `WIDTH` channels wide, and one 1 by 1 that gives the scores.
 //! `bench/subpixel_net/` trains it, writes `weights.bin` and says on which drawings.
 //!
 //! Inspired by: C. Dong et al., "Learning a Deep Convolutional Network for Image
@@ -73,9 +73,9 @@ impl<const OUT: usize> Layer<OUT> {
         let (scale, bias) = (numbers(from), numbers(from));
         let (bytes, rest) = from.split_at(n * OUT);
         *from = rest;
-        let row = |b: &[u8]| std::array::from_fn(|o| f32::from(b[o] as i8) * scale[o]);
+        let row = |b: &[u8; OUT]| std::array::from_fn(|o| f32::from(b[o] as i8) * scale[o]);
         Self {
-            weights: bytes.chunks_exact(OUT).map(row).collect(),
+            weights: bytes.as_chunks().0.iter().map(row).collect(),
             bias,
         }
     }
@@ -195,7 +195,7 @@ impl<const OUT: usize> Layer<OUT> {
     /// What the layer makes of the square around `p`, `r` pixels to every side.
     fn at<const IN: usize>(&self, from: &[[f32; IN]], w: usize, p: usize, r: usize) -> [f32; OUT] {
         let mut out = self.bias;
-        let mut weights = self.weights.chunks_exact(IN);
+        let mut weights = self.weights.as_chunks::<IN>().0.iter();
         for y in 0..=2 * r {
             for x in 0..=2 * r {
                 let from = &from[p + y * w + x - r * w - r];

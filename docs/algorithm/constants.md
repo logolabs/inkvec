@@ -130,6 +130,7 @@ stage's own reference document — this table only summarizes. Paths are relativ
 | `SPREAD_SAMPLES` | 8192 | `inkvec-trace/src/color/distinct.rs:196-198` | most pixels the spread's median is taken over | motivated |
 | `CLEAR_INK_ALPHA` | 0.02 | `inkvec-trace/src/native.rs:376-377` | opacity at or below which a native ink is the clear ground: not counted against `max_colors`, does not use up the rarity exemption | none |
 | `LEVEL_GAP` / `LEVEL_SPREAD` / `MIN_SHARE` / `CLEAR` (`split_alpha_inks`) | 0.15 / 0.06 / 0.02 / 0.05 | `inkvec-trace/src/color.rs:1006-1012` | how opacity levels of one ink are cut, kept and snapped to clear (inks with at least 16 pixels, `color.rs:1028`) | motivated |
+| `ONE_COLOUR` | 0.1 | `inkvec-trace/src/color.rs:282` | share of a thin blend's pixels that must show one colour for it to be an ink | measured (470 candidates on half the corpus at 128 px) |
 
 ## 04 — Regions ([04-regions.md](04-regions.md))
 
@@ -236,6 +237,40 @@ to the upstream saddle merge; the two sizes after it choose only speed, never th
 | `SADDLE_SIGMAS` (research build) | 3.0 | `inkvec-trace/src/regions.rs:44` | see 04-regions.md; reused unmodified here | motivated |
 | `DIGIT` (`radix_sort_by_node`) | 11 bits (2,048 buckets) | `inkvec-trace/src/planar/cracks.rs:185` | digit width of the incidence radix sort; three passes at 2048 px | motivated (16 KiB of counters stay in L1 cache) |
 | `LANES` (`RowRuns::new`) | 16 labels | `inkvec-trace/src/planar/runs.rs:84` | how many labels a run is extended by at once | motivated (two 128-bit compares on x86-64) |
+
+### Shapes finer than a pixel (`fine.rs`, `fine/`)
+
+The rows below say what the comment beside each constant says.
+
+| name | value | file:line | controls | basis |
+|---|---|---|---|---|
+| `LARGEST` | `1 << 20` | `inkvec-trace/src/fine.rs:49` | the largest picture read, in pixels. Its map of sub-squares has sixteen times as many | motivated |
+| `SIGMA` | `0.03` | `inkvec-trace/src/fine.rs:63` | how well the outline of the sub-squares is placed, in pixels | motivated |
+| `ONE` | `2.0` | `inkvec-trace/src/fine.rs:135` | colours this close, in levels, are one | motivated |
+| `FEW` | `5` | `inkvec-trace/src/fine.rs:183` | the most pixels of a face that is small enough to be an accident | motivated |
+| `MOST` | `3` | `inkvec-trace/src/fine/shares.rs:37` | the most inks one pixel mixes | motivated |
+| `TRIED` | `7` | `inkvec-trace/src/fine/shares.rs:39` | the most inks tried in one pixel | motivated |
+| `FEW` | `4.0` | `inkvec-trace/src/fine/shares.rs:41` | the price of one more ink in a pixel, in nats | motivated |
+| `LEAST` | `0.03` | `inkvec-trace/src/fine/shares.rs:43` | shares below this are noise in the pixel's last digit | motivated |
+| `EXPLAINED` | `6.0` | `inkvec-trace/src/fine/shares.rs:45` | a pixel is explained when its misfit costs no more than this, in nats | motivated |
+| `VISIBLE` | `5.0` | `inkvec-trace/src/fine/shares.rs:47` | root mean square misfit, in levels, from which an unexplained pixel may ask for a new ink | motivated |
+| `NEW_INK` | `20.0` | `inkvec-trace/src/fine/shares.rs:49` | the price of a new ink, in nats | motivated |
+| `OWN_INK` | `6.0` | `inkvec-trace/src/fine/shares.rs:51` | the price of one of the picture's own inks where it was not seen, in nats | motivated |
+| `FROM_AFAR` | `3.0` | `inkvec-trace/src/fine/shares.rs:53` | the price of an ink that no pixel next to this one shows by itself, in nats | motivated |
+| `PRESENT` | `0.08` | `inkvec-trace/src/fine/shares.rs:55` | a share that counts as the ink being there | motivated |
+| `MOST_NEW` | `16` | `inkvec-trace/src/fine/shares.rs:57` | the most new inks a picture may get | motivated |
+| `SAME` | `1.0` | `inkvec-trace/src/fine/shares.rs:59` | pixels this close, in levels, show the same colour | motivated |
+| `APART` | `8.0` | `inkvec-trace/src/fine/shares.rs:61` | a colour this close to an ink, in levels, is that ink | motivated |
+| `REACH` | `5` | `inkvec-trace/src/fine/shares.rs:63` | pixels a gradient's correction looks around itself | motivated |
+| `LOST` | `0.15` | `inkvec-trace/src/fine/shares.rs:66` | the share of a pixel that must have been lost to the labels for the picture to be read again | motivated |
+| `ALIKE` | `0.25` | `inkvec-trace/src/fine/shares.rs:68` | shares that differ by no more than this are the same on both sides of a mirror | motivated |
+| `JOB` | `256` | `inkvec-trace/src/fine/shares.rs:70` | pixels a thread takes at a time | motivated |
+| `BELL` | table | `inkvec-trace/src/fine/shares.rs:854` | `exp(−d² / 4.5)`: a bell of one and a half pixels | derived |
+| `U` | `4` | `inkvec-trace/src/fine/place.rs:22` | sub-squares per pixel side | derived |
+| `TAPS` | `taps()` | `inkvec-trace/src/fine/place.rs:117` | cubic interpolation (Catmull–Rom) at the centres of the sub-squares: the weights of the five pixels around, from two before to two after | derived |
+| `STEP` | `0.4` | `inkvec-trace/src/fine/place.rs:151` | the mean step, large steps counting more, as a part of the whole change | motivated |
+| `STEP` | `0.05` | `inkvec-trace/src/fine/place.rs:438` | the price of a sub-square that costs nothing, so that a way is no longer than it must | motivated |
+| `LEAD` | `0.25` | `inkvec-trace/src/fine/place.rs:485` | how far an ink leads at least in a sub-square it must have | motivated |
 
 ## 07 — Sub-pixel ([07-subpixel.md](07-subpixel.md))
 
@@ -569,3 +604,80 @@ All in `inkvec-trace/src/boundary_opt/refit/`, but `LEAST` in `refit.rs`.
 | `SHARPER` | 20 deg | `pieces.rs` | how much sharper corners may get before the numbers saved stop counting | derived (a right angle cut off makes 30; 5 to 25 catch it alike) |
 | `POINTS` / `REFITS` | 64 / 3 | `pieces.rs` | most points a window is fitted on / most refits at the end | measured (200 points: up to 1 % less error; one refit: 3 to 4 % more) |
 | `REACH` / `STEPS` / `SAME` | 2 px / 4 / 1.5 px | `pieces/round.rs` | the pixels a stretch is solved on / its solver steps / two crossings that are one | motivated |
+
+### Small ends and corners (`pieces/small.rs`)
+
+| name | value | file:line | controls | basis |
+|---|---|---|---|---|
+| `SETBACK` | `[0.7, 0.7, 1.8, 1.8]` | `inkvec-trace/src/boundary_opt/refit/pieces/small.rs:21` | how much is taken off either side of a corner first, px, by round. Twice each, as two corners that share a side take turns | motivated |
+| `END` | `6.0` | `inkvec-trace/src/boundary_opt/refit/pieces/small.rs:23` | a piece no longer than this between two corners is an end, px | motivated |
+| `FULL` | `std::f64::consts::PI / 8.0` | `inkvec-trace/src/boundary_opt/refit/pieces/small.rs:25` | what a round end of width one takes off its sides for the area to stay: `π/8` | derived |
+| `SHARE` | `0.45` | `inkvec-trace/src/boundary_opt/refit/pieces/small.rs:27` | the most of a side that is taken | motivated |
+| `NEAR` | `1.5` | `inkvec-trace/src/boundary_opt/refit/pieces/small.rs:29` | how far around a corner its pixels are looked at, px | motivated |
+
+## 17 — From areas to curves ([17-areas-to-curves.md](17-areas-to-curves.md))
+
+The prices of pieces, corners and directions are not constants but tables counted over artists' files
+(`inkvec-invert/src/price.rs`). The rows below say what the comment beside each constant says.
+
+| name | value | file:line | controls | basis |
+|---|---|---|---|---|
+| `GENTLE` | `40.0` | `inkvec-invert/src/price.rs:93` | what a corner costs more that turns by next to nothing, where gentle ones were asked to be round, nats: three times what it takes to put a small arc in its place | measured |
+| `QUARTERS` | `0.72` | `inkvec-invert/src/price.rs:171` | which share of the arcs whose ends are at least `FULL` units apart are exact quarters | measured |
+| `FULL` | `4.0` | `inkvec-invert/src/price.rs:175` | from what distance between its ends on an arc is a quarter that often, units. Below that it is rarer, to the power of 0.8 of the distance | measured |
+| `TURNS` | table | `inkvec-invert/src/price.rs:179` | how rare a turn is among the arcs that are not quarters: minus the logarithm of the share of them within a degree of it | measured |
+| `EXACT` | `2e-3` | `inkvec-invert/src/price.rs:201` | the least doubt of a turn, radians: what is closer to a right angle than that is one | motivated |
+| `BOTH_WAYS` | table | `inkvec-invert/src/price.rs:205` | how much rarer an S is than a curve that bends one way, by the smaller of the angles it makes with its chord at the ends, degrees | measured |
+| `FAR_ROUND` | table | `inkvec-invert/src/price.rs:215` | how much rarer other curves are than a plain one by how much they turn, degrees | measured |
+| `TIGHT` | `(10.0, 0.047)` | `inkvec-invert/src/price.rs:227` | the same by how much it turns within one unit, degrees: nothing below the first, then this much for every degree | measured |
+| `OUTSIDE` | `0.1` | `inkvec-invert/src/cells.rs:168` | how far outside its cell a corner may seem to lie however well the areas are known, px | motivated |
+| `LOOK` | `1.0` | `inkvec-invert/src/cells.rs:171` | how far to either side the direction of the outline is read, px | motivated |
+| `STEEP` | `0.42` | `inkvec-invert/src/cells.rs:175` | the least sine of the angle at which the outline may cross a border for the border to serve as a cut: 25 degrees. One that is grazed is crossed nowhere in particular | derived |
+| `TIP` | `6` | `inkvec-invert/src/cells.rs:179` | how many passages apart, at most, two passages through one pixel are taken for the two sides of a tip | motivated |
+| `NARROW` | `(1.2, 4.0)` | `inkvec-invert/src/cells.rs:183` | how far apart the two sides of a tip are at most where they lie in neighbouring pixels, px, and how far round the tip it is from the one to the other | motivated |
+| `SHARED` | `0.1` | `inkvec-invert/src/cells.rs:186` | the doubt of a passage whose pixel holds another one too, where that was not read, px² | motivated |
+| `CALM` | `(3.0, 0.003)` | `inkvec-invert/src/cells.rs:190` | how far a cut may lie from the smooth curve through its neighbours and still be given up: in doubts of the cells beside it, and at least this many px | motivated |
+| `EVEN` | `(0.35, 2.0)` | `inkvec-invert/src/cells.rs:195` | how much the outline may turn over the cells around a cut that is given up: so many radians, or so many times what the doubts of those cells turn it by, if that is more. Without the second a very noisy outline stays in cells of a pixel, and the search takes fifty times as long | measured |
+| `LEVELS` | `8` | `inkvec-invert/src/cells.rs:198` | how many times over cells are joined two by two | motivated |
+| `SLIVER` | `0.3` | `inkvec-invert/src/cells.rs:204` | the shortest passage that is a cell of its own, px | motivated |
+| `TURNS` | `0.16` | `inkvec-invert/src/cells.rs:208` | how far a passage may bulge from its chord, as a share of the chord squared, before it is taken to hold a corner. A quarter circle bulges by 0.14 | derived |
+| `ANY_ANGLE` | `1.5` | `inkvec-invert/src/piece.rs:46` | the doubt of a direction nothing has been measured of, radians | motivated |
+| `ANY_PLACE` | `0.15` | `inkvec-invert/src/piece.rs:49` | the doubt of where the outline crosses a border when no cell says, px | motivated |
+| `ASTRAY` | `0.75` | `inkvec-invert/src/piece.rs:52` | how far from the measured crossing of a border a piece may cross it, px | motivated |
+| `HANDLE` | `0.3` | `inkvec-invert/src/piece.rs:56` | how far a handle strays from the length a round arc would give it, as a share of it, where the cells do not say | motivated |
+| `TRUST` | `0.03` | `inkvec-invert/src/piece.rs:206` | how far a control point may move at one step for the linear reckoning to be taken at its word, px | motivated |
+| `SETTLED` | `0.3` | `inkvec-invert/src/piece.rs:209` | how much a step may still gain for it to be the last, nats: next to a price that is nothing | motivated |
+| `KEEP` | `4` | `inkvec-invert/src/search.rs:104` | how many ways of getting to one cut are kept | motivated |
+| `HOPE` | `8.0` | `inkvec-invert/src/search.rs:108` | how much dearer than the cheapest a way may be and still be kept, nats: more than joints make up for | motivated |
+| `WAIT` | `3.0` | `inkvec-invert/src/search.rs:112` | what an arc has to pay before a cubic from the same cut is looked for, nats: a cubic pays less, but costs that much more at least | motivated |
+| `SLIP` | `0.3` | `inkvec-invert/src/search.rs:360` | how far from where it seems to be two pieces may meet, px | motivated |
+| `HANDLE` | `0.3` | `inkvec-invert/src/solve.rs:22` | how far a handle strays from the length a round arc would give it, as a share of it | motivated |
+| `ANY_ANGLE` | `1.0` | `inkvec-invert/src/solve.rs:25` | the doubt of a direction nothing has been measured of, radians | motivated |
+| `REACH` | `(0.8, 0.25)` | `inkvec-invert/src/solve.rs:31` | the longest handle that is nothing special, by the distance between the ends of its cubic, and how much longer is rare: of the artists' handles one in fifty is longer, one in two hundred longer by that much. Without a limit a cubic could run out and back on itself any distance, for it sweeps no area by that | measured |
+| `HALF` | `(0.5 * MOST, 0.1)` | `inkvec-invert/src/solve.rs:35` | the largest half of a turn that an arc has where nothing asks for more, and the doubt of that, radians | derived |
+| `TANGENT` | `1e-3` | `inkvec-invert/src/solve.rs:39` | by how much an arc's direction may differ from its neighbour's at a smooth joint, radians: a twentieth of a degree. What little pulls at it leaves far less than that | motivated |
+| `GRIPS` | table | `inkvec-invert/src/solve.rs:51` | from a rough start a drawing is first held loosely, so that all of it can move at once | motivated |
+| `GONE` | `0.1` | `inkvec-invert/src/solve.rs:67` | the length below which an arc or a cubic has shrunk to nothing, px | motivated |
+| `BENT` | `0.05` | `inkvec-invert/src/solve.rs:71` | the turn between two pieces that shows their joint cannot be kept smooth, radians: five times what it is doubted by when that is asked | motivated |
+| `HELD` | `1e-4` | `inkvec-invert/src/solve.rs:104` | how exactly an end keeps to the direction it is held to, radians | motivated |
+| `STEPS` | `25` | `inkvec-invert/src/solve.rs:157` | the most steps of one descent | motivated |
+| `ENOUGH` | `0.005` | `inkvec-invert/src/solve.rs:160` | the gain below which a step is the last, nats | motivated |
+| `NEAR` | `0.3` | `inkvec-invert/src/solve.rs:511` | how near to a cut a crossing has to be for no other to be looked for, px | motivated |
+| `ASTRAY` | `6.0` | `inkvec-invert/src/solve.rs:514` | how far from the outline a drawing may be for the two still to be held against each other, px | motivated |
+| `MOST` | `3.4` | `inkvec-invert/src/arc.rs:246` | the most an arc turns, radians: half a circle, and what the picture leaves in doubt of that | derived |
+| `BULGE` | `2e-5` | `inkvec-invert/src/arc.rs:251` | how far from a circle the arcs in a picture may lie, by their length and how much they turn (up to a quarter): renderers and artists alike draw quarters of circles as cubics, which bulge by up to 3/10,000 of the radius. That is no noise but all to one side, so twice as much is allowed | measured |
+| `ANY_TURN` | `1.0` | `inkvec-invert/src/arc.rs:260` | the doubt of how much an arc turns where no cell says, radians, about what the outline itself seems to turn there | motivated |
+| `STILL` | `0.02` | `inkvec-invert/src/arc.rs:263` | how far the points of an arc may still move for it to be taken as found, px | motivated |
+| `SLIDE` | `2.0` | `inkvec-invert/src/whole.rs:69` | how far a joint may slide where nothing holds it, px | motivated |
+| `ASIDE` | `0.2` | `inkvec-invert/src/whole.rs:73` | the most a piece that has shrunk to nothing may turn for its neighbours to run on into each other without it, radians | motivated |
+| `ASLANT` | `0.5` | `inkvec-invert/src/meet.rs:336` | how far from an axis a joint is still tried along it, radians | motivated |
+| `WINDOW` | `8` | `inkvec-invert/src/noise.rs:17` | how many cells in a row are looked at | motivated |
+| `FREE` | `4` | `inkvec-invert/src/noise.rs:20` | the numbers that a smooth piece through them has of its own | derived |
+| `QUIET` | `0.35` | `inkvec-invert/src/noise.rs:23` | the share of the places that are quieter than what is taken for the noise | motivated |
+| `TYPICAL` | `0.6175` | `inkvec-invert/src/noise.rs:27` | and what these leave, as a share of what they do on average: the quantile of chi squared at `QUIET` with four degrees of freedom, over four | derived |
+| `REACH` | `16` | `inkvec-invert/src/noise.rs:30` | how many cells to either side the noise of a place is taken from | motivated |
+| `MOST` | `3.0` | `inkvec-invert/src/noise.rs:33` | how many times the picture's noise a place may have. What leaves more has a shape | motivated |
+| `FEWEST` | `6` | `inkvec-invert/src/lib.rs:66` | the fewest cells an outline must have to be drawn from its areas | motivated |
+| `STILL` | `0.03` | `inkvec-invert/src/lib.rs:184` | the doubt of an end that stays where it is, px: the pieces are fitted without knowing of it | motivated |
+| `NATURAL` | `1.0` | `inkvec-invert/src/lib.rs:237` | how far the ends may be from meeting at the first opening for that to be taken for a joint, nats | motivated |
+| `CLEAR` | `0.7` | `inkvec-invert/src/lib.rs:287` | the least turn, over what the outline turns on either side of it, of a corner clear enough to open a closed outline at, radians | motivated |

@@ -101,7 +101,9 @@ boundary solve, with one number per boundary point, has no such protection. But 
 one icon in four came out worse: the fit had put a rectangle at round positions, near enough
 to the truth, and the codec's error pulled its sides off by 0.02 to 0.06 px. There a smaller
 pixel error is not evidence of a better drawing, so the stage does not run on a lossy file
-that was not restored (`refit::wanted`), as the boundary solve does not.
+that was not restored (`refit::wanted`), as the boundary solve does not. A JPEG whose marks were
+taken out first ([01](01-intake.md), `undo.rs`) counts as restored: how far off each of its pixels may
+still be is known from the file, so both stages run on it.
 
 ## Changing the pieces
 
@@ -180,7 +182,7 @@ that time:
 | 512 px, opaque | −12.6 % | 167 / 13 | −8.0 % | −0.5 % | −0.7 % | +0.9 % | +13 % |
 
 The two gaps are distances from the artist's own turning and count, so lower is closer.
-Neither stage runs in Fast mode or on a JPEG. The times are on one thread, as the gate takes
+Neither stage runs in Fast mode or on a JPEG that could not be repaired. The times are on one thread, as the gate takes
 them.
 
 ## Time

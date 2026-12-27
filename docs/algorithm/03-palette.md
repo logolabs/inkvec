@@ -266,6 +266,15 @@ A candidate is finally discarded as coverage — not kept as an ink — only whe
 **and** interior is below `BLEND_INTERIOR_FRACTION` **and** the straddle fraction is at least
 `BLEND_STRADDLE_FRACTION` (`is_coverage`, `color/mdl.rs:394-399`).
 
+**All sorts of colours are no ink either.** Where a gap or a finger is thinner than a pixel, the
+neighbours of a blend are blends themselves and it does not straddle: between the fingers of a hand
+128 px across, 46 % of the pixels of "skin at a third" straddled, and the gaps were painted with it.
+But an ink leaves one colour wherever it fills a pixel, however thin it is, and coverage takes every
+value between two. So a blend without interior that does not straddle is still coverage when less than
+`ONE_COLOUR` (a tenth) of its pixels are within one 8-bit level of a single colour (`one_colour`,
+`color.rs`; `DistinctImage::scattered`). On half the corpus at 128 px 470 candidates got this far. Of
+the 307 that the artist's file does not have it finds out 179, and of the 144 it has it loses two.
+
 ### The escape rule — an overshoot rim is not an ink
 
 `escape_needs_interior` (`color.rs:247-321`), applied by both walks (`is_thin_escape`,

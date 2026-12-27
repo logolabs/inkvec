@@ -530,6 +530,28 @@ ICCV 2021, arXiv 2103.14006), and kernel estimation (KernelGAN, NeurIPS 2019, ar
 1909.06581) was judged heavier than vector art needs. The degraded groups are scored by
 `bench/degraded_eval.py` (local, not a gate condition).
 
+### Taking out what a resize or a JPEG did (`undo.rs`)
+
+Quality only; `--no-undo` switches it off. Most pictures were resized or saved as a JPEG after they were
+drawn. A resize leaves pale or dark lines beside every edge, a JPEG leaves ripples, and taken for part of
+the drawing they become extra colours, thin false shapes and wavering outlines. No filter over the picture
+tells such marks from detail, but doing it again does: the picture is traced quickly, the trace is drawn
+once as a renderer would (`S`) and once through the same filter and codec (`D(S)`), and the difference is
+taken out: `repaired = picture + S − D(S)`. Where the trace is wrong about a detail nothing is invented.
+The picture's own pixels stay, with as much damage as they had there.
+
+* **A JPEG** is known from the file's own tables. How far off each block may still be after the repair is
+  handed on ([17](17-areas-to-curves.md)).
+* **A filter** is written nowhere, so it is measured: which amounts of bilinear, bicubic and Lanczos
+  together explain the marks beside the edges. It is believed only if the pixels that hold one colour
+  agree.
+* **Nothing done** is an answer too, and lets the map be built finer than a pixel
+  ([06](06-planar-map.md)). So does "it cannot be told", which happens on about one small, dense picture in
+  six, but there a shape must be larger to count.
+
+A picture whose edges are as narrow as a renderer makes them (`Edges`) is not traced for this at all: 7 in
+10 of the exact icons at 128 px, 9 in 10 at 512 px. One of up to 128 × 128 px may be traced in full twice.
+
 ### Why the SR pre-pass runs after unblock, not before
 
 `inkvec-sr` (its own crate) exists for damage `pixel_grid` cannot undo exactly: JPEG

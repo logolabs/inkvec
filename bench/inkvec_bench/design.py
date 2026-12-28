@@ -2,7 +2,7 @@
 trace and on the artist's own file, and the distance between the two.
 
 The gate's axes ask whether a trace looks like the artist's drawing (dE00, geom) and whether
-it is about as long and turns about as much (ratio_gap, turning_gap). None asks whether it is
+its outlines run as smoothly (direction) and it is about as long (ratio_gap). None asks whether it is
 *built* like it: lines along the axes, nodes at the extrema with level handles, smooth joins
 where the artist drew a curve and clean corners where they drew a corner, numbers on the
 design grid, values shared, circles written as circles, shapes stacked rather than cut out.

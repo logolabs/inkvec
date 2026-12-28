@@ -17,9 +17,9 @@ Judged = tuple[gate_stats.Comparison, gate_stats.Verdict]
 #: A table: its column heads, and its rows of cells.
 Table = tuple[list[str], list[list[str]]]
 
-HEADS = {"de00": "colour", "geom": "edges", "turning_gap": "smooth", "ratio_gap": "coords",
+HEADS = {"de00": "colour", "geom": "edges", "ratio_gap": "coords",
          "gradient_gap": "gradients", "colour_gap": "colours", "steps": "steps",
-         "holes": "holes", "flaws": "flaws", "direction": "direction", TIME_AXIS: "time"}
+         "holes": "holes", "flaws": "flaws", "direction": "smooth", TIME_AXIS: "time"}
 #: Icons named for a rise, per condition, and the slowest ones.
 WORST_ICONS, SLOWEST = 4, 3
 

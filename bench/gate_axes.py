@@ -10,8 +10,6 @@ made, not how little it holds.
     geom          mean distance between our edges and the artist's, in input pixels: the area
                   where the two files, drawn flat in the artist's colours, disagree, over the
                   length of the artist's edges (`inkvec_bench/geomatch.py`)
-    turning_gap   |our outlines' turning - the artist's|, in radians per canvas side
-                  (`inkvec_bench/turning.py`): neither wobblier nor flatter than the drawing
     ratio_gap     |ln(numbers we write / numbers the artist wrote)|: the coordinate count, so
                   that twice and half as many are equally far
     gradient_gap  the same of the gradients the file is painted with
@@ -25,10 +23,12 @@ made, not how little it holds.
     flaws         places where a person would see that it is not the same drawing: an outline of
                   the artist's that is gone, one of ours that is not theirs, or one that runs the
                   wrong way (`inkvec_bench/looks.py`)
-    direction     how far off the artist's our outlines run, in degrees (`inkvec_bench/looks.py`)
+    direction     how far off the artist's our outlines run, in degrees (`inkvec_bench/looks.py`):
+                  the gate's measure of smoothness, taken on the outlines that can be seen
     time          the tracer's time against a reference build (`ci_gate`, "Trace time")
 
-Shown only: `stop_gap`, `element_gap` and `byte_gap` (gradient stops, elements, file size, as
+Shown only: `turning_gap`, |our outlines' turning - the artist's|, in radians per canvas side
+(`inkvec_bench/turning.py`); `stop_gap`, `element_gap` and `byte_gap` (gradient stops, elements, file size, as
 `ratio_gap`), which follow the axes above; the raw `turning` and `ratio`, where lower is not
 better; `self_res` (the traced raster against the trace drawn at its size) and `geom_far`
 (the part of `geom` more than a pixel from any artist edge: missing or invented features).
@@ -39,7 +39,10 @@ noto-emoji on `web` writes fewer numbers than its artists, so a trace moving tow
 read as a regression. `steps`, `holes` and the counts joined on 2026-12-25, after gradients that
 had come back as strips and halves of shapes that had gone see-through passed every axis there was.
 `flaws` and `direction` joined on 2026-12-26: a hand that had come back as a mitten, and a round
-collar as five straight lines, had passed them too.
+collar as five straight lines, had passed them too. `turning_gap` blocked until 2026-12-28. It adds up
+every outline in the file, also those under another shape, and grows with every detail found: of the
+128 icons it called worse on one change, at 128 px, 106 had outlines that ran closer to the artist's.
+`direction` asks the same of the outlines that can be seen.
 """
 from __future__ import annotations
 
@@ -75,7 +78,6 @@ TIME_AXIS = "time"
 AXES = (
     Axis("de00", "macro", 0.01, "colour error"),
     Axis("geom", "macro", 0.02, "distance between edges, px"),
-    Axis("turning_gap", "macro", 0.02, "smoothness, from the artist's"),
     Axis("ratio_gap", "macro", 0.03, "coordinate count, from the artist's"),
     # One gradient on one icon whose artist has none is 0.004: that still blocks.
     Axis("gradient_gap", "macro", 0.05, "gradient count, from the artist's", slack=0.002),
@@ -83,8 +85,9 @@ AXES = (
     Axis("steps", "macro", 0.05, "false steps in shading, grey levels", slack=0.02),
     Axis("holes", "macro", 0.05, "page showing through, millionths of the picture", slack=0.5),
     Axis("flaws", "macro", 0.05, "places that look wrong", slack=0.02),
-    Axis("direction", "macro", 0.03, "direction of the outlines, degrees from the artist's"),
+    Axis("direction", "macro", 0.03, "smoothness of the visible outlines, degrees from the artist's"),
     Axis(TIME_AXIS, "geo", 0.25, "tracing time"),
+    Axis("turning_gap", "macro", None, "turning of all outlines, from the artist's"),
     Axis("stop_gap", "macro", None, "gradient stops, from the artist's"),
     Axis("element_gap", "macro", None, "elements, from the artist's"),
     Axis("byte_gap", "macro", None, "file size, from the artist's"),

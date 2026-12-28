@@ -95,7 +95,7 @@ def condition_record(rows: dict, families: list[str], times: dict | None, judged
     split = [[k for k, r in rows.items() if r["corpus"] == f] for f in families]
     out = {}
     for ax in AXES:
-        if ax.margin is not None or ax.name in ("stop_gap", "element_gap", "byte_gap", "geom_far"):
+        if ax.margin is not None or ax.name in ("turning_gap", "stop_gap", "element_gap", "byte_gap", "geom_far"):
             if ax.name != TIME_AXIS and all(r.get(ax.name) is not None for r in rows.values()):
                 out[ax.name] = [short(sum(rows[k][ax.name] for k in keys) / len(keys))
                                 for keys in split]

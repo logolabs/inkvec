@@ -177,6 +177,18 @@ class GateFlowTests(unittest.TestCase):
         self.assertGreater(v["turning"][0].rel, 0.25)  # raw turning rose 30 %
         self.assertNotIn("turning", ci_gate.MARGINS)
 
+    def test_smoothness_is_judged_on_the_outlines_that_can_be_seen(self):
+        # Twice as far from the artist's total turning is shown and does not block; outlines that
+        # can be seen and run further off the artist's do.
+        for ax, blocks in (("turning_gap", False), ("direction", True)):
+            base, cur = rows(), rows()
+            for r in cur.values():
+                r["direction" if blocks else "turning"] *= 2.0
+                r["sha256"] = "f" * 64
+            v = self.compared(base, cur)
+            self.assertGreater(v[ax][0].rel, 0.5)
+            self.assertEqual([a for a, (_, d) in v.items() if not d.passed], [ax] if blocks else [])
+
     def test_a_large_share_of_nearly_nothing_does_not_block(self):
         axis = gate_axes.Axis("steps", "macro", 0.05, "", slack=0.1)
         with patch.object(ci_gate, "AXES", (axis,)):

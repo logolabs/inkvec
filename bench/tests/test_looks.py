@@ -12,6 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from inkvec_bench import render  # noqa: E402
 from inkvec_bench.looks import edges, looks, places  # noqa: E402
+from inkvec_bench.turning import turning  # noqa: E402
 
 N = 1024
 
@@ -75,6 +76,24 @@ class Looks(unittest.TestCase):
         self.assertAlmostEqual(cut["direction"], 4.6, delta=0.5)
         self.assertLess(smooth["direction"], 0.3)
         self.assertEqual((cut["flaws"], smooth["flaws"]), (0, 0))
+
+    def test_a_wobble_shows_and_an_outline_under_another_shape_does_not(self):
+        # Why `direction` and not the turning of the file is the gate's measure of smoothness.
+        def ring(wobble: float) -> str:
+            at = ((2 * math.pi * k / 360, 30 + wobble * math.sin(24 * math.pi * k / 180)) for k in range(360))
+            return "<path d='M" + "L".join(f"{64 + r * math.cos(t):.3f} {64 + r * math.sin(t):.3f}"
+                                           for t, r in at) + "Z'/>"
+
+        def turns(body: str) -> float:
+            return turning(f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">{body}</svg>')
+
+        plain, hidden = ring(0), "<rect x='50' y='50' width='28' height='28'/>" + ring(0)
+        artist = outlines(plain)
+        smooth, wobbly, under = (looks(outlines(b), artist) for b in (plain, ring(0.15), hidden))
+        self.assertGreater(wobbly["direction"], 2.0)
+        self.assertEqual(wobbly["flaws"], 0)
+        self.assertEqual(under, smooth)
+        self.assertGreater(turns(hidden), turns(plain))
 
     def test_a_faint_line_nobody_would_see_does_not_count(self):
         faint = PALM + "<rect x='90' y='20' width='8' height='80' fill='#fafafa'/>"

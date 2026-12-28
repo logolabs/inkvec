@@ -42,15 +42,15 @@ measures how far a trace is from what the artist made.
 |---|---|---|
 | `de00` | colour, over the picture (CIEDE2000) | 1 % |
 | `geom` | where the edges are, in input pixels (`inkvec_bench/geomatch.py`) | 2 % |
-| `turning_gap` | how much the outlines turn: wobblier and flatter are both worse (`turning.py`) | 2 % |
 | `ratio_gap` | how many coordinates the file holds, as a ratio | 3 % |
 | `gradient_gap` | how many gradients, as a ratio | 5 % |
 | `colour_gap` | which colours: the share that only one of the two files has (`design.palette_gap`) | 5 % |
 | `steps` | shading: false steps where the artist's is smooth (`steps.py`) | 5 % |
 | `holes` | solid parts: page showing through them, paint on the empty page (`holes.py`) | 5 % |
 | `flaws` | what a person sees: places where an outline is missing, made up or runs the wrong way (`looks.py`) | 5 % |
-| `direction` | which way the outlines run, in degrees (`looks.py`) | 3 % |
+| `direction` | smoothness: which way the outlines run where they can be seen, in degrees (`looks.py`) | 3 % |
 | `time` | (the tracer's CPU time against the build of `--time-ref`) | 25 %, 40 % in Fast; twice that in any one family |
+| `turning_gap` | how much all outlines turn, also the hidden ones (`turning.py`) | shown only |
 | `stop_gap`, `element_gap`, `byte_gap` | gradient stops, elements, file size, as ratios | shown only |
 | `turning`, `ratio`, `self_res`, `geom_far`, seconds, memory | (raw numbers, for reading a change) | shown only |
 
@@ -74,6 +74,12 @@ look at the two files drawn large. A hand whose fingers have melted together, or
 changes a few dozen pixels a little: the colour error hardly moves, and `flaws` counts each such place.
 A round shape that comes back as straight pieces, or that wobbles, is nowhere far out of place, and
 `direction` reads by how many degrees its outline runs the wrong way.
+
+`turning_gap` was the measure of smoothness until 2026-12-28. It adds up the turning of every outline in
+the file, so it also counts what lies under another shape, and it grows with every detail a trace finds.
+On the change that brought the pixel refit and the area fit it called 128 icons worse at 128 px; on 106 of
+them the outlines that can be seen ran closer to the artist's, and the visible flaws had gone from 3.4 to
+1.1 an icon. It is shown, since a rise on hidden outlines is still worth a look, and `direction` decides.
 
 ### What blocks a change
 

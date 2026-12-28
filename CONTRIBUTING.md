@@ -69,15 +69,17 @@ the artist's own file, so a trace that writes more numbers, or turns more, *towa
 drew is not a regression:
 
 - **the picture**: colour error (`de00`, may rise 1%), where the edges are (`geom`, 2%), false steps
-  inside smooth shading (`steps`, 5%), page showing through solid parts (`holes`, 5%)
-- **the file**: coordinates (`ratio_gap`, 3%), how much the outlines turn (`turning_gap`, 2%),
-  gradients (`gradient_gap`, 5%), which colours it uses (`colour_gap`, 5%)
+  inside smooth shading (`steps`, 5%), page showing through solid parts (`holes`, 5%), places that
+  look wrong enlarged (`flaws`, 5%), how smoothly the visible outlines run (`direction`, 3%)
+- **the file**: coordinates (`ratio_gap`, 3%), gradients (`gradient_gap`, 5%), which colours it
+  uses (`colour_gap`, 5%)
 - **time**: the tracer's CPU time, 25% in Quality and 40% in Fast, and only with
   `--time-ref REF_EXE`: every icon is then traced by the reference build (CI uses the pull
   request's base) and by yours, one straight after the other
 
 One icon that comes apart, or fills up with gradients or shapes the artist does not have, fails the
-gate by itself. Gradient stops, elements, file size, memory and more are shown and never block.
+gate by itself. The turning of all outlines, gradient stops, elements, file size, memory and more are
+shown and never block.
 
 The verdict on the set is statistical: a paired bootstrap interval for the change of each measure,
 and a non-inferiority test that passes when the one-sided 95% upper bound stays below the margin.

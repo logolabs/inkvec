@@ -384,6 +384,49 @@ impl FillModel {
         }
     }
 
+    /// Where along its stops the pixel `(x, y)` takes its colour from, 0 to 1; the base's, and
+    /// 0 for a flat fill.
+    pub(crate) fn offset_at(&self, x: f64, y: f64) -> f64 {
+        match *self {
+            FillModel::Flat(_) => 0.0,
+            FillModel::Linear { p0, p1, .. } => linear_t(x, y, p0, p1),
+            FillModel::Radial {
+                c,
+                r,
+                aspect,
+                angle,
+                ..
+            } => radial_t(x, y, c, r, aspect, angle),
+            FillModel::Glazed { ref base, .. } => base.offset_at(x, y),
+        }
+    }
+
+    /// The fill with every colour, stops first and then layers', put through `new`.
+    pub(crate) fn painted(&self, mut new: impl FnMut(usize, [f32; 3]) -> [f32; 3]) -> FillModel {
+        let stops: Vec<[f32; 3]> = (self.stops().iter().enumerate())
+            .map(|(i, s)| new(i, s.1))
+            .collect();
+        let mut out = self.clone();
+        let base = match &mut out {
+            FillModel::Glazed { base, glazes } => {
+                for (j, g) in glazes.iter_mut().enumerate() {
+                    g.color = new(stops.len() + j, g.color);
+                }
+                &mut **base
+            }
+            _ => &mut out,
+        };
+        match base {
+            FillModel::Flat(c) => *c = stops[0],
+            FillModel::Glazed { .. } => {}
+            FillModel::Linear { c0, c1, mids, .. } | FillModel::Radial { c0, c1, mids, .. } => {
+                (*c0, *c1) = (stops[0], stops[stops.len() - 1]);
+                mids.iter_mut().zip(&stops[1..]).for_each(|(m, c)| m.1 = *c);
+            }
+        }
+        out
+    }
+
     /// One colour standing in for the whole fill: the flat colour, or the midpoint of a
     /// gradient's end stops. Used where a region only needs to be told apart from its
     /// neighbour, not rendered.

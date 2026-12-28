@@ -153,6 +153,7 @@ fn trace(
             &mut labels,
             &mut face_fill,
             &mut face_color,
+            !opts.lossy_intake,
         );
     }
     sw.mark("ramps");

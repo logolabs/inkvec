@@ -87,7 +87,7 @@ No name from an unmerged research branch is listed: only what the code in this t
 | `INKVEC_EDIT_DEBUG` | flag | off | crates/inkvec-cli/src/editable.rs:908, crates/inkvec-cli/src/editable/junctions.rs:196 | nothing | editability mirror pass, and the joins at junctions. |
 | `INKVEC_EDIT_PRICE` | text | the counted prices | crates/inkvec-cli/src/editable/price.rs:117 | nothing | `off` takes editability snaps as they come instead of by their price. |
 | `INKVEC_EMIT_DECIMALS` | count | `EMIT_DECIMALS` (2) | crates/inkvec-cli/src/pathdata.rs:50 | CHANGELOG.md, bench/perceptual_probe.py, docs/algorithm/13-emit.md, docs/algorithm/constants.md | coordinate decimals; bench/perceptual_probe.py isolates rounding with it. |
-| `INKVEC_EVDBG` | flag | off | crates/inkvec-trace/src/gradient.rs:1064, crates/inkvec-trace/src/gradient.rs:1217, crates/inkvec-trace/src/gradient/carve.rs:390 (+1) | docs/algorithm/05-gradients.md | fill-evidence and gradient-refusal trace. |
+| `INKVEC_EVDBG` | flag | off | crates/inkvec-trace/src/gradient.rs:1107, crates/inkvec-trace/src/gradient.rs:1260, crates/inkvec-trace/src/gradient/carve.rs:390 (+1) | docs/algorithm/05-gradients.md | fill-evidence and gradient-refusal trace. |
 | `INKVEC_FAB_TIMING` | flag | off | crates/inkvec-fab/src/lib.rs:92, crates/inkvec-fab/src/lines.rs:293 | nothing | inkvec-fab timings. |
 | `INKVEC_FADEDBG` | flag | off | crates/inkvec-trace/src/native/fade.rs:442 | nothing | native-alpha fade trace. |
 | `INKVEC_GRADDBG` | text `x0,y0,x1,y1` | unset | crates/inkvec-trace/src/gradient/debug.rs:39 | docs/algorithm/05-gradients.md | gradient-fit trace for regions inside a window. |
@@ -178,7 +178,7 @@ No name from an unmerged research branch is listed: only what the code in this t
 | `INKVEC_LAYER_SIGMA` | number (levels) | 3.0 | was crates/inkvec-cli/src/alpha.rs:668 | docs/algorithm/01-intake.md | `LAYER_SIGMA_SRGB`. |
 | `INKVEC_MATTE` | text | auto | was crates/inkvec-cli/src/alpha.rs:329 | docs/algorithm/01-intake.md | forced the compositing matte; see (c). |
 | `INKVEC_MERGE_BREAK` | number | 2.0 | was crates/inkvec-fit/src/merge.rs:99 | docs/algorithm/11-fitting.md, docs/algorithm/constants.md | now `merge::BREAK_PARAMS` (it was already the default). |
-| `INKVEC_MIN_CONTRAST` | number | 1.0 | was crates/inkvec-trace/src/gradient.rs:1027 | docs/algorithm/05-gradients.md | gradient contrast floor scale. |
+| `INKVEC_MIN_CONTRAST` | number | 1.0 | was crates/inkvec-trace/src/gradient.rs:1070 | docs/algorithm/05-gradients.md | gradient contrast floor scale. |
 | `INKVEC_NATIVE_GROUND` | number | 0.5 | was crates/inkvec-trace/src/native.rs:83 | nothing | now `native::SECOND_GROUND`. |
 | `INKVEC_NOISE_MEDIAN` | flag | off | was crates/inkvec-trace/src/coverage.rs:260 | nothing | old median noise estimator; the regression test now reads it directly. |
 | `INKVEC_NOISE_SIGMAS` | number | 0 / 3 (soft) | was crates/inkvec-trace/src/color.rs:1047, crates/inkvec-trace/src/native.rs:460 | docs/algorithm/02-coverage.md, docs/algorithm/03-palette.md | the soft-intake gate chooses; documented as a manual step before the gate existed. |

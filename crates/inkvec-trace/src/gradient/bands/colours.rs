@@ -275,38 +275,12 @@ impl Mix {
                 c.map(|v| v as f32)
             }
         };
-        Self::painted(like, |i, _| srgb(self.colors[i]))
+        like.painted(|i, _| srgb(self.colors[i]))
     }
 
     /// `fill` as the file will have it.
     fn written(fill: &FillModel) -> FillModel {
-        Self::painted(fill, |_, c| c.map(|v| (v * 255.0).round() / 255.0))
-    }
-
-    /// `fill` with every colour, stops first and then layers', put through `new`.
-    fn painted(fill: &FillModel, new: impl Fn(usize, [f32; 3]) -> [f32; 3]) -> FillModel {
-        let stops: Vec<[f32; 3]> = (fill.stops().iter().enumerate())
-            .map(|(i, s)| new(i, s.1))
-            .collect();
-        let mut out = fill.clone();
-        let base = match &mut out {
-            FillModel::Glazed { base, glazes } => {
-                for (j, g) in glazes.iter_mut().enumerate() {
-                    g.color = new(stops.len() + j, g.color);
-                }
-                &mut **base
-            }
-            _ => &mut out,
-        };
-        match base {
-            FillModel::Flat(c) => *c = stops[0],
-            FillModel::Glazed { .. } => {}
-            FillModel::Linear { c0, c1, mids, .. } | FillModel::Radial { c0, c1, mids, .. } => {
-                (*c0, *c1) = (stops[0], stops[stops.len() - 1]);
-                mids.iter_mut().zip(&stops[1..]).for_each(|(m, c)| m.1 = *c);
-            }
-        }
-        out
+        fill.painted(|_, c| c.map(|v| (v * 255.0).round() / 255.0))
     }
 }
 
@@ -351,7 +325,7 @@ mod tests {
             let px: Vec<usize> = (0..w * h).collect();
             let at = |&p: &usize| eval.color_at((p % w) as f64, (p / w) as f64);
             let rgb: Vec<[f32; 3]> = px.iter().map(at).collect();
-            let start = Mix::painted(&fill, |_, c| c.map(|v| (v + 0.04).min(1.0)));
+            let start = fill.painted(|_, c| c.map(|v| (v + 0.04).min(1.0)));
             let mut mix = Mix::of(&start, &px, &rgb, w).unwrap();
             let free = vec![false; mix.colors.len()];
             (0..ROUNDS).for_each(|_| mix.solve(STRAY * STRAY, &free));

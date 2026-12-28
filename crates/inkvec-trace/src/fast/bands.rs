@@ -6,9 +6,11 @@
 //! every merge; this is the one-shot version. Adjacent faces whose inks are a small step
 //! apart are joined into clusters, each cluster is fitted once with the quality fitter's
 //! own gradient models (linear, radial, elliptical), and the fit is kept only when it
-//! explains the cluster's pixels at least about as well as the flat bands did. A step
-//! between two genuinely different inks cannot be fitted by a ramp, fails that test and
-//! stays two faces.
+//! explains the cluster's pixels at least about as well as the flat bands did. Two inks that
+//! meet in an edge, crossed in a pixel or two, are never joined: a gradient may put two stops
+//! close together, and would draw that edge blurred and pass the test. On a lossy picture that
+//! cannot be told: a codec draws edges of its own along its blocks, and moves the border
+//! between two close inks by more than they are apart. There the fit decides alone.
 //!
 //! Stage 3 of the Fast pipeline, after [`super::faces::RunLabels::write_faces`] and only for opaque images
 //! with gradients on. In: the image over white (sRGB 0..1), the palette, and a face id per
@@ -23,18 +25,22 @@
 //!    18 of 26 at 512 px.
 //! 2. **Row runs** (`planar::runs`): the face map coded once as maximal runs per row.
 //! 3. **Contacts** ([`contacts`]): the border length of every touching face pair, from the
-//!    runs, and union-find over the pairs close enough in colour. No join: return.
+//!    runs, and union-find over the pairs close enough in colour whose border the image
+//!    crosses in small steps ([`calm_pairs`]). No join: return.
 //! 4. **Samples** ([`gather_samples`]): pixel counts and a grid sample per cluster, from
 //!    the runs.
-//! 5. **Fit and test**, in parallel per cluster, then **renumber** ([`merge_ramps`]).
+//! 5. **Fit and test**, in parallel per cluster, tidy the stops of an exact picture ([`stops`]),
+//!    then **renumber** ([`merge_ramps`]).
 //!
 //! Passes 1 to 4 were rewritten on 2026-09-30 from per-pixel scans to the palette and the
 //! runs; each function states why its result is the same as the scan's, bit for bit.
 
-use crate::color::{rgb_to_oklab, Palette};
-use crate::gradient::{self, FillFit, FillModel};
+use crate::color::{rgb_to_oklab, Oklab, Palette};
+use crate::gradient::{self, regions, FillFit, FillModel};
 use crate::planar::runs::{overlaps, RowRuns};
 use std::collections::HashMap;
+
+mod stops;
 
 /// Largest OKLab distance between two adjacent faces' inks for them to be two bands of
 /// one ramp. The palette's own merge distance is 0.035, so bands of a ramp sit one or two
@@ -42,6 +48,13 @@ use std::collections::HashMap;
 const RAMP_STEP: f32 = 0.09;
 /// Pixels a boundary must share before it counts as adjacency rather than a corner touch.
 const MIN_CONTACT: u32 = 3;
+/// Two neighbouring pixels on either side of a border lie on an edge when they differ by more
+/// than this share of the difference between the two faces' inks. The border runs where the
+/// colour is halfway, so across an edge drawn over a pixel the step is at least half of it;
+/// across a ramp whose bands are three pixels wide or more it is a third at most. A share and
+/// not a size, as a faint highlight has an edge too. Shares of 0.3 and 0.5 did no better on
+/// the gate's opaque icons (0.68 and 0.71 visible flaws an icon, against 0.67).
+const EDGE_SHARE: f32 = 0.4;
 /// Smallest cluster, in pixels, worth a gradient.
 const MIN_PIXELS: usize = 64;
 /// Most pixels gathered per cluster for its fit, as an even grid over the cluster.
@@ -320,7 +333,8 @@ fn gather_samples(
 /// faces made.
 ///
 /// 1. **Clusters.** Faces are joined by union-find when they share at least
-///    [`MIN_CONTACT`] pixel edges and their inks lie within [`RAMP_STEP`] in OKLab. Pairs
+///    [`MIN_CONTACT`] pixel edges, their inks lie within [`RAMP_STEP`] in OKLab and most of
+///    the pixel pairs across their border step as little as a ramp ([`calm_pairs`]). Pairs
 ///    are visited in sorted order and the smaller root wins, so the clustering does not
 ///    depend on hash order.
 /// 2. **Samples.** Each cluster of two or more faces and at least [`MIN_PIXELS`] pixels is
@@ -346,9 +360,12 @@ fn gather_samples(
 /// the ink map, with `face_color` their inks (the palette precheck relies on it), and every
 /// label is below `face_color.len()`.
 ///
+/// `exact`: the picture did not come through a lossy codec.
+///
 /// Edge cases: fewer than two faces, or no accepted cluster, leaves everything untouched
 /// and returns 0. A cluster with no interior sample reads both residuals as 0, so a pair
 /// is left flat and a ramp of three or more bands is accepted on the fit alone.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn merge_ramps(
     rgb: &[[f32; 3]],
     w: usize,
@@ -357,6 +374,7 @@ pub(crate) fn merge_ramps(
     labels: &mut [u16],
     face_fill: &mut Vec<FillFit>,
     face_color: &mut Vec<usize>,
+    exact: bool,
 ) -> usize {
     use rayon::prelude::*;
     let n = face_color.len();
@@ -366,7 +384,7 @@ pub(crate) fn merge_ramps(
     let runs = RowRuns::new(labels, w, h);
     // No pair joined: every face is its own cluster, no cluster has two members, and the
     // passes below would gather nothing, fit nothing and return 0 with nothing changed.
-    let Some(root) = join_ramps(&runs, h, face_color, pal) else {
+    let Some(root) = join_ramps(&runs, exact.then_some(rgb), w, h, face_color, pal) else {
         return 0;
     };
     let mut members = vec![0usize; n];
@@ -401,6 +419,7 @@ pub(crate) fn merge_ramps(
         members: &members,
         sigma: crate::coverage::NOISE_FLOOR,
         lambda: gradient::bic_lambda(w * h),
+        exact,
     };
     let fits: Vec<Option<(usize, FillFit)>> = clusters
         .par_iter()
@@ -408,7 +427,11 @@ pub(crate) fn merge_ramps(
         .collect();
     let mut made = 0;
     let mut fill_of_root: HashMap<usize, FillFit> = HashMap::new();
-    for (r, fit) in fits.into_iter().flatten() {
+    let mut known: Vec<[f32; 3]> = Vec::new();
+    for (r, mut fit) in fits.into_iter().flatten() {
+        if exact {
+            fit.model = stops::share_colours(&fit.model, &mut known);
+        }
         fill_of_root.insert(r, fit);
         made += 1;
     }
@@ -420,24 +443,46 @@ pub(crate) fn merge_ramps(
 }
 
 /// Step 1 of [`merge_ramps`]: union-find over the faces that share at least
-/// [`MIN_CONTACT`] pixel edges and whose inks lie within [`RAMP_STEP`]; each face's root
-/// (the smallest face of its cluster), or `None` when no pair joined.
-fn join_ramps(runs: &RowRuns, h: usize, face_color: &[usize], pal: &Palette) -> Option<Vec<usize>> {
+/// [`MIN_CONTACT`] pixel edges, whose inks lie within [`RAMP_STEP`] and whose border is
+/// mostly calm ([`calm_pairs`], [`regions::mostly_calm`]), which is asked of the pixels of an
+/// `exact` picture and taken for granted on a lossy one; each face's root (the smallest face
+/// of its cluster), or `None` when no pair joined.
+fn join_ramps(
+    runs: &RowRuns,
+    exact: Option<&[[f32; 3]]>,
+    w: usize,
+    h: usize,
+    face_color: &[usize],
+    pal: &Palette,
+) -> Option<Vec<usize>> {
     let n = face_color.len();
     let lab: Vec<_> = face_color
         .iter()
         .map(|&c| rgb_to_oklab(pal.rgb.get(c).copied().unwrap_or([0.0; 3])))
         .collect();
-    let mut parent: Vec<usize> = (0..n).collect();
     // `contacts` returns the pairs sorted, as the sort that used to follow it did.
-    let mut joined = false;
-    for ((a, b), len) in contacts(runs, h) {
+    let mut close = contacts(runs, h);
+    close.retain(|&((a, b), len)| {
         let (a, b) = (a as usize, b as usize);
-        if a >= n || b >= n || len < MIN_CONTACT || lab[a].dist(lab[b]) > RAMP_STEP {
+        // `>` as it stands: a NaN distance joins, as `inks_may_join` counts on.
+        let far = a >= n || b >= n || len < MIN_CONTACT || lab[a].dist(lab[b]) > RAMP_STEP;
+        !far
+    });
+    if close.is_empty() {
+        return None;
+    }
+    let calm = match exact {
+        Some(rgb) => calm_pairs(runs, rgb, w, h, &close, &lab),
+        None => close.iter().map(|c| c.1).collect(),
+    };
+    let mut parent: Vec<usize> = (0..n).collect();
+    let mut joined = false;
+    for (((a, b), len), calm) in close.into_iter().zip(calm) {
+        if !regions::mostly_calm(calm, len) {
             continue;
         }
         joined = true;
-        let (ra, rb) = (find(&mut parent, a), find(&mut parent, b));
+        let (ra, rb) = (find(&mut parent, a as usize), find(&mut parent, b as usize));
         if ra != rb {
             parent[ra.max(rb)] = ra.min(rb);
         }
@@ -446,6 +491,49 @@ fn join_ramps(runs: &RowRuns, h: usize, face_color: &[usize], pal: &Palette) -> 
         return None;
     }
     Some((0..n).map(|f| find(&mut parent, f)).collect())
+}
+
+/// Of the pixel pairs that make up each contact in `close` (sorted by face pair), how many
+/// step as a ramp does: by at most [`EDGE_SHARE`] of the difference between the two inks
+/// (`lab`, per face).
+///
+/// Without this test (2026-12-28) the 246 gate icons on an opaque page at 512 px had 1.08
+/// visible flaws each in Fast mode, with it 0.67, at 0.91 times the colour error: ears had
+/// melted into faces, and the faint lights of a hat into the hat.
+fn calm_pairs(
+    runs: &RowRuns,
+    rgb: &[[f32; 3]],
+    w: usize,
+    h: usize,
+    close: &[((u16, u16), u32)],
+    lab: &[Oklab],
+) -> Vec<u32> {
+    let mut calm = vec![0u32; close.len()];
+    let mut count = |a: u16, b: u16, at: std::ops::Range<usize>, next: usize| {
+        let Ok(k) = close.binary_search_by_key(&(a.min(b), a.max(b)), |c| c.0) else {
+            return;
+        };
+        let most = EDGE_SHARE * lab[a as usize].dist(lab[b as usize]);
+        calm[k] += at
+            .filter(|&p| rgb_to_oklab(rgb[p]).dist(rgb_to_oklab(rgb[p + next])) <= most)
+            .count() as u32;
+    };
+    for y in 0..h {
+        let row = runs.row(y);
+        for pair in row.windows(2) {
+            let p = y * w + pair[1].x0 as usize - 1;
+            count(pair[0].label, pair[1].label, p..p + 1, 1);
+        }
+        if y > 0 && !runs.same_as_above(y) {
+            let above = (y - 1) * w;
+            overlaps(runs.row(y - 1), row, |lo, hi, a, b| {
+                if a != b {
+                    count(a, b, above + lo as usize..above + hi as usize, w);
+                }
+            });
+        }
+    }
+    calm
 }
 
 /// Step 3 of [`merge_ramps`] for one cluster: what it fits and tests against.
@@ -460,6 +548,7 @@ struct RampFit<'a> {
     members: &'a [usize],
     sigma: f64,
     lambda: f64,
+    exact: bool,
 }
 
 impl RampFit<'_> {
@@ -491,7 +580,7 @@ impl RampFit<'_> {
         if f <= FLAT_ENOUGH && self.members[r] < 3 {
             return None;
         }
-        let best = gradient::select(gradient::fit_pixels(
+        let mut best = gradient::select(gradient::fit_pixels(
             rgb,
             w,
             h,
@@ -505,6 +594,9 @@ impl RampFit<'_> {
             return None;
         }
         let (g, _) = residuals(rgb, w, &interior, Some(&best.model), band);
+        if self.exact {
+            best.model = stops::seen(best.model, px, w);
+        }
         (g <= (RATIO * f + SLACK).max(INVISIBLE)).then_some((r, best))
     }
 }
@@ -593,7 +685,7 @@ mod tests {
         let mut labels: Vec<u16> = (0..w * h).map(|q| ((q % w) / 16) as u16).collect();
         let mut fills: Vec<FillFit> = bands.iter().map(|&c| flat(c)).collect();
         let mut colors: Vec<usize> = (0..4).collect();
-        let made = merge_ramps(&rgb, w, h, &p, &mut labels, &mut fills, &mut colors);
+        let made = merge_ramps(&rgb, w, h, &p, &mut labels, &mut fills, &mut colors, true);
         assert_eq!(made, 1);
         assert_eq!(fills.len(), 1);
         assert!(fills[0].model.is_gradient());
@@ -611,10 +703,34 @@ mod tests {
         let mut fills = vec![flat(a), flat(b)];
         let mut colors = vec![0, 1];
         assert_eq!(
-            merge_ramps(&rgb, w, h, &p, &mut labels, &mut fills, &mut colors),
+            merge_ramps(&rgb, w, h, &p, &mut labels, &mut fills, &mut colors, true),
             0
         );
         assert_eq!(fills.len(), 2);
+    }
+
+    /// The hat of `noto-emoji/emoji_u1f482_1f3ff_200d_2640` at 512 px: faint lights on a dark
+    /// shape. Joined with it, they covered so little of it that one gradient for all explained
+    /// the colour within the test's limit, and the lights were gone. Bands of a ramp as far
+    /// apart as the lights are from the hat still join.
+    #[test]
+    fn faint_lights_do_not_join_the_shape_they_lie_on() {
+        let (w, h) = (96usize, 64usize);
+        let (hat, light) = ([71.0f32, 77.0, 80.0], [83.0f32, 88.0, 95.0]);
+        let between = |t: f32| std::array::from_fn(|k| (hat[k] + (light[k] - hat[k]) * t) / 255.0);
+        let p = pal(&[between(0.0), between(1.0)]);
+        let joins = |t: &dyn Fn(f32, f32) -> f32| {
+            let t: Vec<f32> = (0..w * h)
+                .map(|p| t((p % w) as f32, (p / w) as f32))
+                .collect();
+            let rgb: Vec<[f32; 3]> = t.iter().map(|&t| between(t)).collect();
+            let labels: Vec<u16> = t.iter().map(|&t| u16::from(t >= 0.5)).collect();
+            join_ramps(&RowRuns::new(&labels, w, h), Some(&rgb), w, h, &[0, 1], &p).is_some()
+        };
+        assert!(!joins(
+            &|x, y| (10.5 - (x - 40.2).hypot(y - 30.3)).clamp(0.0, 1.0)
+        ));
+        assert!(joins(&|x, y| ((x + 0.3 * y - 50.0) / 6.0).clamp(0.0, 1.0)));
     }
 
     /// The per-pixel sample gather `merge_ramps` did before [`gather_samples`], kept as its
@@ -793,7 +909,10 @@ mod tests {
                     .collect();
                 let (mut l2, mut fc) = (labels.clone(), face_color.clone());
                 let mut fills: Vec<FillFit> = fc.iter().map(|&c| flat(colors[c])).collect();
-                assert_eq!(merge_ramps(&rgb, w, h, &p, &mut l2, &mut fills, &mut fc), 0);
+                assert_eq!(
+                    merge_ramps(&rgb, w, h, &p, &mut l2, &mut fills, &mut fc, true),
+                    0
+                );
                 assert_eq!((l2, fc), (labels.clone(), face_color.clone()));
             }
         }
@@ -838,6 +957,7 @@ mod tests {
             &mut labels,
             &mut fills,
             &mut colors,
+            true,
         );
         assert_eq!(merged, 1, "clean gradient should merge into 1 cluster");
         assert!(fills[0].model.is_gradient());
@@ -877,6 +997,7 @@ mod tests {
             &mut labels_v,
             &mut fills_v,
             &mut colors_v,
+            true,
         );
         assert_eq!(merged_v, 0, "incompatible V-shaped pattern must not merge");
     }

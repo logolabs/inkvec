@@ -46,6 +46,22 @@ pub(crate) fn smooth_step(p: [f32; 3], q: [f32; 3]) -> bool {
     d2 < SMOOTH_STEP.powi(2)
 }
 
+/// How unequal the steps of a steady ramp may be: this share of a step, or rounding's reach.
+const STEADY: f32 = 0.2;
+const ROUNDED: f32 = 1.5 / 255.0;
+
+/// Whether the four pixels from `p` on, `d` apart, change in three equal steps, and do change: a
+/// ramp, however steep. The blend at the edge of a flat shape makes two equal steps at most.
+pub(crate) fn steady_ramp(rgb: &[[f32; 3]], p: usize, d: usize) -> bool {
+    let step = |k: usize| -> [f32; 3] {
+        std::array::from_fn(|c| rgb[p + (k + 1) * d][c] - rgb[p + k * d][c])
+    };
+    let mid = step(1);
+    let most = mid.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+    let alike = |o: [f32; 3]| (0..3).all(|c| (o[c] - mid[c]).abs() <= ROUNDED.max(STEADY * most));
+    most > 2.0 * ROUNDED && alike(step(0)) && alike(step(2))
+}
+
 /// Colour step between two 4-neighbouring pixels, OKLab × 100 (about CIELAB units), above
 /// which the pair is a discontinuity: the threshold `τ_d` of the discontinuity map `D` in
 /// S. Chakraborty et al. (2025), Image Vectorization via Gradient Reconstruction, Computer
@@ -203,6 +219,15 @@ mod tests {
         assert_eq!(gradients(&on, &fills), 1);
         let first = on[0];
         assert!(on.iter().all(|&l| l == first), "one region covers the ramp");
+    }
+
+    /// Three equal steps are a ramp; the blend at an edge makes two at most.
+    #[test]
+    fn a_blended_edge_is_no_steady_ramp() {
+        let steady = |v: [u8; 4]| steady_ramp(&v.map(|v| [v as f32 / 255.0; 3]), 0, 1);
+        assert!(steady([90, 102, 114, 126]) && steady([126, 114, 103, 90]));
+        assert!(!steady([90, 100, 110, 110]) && !steady([90, 90, 100, 110]));
+        assert!(!steady([90, 90, 90, 90]) && !steady([90, 100, 120, 130]));
     }
 
     /// Two flat inks meeting at an anti-aliased edge stay two flat regions.

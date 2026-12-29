@@ -454,6 +454,18 @@ oracle got the same rules, so it still checks the per-point rewrite and nothing 
 `an_overshoot_rim_inside_the_merge_radius_is_not_an_ink` (`native/tests.rs:1060-1097`), and end to
 end `a_lone_small_shape_on_a_transparent_canvas_is_drawn` (`inkvec-cli/tests/pipeline.rs:334-341`).
 
+**The second look** (`Walk::look_again`). The blend test asks along the line between two inks only, so a
+third ink can stand in for one of the two. The shadow under the compass needle of
+`noto-emoji/emoji_u1f9ed` is a grey between the clear page and the needle's dark teal, and the needle runs
+along it: the shadow was refused, its pixels went to the inks beside it one by one, and its outline came out
+in teeth. So once all inks are known, every colour that was refused as anti-aliasing is asked the question
+directly: could the inks within three pixels of such a pixel, those that show their own colour there, have
+mixed to it? If at `MIN_VOTES` pixels and more they could not, it is an ink. At 128 px that took a tenth of the
+jagged outline of the gate's 246 icons (`jagged` 0.0101 to 0.0092). Taking every small flat group of pixels for
+an ink as well was tried and dropped: it took another tenth, and cut the hair of
+`noto-emoji/emoji_u1f468_1f3ff_200d_1f393` into bands at 512 px, because the shading there passes through the
+colour of the nose.
+
 The code labels the rule (`native/palette.rs:257-262`): **Not from the literature** — "the rarity
 gate and its exemption are rules of this walk, because the published quantisers have no clear ink
 that draws nothing." **See also:** Heckbert, P. (1982), "Color image quantization for frame buffer

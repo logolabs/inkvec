@@ -27,10 +27,14 @@
 //! 4. **Lost shapes** ([`Area::missing`]): what is then still far from its fill, and no blend
 //!    of two, is a shape of its own again: a line, or the gap between two bristles. It is one
 //!    flat colour if its outline can be the reason for the rest ([`Area::soft_flat`]).
+//!    One with no edge ([`Area::has_an_edge`]) is left out if the area is cheaper than its bands
+//!    without it: shading the fills cannot follow stays as near as they come. A patch cut out of
+//!    it follows the rounding, and no artist drew it.
 //!
 //! The new paint replaces the components only if it is cheaper by the merger's own cost, with
-//! every region and layer also charged [`Agglomeration::shape_price`], and no pixel more than
-//! writing it out as it is ([`VERBATIM`]). A fill whose colour changes as fast as an edge does
+//! every region and layer also charged [`Agglomeration::shape_price`], the bands also for the
+//! lines they draw through smooth shading ([`FALSE_LINE`]), and no pixel more than writing it out
+//! as it is ([`VERBATIM`]). A fill whose colour changes as fast as an edge does
 //! is an edge that was missed, and is refused ([`FillModel::has_edge`]).
 //!
 //! Inspired by: S. Chakraborty et al. (2025), Image Vectorization via Gradient
@@ -57,17 +61,24 @@ const WALL_FALL: f32 = 0.4;
 const MIN_CORE: usize = 66;
 const MAX_CORES: usize = 4;
 /// Numbers a region or a layer is charged besides its fill's: roughly the outline it needs.
-const REGION_PARAMS: f64 = 8.0;
+pub(crate) const REGION_PARAMS: f64 = 8.0;
 /// What it is charged on top, nats per pixel of the image: a shape has to be seen to be worth
 /// its place. Removing one level from a 600th of the image pays for it, or three levels from a
 /// 5400th, at any size.
-const SHAPE_PRICE: f64 = 0.01;
+pub(crate) const SHAPE_PRICE: f64 = 0.01;
+/// What a pixel of line costs that a fill's edge draws through smooth shading, nats: the two pixels
+/// it runs between, written out. Rings around the hair of `noto-emoji/emoji_u1f468_1f3ff_200d_1f393`
+/// at 512 px were cheaper than its soft highlights until the lines were charged for; from 20 on
+/// they are not, and at 128 px three icons of the gate's 246 change between 0 and 40.
+const FALSE_LINE: f64 = 2.0 * VERBATIM;
+/// Least step between two fills that is seen as a line.
+const FALSE_STEP: f32 = 2.0 / 255.0;
 /// Difference no one sees, which costs a fill nothing, sRGB units: a level, and the rounding.
 const FORGIVEN: f64 = 1.5 / 255.0;
 /// Most that one pixel's misfit can cost, nats: written out as it is, it takes 24 bits. On a
 /// clean image that is for the nine of its square, because only a pixel with no edge beside it
 /// is looked at ([`UnionFitter::is_evidence`]), and what is lost there is lost around it.
-const VERBATIM: f64 = 24.0 * std::f64::consts::LN_2;
+pub(crate) const VERBATIM: f64 = 24.0 * std::f64::consts::LN_2;
 const VERBATIM_SQUARE: f64 = 9.0 * VERBATIM;
 /// A pixel is explained by a fill within this of it in every channel, before the noise.
 const MISFIT: f64 = 1.6 / 255.0;
@@ -113,6 +124,7 @@ struct Area<'a> {
 }
 
 /// A fill and the pixels it was found on.
+#[derive(Clone)]
 struct Paint {
     model: FillModel,
     /// Ascending.
@@ -194,7 +206,9 @@ fn missed_areas(m: &Agglomeration, mut areas: Vec<Vec<usize>>) -> Vec<Vec<usize>
 /// lie beside no edge: a steep ramp has none. The rim of the devil's face
 /// (`noto-emoji/emoji_u1f608`, 128 px) runs from `#df0be2` to `#792d85` in seven pixels. The
 /// palette cuts that into strips a pixel wide with steps of eight Lab units between them, and
-/// by the size of the steps alone no two strips belonged together.
+/// by the size of the steps alone no two strips belonged together. In a shape a few pixels thick
+/// every pixel is beside an edge, and equal steps are what tells a ramp
+/// ([`UnionFitter::steps_of_a_ramp`]).
 fn smooth_areas(m: &Agglomeration) -> Vec<Vec<usize>> {
     let (w, rgb) = (m.fitter.w, m.fitter.rgb);
     let steep = |p: usize, q: usize| m.fitter.beside_edge(p) || m.fitter.beside_edge(q);
@@ -206,7 +220,11 @@ fn smooth_areas(m: &Agglomeration) -> Vec<Vec<usize>> {
         let below = (p + w < m.group.len()).then_some(p + w);
         for q in [right, below].into_iter().flatten() {
             let (a, b) = (m.group[p], m.group[q]);
-            if a != b && (regions::smooth_step(rgb[p], rgb[q]) || !steep(p, q)) {
+            if a != b
+                && (regions::smooth_step(rgb[p], rgb[q])
+                    || !steep(p, q)
+                    || m.fitter.steps_of_a_ramp(p, q))
+            {
                 *calm.entry((a.min(b), a.max(b))).or_insert(0) += 1;
             }
         }
@@ -259,28 +277,34 @@ fn repaint(m: &Agglomeration, comps: &[usize]) -> Option<Vec<Piece>> {
     if missed < shape {
         return None;
     }
-    let old_cost = missed + comps.iter().map(|&c| price(&m.fits[c].model)).sum::<f64>();
+    let old_cost = missed
+        + comps.iter().map(|&c| price(&m.fits[c].model)).sum::<f64>()
+        + FALSE_LINE * area.false_lines(m, &old);
 
     // Every part takes a fill, and none is cheaper than a flat colour that misses nothing.
     let most = (old_cost / price(&FillModel::Flat([0.0; 3]))).ceil() as usize;
-    let (paints, to) = area.paint(m, &old, &flats, most)?;
-    let evals: Vec<FillEval> = paints.iter().map(|p| p.model.eval()).collect();
-    let left: f64 = area
-        .seen()
-        .map(|p| m.fitter.misfit(&evals[to[p] as usize], p))
-        .sum();
-    drop(evals);
-    let cost = left + paints.iter().map(|p| price(&p.model)).sum::<f64>();
-    if m.mergedbg {
-        eprintln!(
-            "  recut {} components, {} px: cost {old_cost:.0} -> {cost:.0} with {} fills, {} layers",
-            comps.len(),
-            area.all.len(),
-            paints.len(),
-            paints.iter().map(|p| p.model.glazes().len()).sum::<usize>()
-        );
+    for (paints, to) in area.paint(m, &old, &flats, most)? {
+        let evals: Vec<FillEval> = paints.iter().map(|p| p.model.eval()).collect();
+        let left: f64 = area
+            .seen()
+            .map(|p| m.fitter.misfit(&evals[to[p] as usize], p))
+            .sum();
+        drop(evals);
+        let cost = left + paints.iter().map(|p| price(&p.model)).sum::<f64>();
+        if m.mergedbg {
+            eprintln!(
+                "  recut {} components, {} px: cost {old_cost:.0} -> {cost:.0} with {} fills, {} layers",
+                comps.len(),
+                area.all.len(),
+                paints.len(),
+                paints.iter().map(|p| p.model.glazes().len()).sum::<usize>()
+            );
+        }
+        if cost < old_cost {
+            return Some(area.pieces(m, paints, &to));
+        }
     }
-    (cost < old_cost).then(|| area.pieces(m, paints, &to))
+    None
 }
 
 /// How far a fill is from a pixel.
@@ -311,7 +335,37 @@ impl UnionFitter<'_> {
             && y + 1 < h
             && around(p, w, h).all(&inside)
             && (self.spoilt.get(p) != Some(&true) || self.beyond_codec_band(p, &inside))
-            && (self.pure[p] || regions::all_inside(&self.partner[p], inside))
+            && (self.pure[p]
+                || regions::all_inside(&self.partner[p], &inside)
+                || self.amid_a_ramp(p, &inside))
+    }
+
+    /// Whether the neighbours `p < q` are among four pixels in a row that are a steady ramp.
+    fn steps_of_a_ramp(&self, p: usize, q: usize) -> bool {
+        let (w, h, d) = (self.w, self.h, q - p);
+        let (at, end) = if d == 1 { (p % w, w) } else { (p / w, h) };
+        (0..=2usize)
+            .any(|b| at >= b && at + 3 - b < end && regions::steady_ramp(self.rgb, p - b * d, d))
+    }
+
+    /// Whether `p` lies in the middle of a steady ramp ([`regions::steady_ramp`]) inside an area
+    /// and beside no edge. Its colour may be a blend of two others, but no edge makes three equal
+    /// steps. In a thin shape there is nothing else to go by: of the bar of a dumbbell, five
+    /// pixels thick, one row was evidence, and one row of a ramp is a flat colour.
+    ///
+    /// Counting the pixels at the shape's edge too, where they are in step, was measured worse: soft
+    /// edges became gradients (gate, 128 px: gradient gap 0.069 against 0.038).
+    fn amid_a_ramp(&self, p: usize, inside: impl Fn(usize) -> bool) -> bool {
+        let (w, h) = (self.w, self.h);
+        let along = |at: usize, end: usize, d: usize| {
+            (1..=2usize).any(|b| {
+                at >= b
+                    && at + 3 - b < end
+                    && (0..=3).all(|k| inside(p + k * d - b * d))
+                    && regions::steady_ramp(self.rgb, p - b * d, d)
+            })
+        };
+        (along(p % w, w, 1) || along(p / w, h, w)) && !self.beside_edge(p)
     }
 
     /// What it costs, nats, that `fill` is not the picture at pixel `p`.
@@ -355,30 +409,8 @@ impl UnionFitter<'_> {
     /// a few more where a codec blurred it. The flank of a highlight may be as steep, but it goes
     /// on the same way.
     fn beside_edge(&self, p: usize) -> bool {
-        let (w, h, rgb) = (self.w, self.h, self.rgb);
-        let step =
-            |p: usize, q: usize| -> [f32; 3] { std::array::from_fn(|k| rgb[q][k] - rgb[p][k]) };
-        let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-        let edge = |x: usize, end: usize, p: usize, d: usize, (long, gap): (usize, usize)| {
-            if x + long >= end {
-                return false;
-            }
-            let here = step(p, p + long * d);
-            let goes_on = WALL_FALL * dot(here, here);
-            let next = long + gap;
-            here.iter().any(|v| v.abs() >= WALL_STEP)
-                && !(x >= next && dot(step(p - next * d, p - gap * d), here) > goes_on)
-                && !(x + next + long < end
-                    && dot(step(p + next * d, p + (next + long) * d), here) > goes_on)
-        };
-        let (x, y) = (p % w, p / w);
-        let beside = |shape: (usize, usize)| {
-            (0..=shape.0).any(|b| {
-                (x >= b && edge(x - b, w, p - b, 1, shape))
-                    || (y >= b && edge(y - b, h, p - b * w, w, shape))
-            })
-        };
-        beside(SHARP) || self.spoilt.get(p) == Some(&true) && beside(BLURRED)
+        let blurred = self.spoilt.get(p) == Some(&true);
+        beside_edge(self.rgb, (self.w, self.h), p, blurred)
     }
 }
 
@@ -575,14 +607,15 @@ impl<'a> Area<'a> {
     }
 
     /// The area cut at its real edges only, each part under one fill, and the paint of every
-    /// image pixel of the area. `None` if that is `most` parts or more.
+    /// image pixel of the area: first without the lost shapes that have no edge, if there are any,
+    /// then with all of them. `None` if that is `most` parts or more.
     fn paint(
         &self,
         m: &Agglomeration,
         old: &HashMap<u32, FillEval>,
         flats: &[Paint],
         most: usize,
-    ) -> Option<(Vec<Paint>, Vec<u32>)> {
+    ) -> Option<Vec<(Vec<Paint>, Vec<u32>)>> {
         let open = self
             .all
             .iter()
@@ -594,7 +627,7 @@ impl<'a> Area<'a> {
         if parts.len() >= most {
             return None;
         }
-        let mut paints: Vec<Paint> = parts
+        let paints: Vec<Paint> = parts
             .into_par_iter()
             .map(|at| {
                 let seen: Vec<usize> = at.iter().copied().filter(|&p| self.evidence[p]).collect();
@@ -609,18 +642,41 @@ impl<'a> Area<'a> {
                 }
             })
             .collect();
-        let mut to = self.place(&paints)?;
+        let to = self.place(&paints)?;
         let lost = self.missing(m, old, &paints, &to);
-        if !lost.is_empty() {
-            for &p in lost.iter().flat_map(|new| &new.at) {
-                to[p] = u32::MAX;
-            }
-            for (k, paint) in paints.iter_mut().enumerate() {
-                paint.at.retain(|&p| to[p] == k as u32);
-            }
-            paints.extend(lost);
-            to = self.place(&paints)?;
+        if lost.is_empty() {
+            return Some(vec![(paints, to)]);
         }
+        let edged: Vec<Paint> = (lost.iter().filter(|l| self.has_an_edge(&l.at)))
+            .cloned()
+            .collect();
+        let mut out = Vec::new();
+        if edged.len() < lost.len() {
+            out.push(self.with(&paints, &to, edged)?);
+        }
+        out.push(self.with(&paints, &to, lost)?);
+        Some(out)
+    }
+
+    /// `paints`, `to` being the one of every pixel, with the shapes `more` cut out of them.
+    fn with(
+        &self,
+        paints: &[Paint],
+        to: &[u32],
+        more: Vec<Paint>,
+    ) -> Option<(Vec<Paint>, Vec<u32>)> {
+        if more.is_empty() {
+            return Some((paints.to_vec(), to.to_vec()));
+        }
+        let (mut paints, mut to) = (paints.to_vec(), to.to_vec());
+        for &p in more.iter().flat_map(|new| &new.at) {
+            to[p] = u32::MAX;
+        }
+        for (k, paint) in paints.iter_mut().enumerate() {
+            paint.at.retain(|&p| to[p] == k as u32);
+        }
+        paints.extend(more);
+        let to = self.place(&paints)?;
         Some((paints, to))
     }
 
@@ -793,6 +849,45 @@ impl<'a> Area<'a> {
             }
         }
         out
+    }
+
+    /// How much outline the fills `old` draw through smooth shading, px: the pixel pairs that lie on
+    /// two of them, where these differ by a visible step and the picture does not.
+    fn false_lines(&self, m: &Agglomeration, old: &HashMap<u32, FillEval>) -> f64 {
+        let f = self.fitter;
+        let at = |fill: &FillEval, p: usize| fill.color_at((p % f.w) as f64, (p / f.w) as f64);
+        let mut lines = 0u32;
+        for &p in &self.all {
+            for q in around(p, f.w, f.h).filter(|&q| q > p && self.inside[q]) {
+                if m.group[p] == m.group[q] || !regions::smooth_step(f.rgb[p], f.rgb[q]) {
+                    continue;
+                }
+                let (a, b) = (&old[&m.group[p]], &old[&m.group[q]]);
+                let (a, b) = (at(a, p), at(b, p));
+                lines += u32::from((0..3).any(|k| (a[k] - b[k]).abs() > FALSE_STEP));
+            }
+        }
+        f64::from(lines)
+    }
+
+    /// Whether most of the border of `at` (ascending) with the rest of the area is a step in the
+    /// picture, not a line through smooth shading.
+    fn has_an_edge(&self, at: &[usize]) -> bool {
+        let f = self.fitter;
+        let (mut calm, mut all) = (0u32, 0u32);
+        for &p in at {
+            for q in around(p, f.w, f.h) {
+                if self.inside[q] && at.binary_search(&q).is_err() {
+                    all += 1;
+                    calm += u32::from(
+                        regions::smooth_step(f.rgb[p], f.rgb[q])
+                            || !(f.beside_edge(p) || f.beside_edge(q))
+                            || f.steps_of_a_ramp(p.min(q), p.max(q)),
+                    );
+                }
+            }
+        }
+        !regions::mostly_calm(calm, all)
     }
 
     /// The shape `at` (ascending) as one flat colour, `under` being what it lies on. A pixel
@@ -1012,8 +1107,40 @@ impl<'a> Area<'a> {
     }
 }
 
+/// Whether pixel `p` of an image of `N` channels is beside a colour step that is over within two
+/// pixels, or, where a codec `blurred` it, within a few more.
+pub(crate) fn beside_edge<const N: usize>(
+    px: &[[f32; N]],
+    (w, h): (usize, usize),
+    p: usize,
+    blurred: bool,
+) -> bool {
+    let step = |p: usize, q: usize| -> [f32; N] { std::array::from_fn(|k| px[q][k] - px[p][k]) };
+    let dot = |a: [f32; N], b: [f32; N]| (1..N).fold(a[0] * b[0], |s, k| s + a[k] * b[k]);
+    let edge = |x: usize, end: usize, p: usize, d: usize, (long, gap): (usize, usize)| {
+        if x + long >= end {
+            return false;
+        }
+        let here = step(p, p + long * d);
+        let goes_on = WALL_FALL * dot(here, here);
+        let next = long + gap;
+        here.iter().any(|v| v.abs() >= WALL_STEP)
+            && !(x >= next && dot(step(p - next * d, p - gap * d), here) > goes_on)
+            && !(x + next + long < end
+                && dot(step(p + next * d, p + (next + long) * d), here) > goes_on)
+    };
+    let (x, y) = (p % w, p / w);
+    let beside = |shape: (usize, usize)| {
+        (0..=shape.0).any(|b| {
+            (x >= b && edge(x - b, w, p - b, 1, shape))
+                || (y >= b && edge(y - b, h, p - b * w, w, shape))
+        })
+    };
+    beside(SHARP) || blurred && beside(BLURRED)
+}
+
 /// The 4-neighbours of pixel `p` in a `w × h` image.
-fn around(p: usize, w: usize, h: usize) -> impl Iterator<Item = usize> {
+pub(crate) fn around(p: usize, w: usize, h: usize) -> impl Iterator<Item = usize> {
     let (x, y) = (p % w, p / w);
     [
         (x > 0).then(|| p - 1),

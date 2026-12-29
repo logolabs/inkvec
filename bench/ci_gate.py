@@ -53,8 +53,11 @@ What blocks a change
    more, or as many shapes too many, where the baseline had far fewer. The set's numbers
    hold such a file down to one 246th too. Shapes, not elements: twenty holes are twenty
    shapes whether one path cuts them out or twenty rectangles are drawn on top.
-4. **An icon that no longer traces**, or whose trace cannot be read.
-5. **Time**, of the set and of each family (below), when a reference build is given.
+4. **One shredded picture** (`shredded`): `SHRED_TIMES` as much outline that the artist did not
+   draw as the baseline has, and `SHRED_FROM` more. Shading copied from the pixels with patches of flat colour does this, and
+   nobody would draw it so, however close the colours are.
+5. **An icon that no longer traces**, or whose trace cannot be read.
+6. **Time**, of the set and of each family (below), when a reference build is given.
 
 What an average hides is reported beside it: the icons that got worse, the families that did
 beyond doubt, the slowest icons and the largest memory, and what the files are made of next to
@@ -214,6 +217,14 @@ CLUTTER_TIMES, CLUTTER_MORE = 2, 2
 #: 11 files by their gradients and 3 by their shapes, 5 become 34 where the artist has 4; of
 #: seven others at most 4, all by their gradients and most of them strips too (2026-12-25).
 CLUTTER_GROWTH = 1.5
+#: One picture is shredded when it has this many times as much outline that the artist did not draw
+#: as its baseline, ...
+SHRED_TIMES = 2.0
+#: ... and this much more, in sides of the picture: about that of one circle a sixteenth of it
+#: across. Of six builds' pictures those that came apart to the eye rose by x2.2 and x4.5; one that
+#: rose by x1.5 looked better, its shading soft and the rest in crumbs (`emoji_u1f6c0_1f3ff` as a
+#: JPEG, 2026-12-29).
+SHRED_FROM = 0.2
 
 
 def time_margin(cond_name: str, margins: dict, overridden: bool) -> float:
@@ -448,6 +459,16 @@ def cluttered(base_rows: dict, cur_rows: dict, tier: str) -> list[str]:
     return out
 
 
+def shredded(base_rows: dict, cur_rows: dict) -> list[str]:
+    """The pictures cut into patches: `SHRED_TIMES` as much outline that the artist did not draw as
+    the baseline has, and `SHRED_FROM` more at least. A baseline recorded before `invented` says nothing of it."""
+    return [f"{k} {base_rows[k]['invented']:.2f} -> {r['invented']:.2f} sides of the picture"
+            for k, r in sorted(cur_rows.items())
+            if k in base_rows and base_rows[k].get("invented") is not None
+            and r["invented"] >= max(SHRED_TIMES * base_rows[k]["invented"],
+                                     base_rows[k]["invented"] + SHRED_FROM)]
+
+
 def compare_time(rows: dict, margin: float) -> tuple[dict | None, list[str]]:
     """The time axis of one condition whose icons were traced by both builds: (Comparison,
     Verdict) of the set, or None when none was, and the families that slowed by more than
@@ -611,6 +632,7 @@ def judge(name: str, base_rows: dict | None, rows: dict, a: argparse.Namespace,
     if base_rows is not None:
         verdicts = compare_condition(base_rows, rows, margins)
         fails += [f"{name}, one picture spoilt: {s}" for s in spoilt(base_rows, rows)]
+        fails += [f"{name}, one picture shredded: {s}" for s in shredded(base_rows, rows)]
         fails += [f"{name}, one file cluttered: {s}"
                   for s in cluttered(base_rows, rows, BY_NAME[name].tier)]
         judged = [ax for ax in verdicts if ax in MARGINS]

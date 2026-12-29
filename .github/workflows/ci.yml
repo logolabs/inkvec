@@ -123,6 +123,7 @@ jobs:
           bench/tests/test_gate_scoring.py bench/tests/test_gt_diff.py bench/tests/test_design.py
           bench/tests/test_cases_ratchet.py bench/tests/test_steps.py bench/tests/test_holes.py
           bench/tests/test_looks.py
+          bench/tests/test_invented.py bench/tests/test_jagged.py
           bench/tests/test_turning.py bench/tests/test_runner.py bench/tests/test_raster.py
           bench/tests/test_history.py
       - name: hard cases, Quality

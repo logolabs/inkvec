@@ -93,6 +93,41 @@ fn a_border_goes_straight_through_a_block_known_to_be_off() {
     assert!(border(Some(&noise)) <= 1.0, "{}", border(Some(&noise)));
 }
 
+/// The same beside a shading. The final drawing has the border straight; a draft leaves it where the
+/// pixels have it, for what it misses is taken out of the picture.
+#[test]
+fn beside_a_gradient_only_a_draft_goes_without_the_codecs_noise() {
+    let shade = |v: f32| [v / 255.0; 3];
+    let bad = |p: usize| (16..24).contains(&(p % W)) && (16..24).contains(&(p / W));
+    let rgb: Vec<[f32; 3]> = (0..W * H)
+        .map(|p| match (p % W < 19, bad(p)) {
+            (true, false) => shade(100.0),
+            (true, true) => shade(114.0),
+            _ => shade(120.0),
+        })
+        .collect();
+    let change: Vec<[f32; 3]> = (0..W * H)
+        .map(|p| if bad(p) { [14.0; 3] } else { [0.5; 3] })
+        .collect();
+    let mut two = fills(&[shade(100.0), shade(120.0)]);
+    two[1].model = FillModel::Linear {
+        p0: (0.0, 0.0),
+        p1: (W as f64, 0.0),
+        c0: shade(120.0),
+        c1: shade(120.5),
+        interp: crate::gradient::Interp::Srgb,
+        mids: Vec::new(),
+    };
+    let border = |noise: CodecNoise| {
+        let mut labels: Vec<u16> = rgb.iter().map(|c| u16::from(c[0] > 0.43)).collect();
+        shorten(&mut labels, &rgb, (W, H), &two, 2.0 / 255.0, Some(&noise));
+        off(&labels, |_| 19.0)
+    };
+    let noise = CodecNoise::new((W, H), [(8, 8), (16, 16), (16, 16)], &change);
+    assert!(border(noise.clone().for_a_draft()) >= 2.0);
+    assert!(border(noise) <= 1.0);
+}
+
 /// A shape that the picture does show stays, however faint: 12 by 12 px, six levels off, and
 /// so does a corner of it. A stray of two pixels does not.
 #[test]

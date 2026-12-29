@@ -25,6 +25,10 @@ made, not how little it holds.
                   wrong way (`inkvec_bench/looks.py`)
     direction     how far off the artist's our outlines run, in degrees (`inkvec_bench/looks.py`):
                   the gate's measure of smoothness, taken on the outlines that can be seen
+    invented      outline of our shapes where the artist drew none, in sides of the picture: shading
+                  copied with rings, shards and specks (`inkvec_bench/invented.py`)
+    jagged        outline of ours that turns back and forth where the artist's does not, in sides of
+                  the picture (`inkvec_bench/jagged.py`)
     time          the tracer's time against a reference build (`ci_gate`, "Trace time")
 
 Shown only: `turning_gap`, |our outlines' turning - the artist's|, in radians per canvas side
@@ -42,7 +46,9 @@ had come back as strips and halves of shapes that had gone see-through passed ev
 collar as five straight lines, had passed them too. `turning_gap` blocked until 2026-12-28. It adds up
 every outline in the file, also those under another shape, and grows with every detail found: of the
 128 icons it called worse on one change, at 128 px, 106 had outlines that ran closer to the artist's.
-`direction` asks the same of the outlines that can be seen.
+`direction` asks the same of the outlines that can be seen. `invented` joined on 2026-12-29: soap
+bubbles had come back in ragged rings of flat colour, with every measure of the picture better. So did
+`jagged`: an average over all outlines hardly notices the few in teeth, and those are what one sees.
 """
 from __future__ import annotations
 
@@ -86,6 +92,8 @@ AXES = (
     Axis("holes", "macro", 0.05, "page showing through, millionths of the picture", slack=0.5),
     Axis("flaws", "macro", 0.05, "places that look wrong", slack=0.02),
     Axis("direction", "macro", 0.03, "smoothness of the visible outlines, degrees from the artist's"),
+    Axis("invented", "macro", 0.05, "outline the artist did not draw, sides of the picture", slack=0.001),
+    Axis("jagged", "macro", 0.05, "outline in teeth, sides of the picture", slack=0.001),
     Axis(TIME_AXIS, "geo", 0.25, "tracing time"),
     Axis("turning_gap", "macro", None, "turning of all outlines, from the artist's"),
     Axis("stop_gap", "macro", None, "gradient stops, from the artist's"),
@@ -100,7 +108,7 @@ BY_AXIS = {a.name: a for a in AXES}
 #: The scores kept per icon, in the order of a baseline's rows; a row ends with the SVG's hash.
 #: New ones go last: a row written before them is shorter, and lacks only those.
 ROW_AXES = ("de00", "turning", "ratio", "self_res", "geom", "geom_far", "steps", "holes",
-            "colour_gap", *design.GATE_COUNTS, "flaws", "direction")
+            "colour_gap", *design.GATE_COUNTS, "flaws", "direction", "invented", "jagged")
 #: Which count of the file each distance is taken of (`with_gaps`).
 GAP_OF = {"gradient_gap": "gradients", "stop_gap": "stops", "element_gap": "elements",
           "byte_gap": "bytes"}

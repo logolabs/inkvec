@@ -16,19 +16,18 @@ const PAR_MIN_LEN: usize = 8192;
 ///
 /// A visited pixel `p` on the `w × h` grid that the candidate claims (`claimed(p)`) votes
 /// when its value is farther than `tol` from the nearest mixture of the inks around it: the
-/// ink `ink_of(q)` of each in-image 8-neighbour `q` it does not claim, the [`MIX_INKS`] most
-/// frequent first (ties to the lower ink), then `ground`. Returns votes times `s`; 0
+/// ink `ink_of(q)` of each in-image pixel `q` within `far` of it that it does not claim, the `most`
+/// most frequent first (ties to the lower ink), then `ground`. Returns votes times `s`; 0
 /// without a full grid.
 pub(crate) fn unexplained_per_pixel<const N: usize>(
     (w, h, n, stride_px): (usize, usize, usize, usize),
     claimed: impl Fn(usize) -> bool,
     ink_of: impl Fn(usize) -> Option<usize>,
     value: impl Fn(usize) -> [f32; N],
-    inks: &[[f32; N]],
-    ground: Option<[f32; N]>,
+    (inks, ground): (&[[f32; N]], Option<[f32; N]>),
     tol: f32,
+    (far, most): (i64, usize),
 ) -> usize {
-    use super::represent::MIX_INKS;
     if w == 0 || h == 0 || n < w * h {
         return 0;
     }
@@ -39,8 +38,8 @@ pub(crate) fn unexplained_per_pixel<const N: usize>(
         }
         let (x, y) = ((p % w) as i64, (p / w) as i64);
         let mut tally: Vec<(usize, u32)> = Vec::new();
-        for dy in -1..=1i64 {
-            for dx in -1..=1i64 {
+        for dy in -far..=far {
+            for dx in -far..=far {
                 let (nx, ny) = (x + dx, y + dy);
                 if (dx == 0 && dy == 0) || nx < 0 || ny < 0 || nx >= w as i64 || ny >= h as i64 {
                     continue;
@@ -58,7 +57,7 @@ pub(crate) fn unexplained_per_pixel<const N: usize>(
             }
         }
         tally.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
-        let mut cols: Vec<[f32; N]> = tally.iter().take(MIX_INKS).map(|e| inks[e.0]).collect();
+        let mut cols: Vec<[f32; N]> = tally.iter().take(most).map(|e| inks[e.0]).collect();
         cols.extend(ground);
         let v = value(p);
         let r = if cols.is_empty() {
@@ -629,9 +628,9 @@ fn represented_per_pixel(
         |q| view.lab[q].dist(c) < nearest_px[q],
         ink_of,
         |q| view.px_srgb[q],
-        &srgb,
-        None,
+        (&srgb, None),
         represent::mixture_tolerance(sigma_noise),
+        (1, represent::MIX_INKS),
     );
     represent::represented(votes, view.lab.len().max(1) as f32)
 }

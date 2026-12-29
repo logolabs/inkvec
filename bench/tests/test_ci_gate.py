@@ -36,7 +36,7 @@ def rows(scale: float = 1.0, changed: tuple[str, ...] | None = None) -> dict:
                   "ratio": 1.2 * s, "self_res": 0.003, "geom": 0.02 * s, "geom_far": 0.001 * s,
                   "steps": 0.4 * s, "holes": 0.1 * s, "colour_gap": 0.2 * s, "gradients": n % 3,
                   "colours": 4, "stops": 2 * (n % 3), "elements": 9, "bytes": 4000 + 100 * n,
-                  "subpaths": 12, "flaws": 2.0 * s, "direction": 0.4 * s,
+                  "subpaths": 12, "flaws": 2.0 * s, "direction": 0.4 * s, "invented": 0.05 * s, "jagged": 0.01 * s,
                   "sha256": digest, "time": 0.5 + 0.25 * (n % 4), "time_ref": None,
                   "peak_mb": 20.0 + n}
     return out
@@ -299,6 +299,29 @@ class GateFlowTests(unittest.TestCase):
         code, out = run("--no-tighten")
         self.assertEqual(code, 1)
         self.assertIn(f"quality-512ss, one file cluttered: {k}: 12 -> 4000 shapes", out)
+
+    def test_one_shredded_picture_fails_whatever_the_mean_says(self):
+        before, after = rows(), rows()
+        k = next(iter(before))
+        after[k]["invented"] = before[k]["invented"] + ci_gate.SHRED_FROM - 0.01
+        self.assertEqual(ci_gate.shredded(before, after), [])
+        after[k]["invented"] += 0.02
+        self.assertEqual([s.split()[0] for s in ci_gate.shredded(before, after)], [k])
+        # Twice as much is needed too.
+        before[k]["invented"], after[k]["invented"] = 0.5, 0.95
+        self.assertEqual(ci_gate.shredded(before, after), [])
+        before[k]["invented"], after[k]["invented"] = 0.05, 0.26
+        # A baseline from before the measure names nothing.
+        del before[k]["invented"]
+        self.assertEqual(ci_gate.shredded(before, after), [])
+
+        run = Run(self.tmp)
+        run("--write-baseline")
+        after[k]["sha256"] = "e" * 64
+        run.scores["quality-512ss"] = after
+        code, out = run("--no-tighten")
+        self.assertEqual(code, 1)
+        self.assertIn(f"quality-512ss, one picture shredded: {k} 0.05 -> 0.26", out)
 
     def test_an_icon_that_no_longer_traces_fails(self):
         run = Run(self.tmp)

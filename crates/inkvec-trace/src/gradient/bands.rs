@@ -16,8 +16,9 @@ use super::*;
 use crate::color::Palette;
 
 mod colours;
+mod ink;
 mod linear;
-mod recut;
+pub(crate) mod recut;
 mod share;
 
 // ---------------------------------------------------------------------------------------
@@ -1430,9 +1431,11 @@ impl Agglomeration<'_> {
             // What the re-cut made has a fill of its own already, and no palette entry says
             // what it is: the clear gap between the hair and the sleeve of
             // `noto-emoji/emoji_u1f481_1f3fb` took the sleeve's, and was drawn white.
+            let foreign = self.foreign_ink(c);
             let own_colour = !fits[c].model.is_gradient()
                 && can_mint
                 && (c >= self.adj.len()
+                    || foreign.is_some()
                     || interior_count(&members[c], w, h, |p| group[p] == c as u32)
                         >= MIN_GRADIENT_PIXELS);
             let minted = can_mint && (fits[c].model.is_gradient() || own_colour);
@@ -1441,7 +1444,7 @@ impl Agglomeration<'_> {
                 for &p in &members[c] {
                     labels[p] = id;
                 }
-                out.push(fits[c].clone());
+                out.push(foreign.map_or_else(|| fits[c].clone(), |own| flat_only(own, lambda)));
                 ink.push(comp_label[c] as usize);
             } else {
                 pooled[comp_label[c] as usize] = true;

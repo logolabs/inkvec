@@ -329,6 +329,54 @@ fn two_flats_with_a_soft_edge_stay_two() {
     }
 }
 
+/// The bar of a dumbbell on white: five rows, each twelve levels darker than the last, is one
+/// shape with one gradient, not a strip for every shade (`emoji_u1f3cb_200d_2642` at 128 px).
+#[test]
+fn a_shaded_bar_five_pixels_thick_is_one_gradient() {
+    let (w, h) = (60usize, 40usize);
+    let rgb: Vec<[f32; 3]> = (0..w * h)
+        .map(|p| match p / w {
+            y @ 18..=22 if (5..55).contains(&(p % w)) => [(176 - 12 * (y - 18)) as f32 / 255.0; 3],
+            _ => [1.0; 3],
+        })
+        .collect();
+    let inks = [1.0, 164.0 / 255.0, 134.0 / 255.0];
+    let (drawn, regions) = merged(&rgb, w, h, &inks);
+    assert_eq!(regions, 2, "the bar and the page");
+    // Its ends are rounder than the artist's: a gradient under three pixels wide is taken for an
+    // edge, and the rows at the bar's edges, which may be blends, are not measured.
+    for x in 15..45 {
+        let row = |y: usize| drawn[y * w + x][0];
+        for y in 18..=22 {
+            let off = (row(y) - rgb[y * w + x][0]).abs();
+            assert!(off < 8.0 / 255.0, "{x},{y}: {off}");
+            assert!(
+                y == 18 || row(y) < row(y - 1),
+                "{x},{y}: darker down the bar"
+            );
+        }
+    }
+}
+
+/// A small brown shape on yellow whose nearest ink is the grey of a bar elsewhere is brown: an
+/// eyebrow two pixels thick has no interior, and took the grey (`emoji_u1f3cb_200d_2642`).
+#[test]
+fn a_small_shape_takes_no_colour_it_does_not_show() {
+    let (w, h) = (60usize, 40usize);
+    let (yellow, grey, brown) = ([1.0, 0.79, 0.16], [0.48f32; 3], [0.43f32, 0.3, 0.25]);
+    let at = |p: usize| match (p % w, p / w) {
+        (10..=50, 25..=34) => grey,
+        (20..=29, 8..=9) => brown,
+        _ => yellow,
+    };
+    let rgb: Vec<[f32; 3]> = (0..w * h).map(at).collect();
+    let (drawn, _) = merged_in(&rgb, w, h, vec![yellow, grey], 0.5 / 255.0);
+    for p in [8 * w + 24, 30 * w + 30, 0] {
+        let near = (0..3).all(|k| (drawn[p][k] - rgb[p][k]).abs() < 2.0 / 255.0);
+        assert!(near, "{:?} for {:?}", drawn[p], rgb[p]);
+    }
+}
+
 /// See-through highlights that overlap over one colour are one shape. Every band of the palette
 /// goes round both, so no union of bands is one gradient, and whole bands came back as flat
 /// strips. Cut into a region each, the overlap, where the colour is neither's, came out in

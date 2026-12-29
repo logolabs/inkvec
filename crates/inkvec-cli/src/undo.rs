@@ -188,7 +188,7 @@ pub(crate) fn undone<T, E>(
         Look::Damaged(first, _, noise) if codec.is_some() => {
             let better = Args {
                 undone: true,
-                codec_noise: noise.clone().map(Arc::new),
+                codec_noise: (noise.clone()).map(|n| Arc::new(n.for_a_draft())),
                 exact_pixels: Exact::No,
                 // Neither changes what is seen of a drawing by more than a pixel here and there.
                 no_repair: true,

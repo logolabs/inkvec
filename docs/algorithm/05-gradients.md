@@ -88,6 +88,14 @@ Either way the loop just stops: "every merge accepted so far stands and the othe
    - **Layers** (`Area::glaze`, `gradient/glaze/solve.rs`): each part takes a base, flat or a gradient, under up to eight **glazes**: radial layers of one colour that go from solid to clear (`Glaze`). That is what the artists use: of the 717 see-through gradients in the Noto emoji 643 are radial, 628 go all the way from solid to clear and 657 have one colour. All parameters of the base and the layers are solved for together by Levenberg–Marquardt with exact derivatives; an ellipse is held as a 2×2 triangular matrix, which has no special point at the circle. A layer is added where the drawing so far is furthest off, for as long as it pays. Two rules about what may be drawn are kept while solving and not only checked afterwards, because a fill that breaks one is worth nothing and the search ends there. No layer's ramp gets narrower than an edge (`Solver::widen`), nor stays a whole layer that is (`Solver::grow`). And a stop of the base that the pixels do not pay for goes (`plainest`): one in excess drifts to where hardly any pixel is and takes any colour, which looks like an edge. On the peach (`noto-emoji/emoji_u1f351`) one drifted to 2 % of the radius and ended the search before the first layer; it came back in 19 pieces, and now in 7 with 0.98 of the artist's coordinates.
    - **Past the edge** (`Area::rim`): the pixels just outside are blends and no evidence, but the fill is drawn there too. They count a tenth, with the colour the inside goes on to.
    - **Lost shapes** (`Area::missing`): what is still far from its fill, and no blend of two, is a shape of its own again. A thin one has hardly a pixel that is all its own, so it is first tried as one flat colour under a soft outline (`Area::soft_flat`): the six gaps between the bristles of `noto-emoji/emoji_u1faa5` had come back as six gradients.
+   - **No patches** (`Area::has_an_edge`, `FALSE_LINE`). A lost shape whose border lies in smooth shading is a patch: it follows the rounding, and nobody drew it. The area is first painted without such patches, then with them, and keeps its old bands only if both cost more. The bands pay for every pixel of line they draw where the picture has none, `FALSE_LINE = 33` nats, the two pixels it runs between written out. The rings in the hair of `noto-emoji/emoji_u1f468_1f3ff_200d_1f393` at 512 px were cheaper than its highlights before that. Replacing the bands at any cost was measured too: it helped two icons at 128 px and spoilt six, among them the bat, which lost a shape.
+   - **Thin shapes** (`UnionFitter::amid_a_ramp`, `regions::steady_ramp`): a pixel between two others in colour may be a blend, and was no evidence for a gradient. In the bar of a dumbbell five pixels thick (`noto-emoji/emoji_u1f3cb_200d_2642` at 128 px) that left one row, and one row of a ramp is a flat colour. Three equal steps in a row are a ramp and no edge, so the pixels inside such a run count.
+
+   On the gate's 246 icons these two and the see-through part (below) took the outline that no artist drew (`invented`, in sides of the picture) from 0.084 on `main` to 0.006 at 512 px and from 0.070 to 0.018 on JPEGs.
+
+   **See-through shading** is cut the same way (`native/fade/cut.rs`), on colour and opacity at once: the area takes in the clear ground it encloses, is cut at its real edges, and each part takes one fade or one colour at one opacity. Overlapping bubbles are the case it was made for (`noto-emoji/emoji_u1f6c0_1f3ff`). Where most pixels are beside an edge, the bands are joined two by two instead. A piece too small to be a part goes to the part it touches most, and a fade that hardly differs from a flat colour is painted flat (`UNSEEN`), but only once every pixel has its part: chosen before, the flat colour drew the pixels beside the edges to the wrong side and the bubbles came out jagged.
+
+   **A small shape takes no colour it does not show** (`Agglomeration::foreign_ink`). A flat shape too thin to have an interior is drawn in its palette ink, which it shares with every shape of about that colour. An eyebrow came out in the grey of a dumbbell. If most of its pixels are further than `FOREIGN_INK` (30 levels) from every blend of that ink with what lies under it, and a quarter of them agree on another colour, it takes that one.
 
    The new paint stands only if it is cheaper by the same cost, with a price on every region and layer (`Agglomeration::shape_price`): eight numbers for its outline, and `SHAPE_PRICE = 0.01` nats per pixel of the image, because a shape has to be seen to be worth its place in the file. Differences up to a level and a half (`FORGIVEN`) cost nothing. No pixel costs more than writing it out as it is, 24 bits (`VERBATIM`), and on a clean image nine times that, because there a pixel is counted only where its whole square has no edge, so what is lost at one is lost around it. Counted in full, a half covered pixel at a shape's edge missed by tens of thousands of nats, and a colour that missed a few of them by a tenth less paid for a sliver of its own (`bindings/contract/tiny.png`, whose error rose by a fifth). It is charged to the work cap before it starts, and no layer is tried past the deadline. Two bounds end it early with the same result: once an area has so many parts that a flat colour each would already cost as much as the old paint, nothing is solved, and no layer is tried whose price alone, with those before it, reaches the best cost so far. On JPEGs, where most areas are the codec's noise, that is a fifth of the band merge's time.
 
@@ -132,11 +140,19 @@ false steps 0.51 → 0.49 levels, flaws 0.76 → 0.74 an icon, colour error 0.11
 `a_faint_border_under_block_noise_is_straight`, `a_shape_the_pixels_pay_for_stays`,
 `a_visible_edge_is_left_alone`, `no_patch_is_split`.
 
-On a JPEG of flat colours it runs a second time, within 3 px of the border it found, with the noise that
+On a JPEG it runs a second time, within 3 px of the border it found, with the noise that
 each block of the codec has instead of one for the picture. That noise says *where* a border is: a tile of
 `synthetic/mosaic_grid6` has straight sides then. It does not say *whether* a shape exists, and asked that it
-gave the goggles of `noto-emoji/emoji_u1f469_1f3fb_200d_1f52c` to the lens; hence only near the border, and not
-where there are gradients, whose own misfit it would take for the picture's.
+gave the goggles of `noto-emoji/emoji_u1f469_1f3fb_200d_1f52c` to the lens; hence only near the border. The
+draft that the codec's marks are read from (`undo.rs`) goes without it where there are gradients: their own misfit
+would count as the picture's, and what a draft leaves out is taken out of the picture. Until 2026-12-29 the final
+drawing went without it there too. On the 246 JPEGs, with the heavier colour noise of the next paragraph, outline
+in teeth (`jagged`) went from 0.0126 to 0.0086 and false steps from 0.35 to 0.32 levels.
+
+A JPEG keeps one colour sample for two pixels each way, so what is wrong with its colours runs on twice as far as
+what is wrong with its brightness, and neighbouring pixels that agree say less than they seem to. The two colours'
+noise counts `BORDER` = 2 times here, and `OUTLINE` = 8 times where the outline is read from areas
+(`boundary_opt/reading.rs`), in the final drawing only.
 
 ### Faint features on a JPEG (`gradient/carve/faint.rs`)
 

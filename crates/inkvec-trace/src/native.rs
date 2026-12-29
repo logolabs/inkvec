@@ -1131,7 +1131,7 @@ pub fn trace_color(img: &Rgba, opts: &ColorOptions, alpha: &[f32]) -> ColorTrace
         (&fills_by_label, &label_ink, &fade_of_label),
         &mut pal,
     );
-    let face_alpha = rim_alpha(&face_fade, &face_color, &pal);
+    let face_alpha = rim_alpha(&labels, (w, h), &face_fade, &face_color, &pal);
     crate::finish_color_trace_alpha(
         img,
         opts,
@@ -1236,15 +1236,39 @@ fn settle_fills(
     );
 }
 
-/// Where a face meets the ground the boundary is placed by its opacity there: a fade's
-/// rim, a wash's one opacity.
-fn rim_alpha(face_fade: &[Option<Fade>], face_color: &[usize], pal: &Palette) -> Vec<f32> {
-    face_fade
-        .iter()
-        .zip(face_color)
-        .map(|(fade, &ink)| match fade {
-            Some(f) => f.rim_alpha(),
-            None => pal.alpha.get(ink).copied().unwrap_or(1.0),
+/// Where a face meets the ground the boundary is placed by its opacity there: a wash's one
+/// opacity, and for a fade the mean over its pixels beside the clear ground. A glow has faded
+/// out there and a bubble is at its strongest.
+fn rim_alpha(
+    labels: &[u16],
+    (w, h): (usize, usize),
+    face_fade: &[Option<Fade>],
+    face_color: &[usize],
+    pal: &Palette,
+) -> Vec<f32> {
+    let ink_alpha = |f: usize| pal.alpha.get(face_color[f]).copied().unwrap_or(1.0);
+    let clear = |f: u16| {
+        let f = usize::from(f);
+        f < face_color.len() && face_fade[f].is_none() && ink_alpha(f) <= CLEAR_INK_ALPHA
+    };
+    let mut rim = vec![(0.0f32, 0u32); face_color.len()];
+    if face_fade.iter().any(Option::is_some) {
+        for (p, &f) in labels.iter().enumerate() {
+            let Some(Some(fade)) = face_fade.get(usize::from(f)) else {
+                continue;
+            };
+            if gradient::bands::recut::around(p, w, h).any(|q| clear(labels[q])) {
+                let r = &mut rim[usize::from(f)];
+                r.0 += fade.alpha.color_at((p % w) as f64, (p / w) as f64)[0];
+                r.1 += 1;
+            }
+        }
+    }
+    (0..face_color.len())
+        .map(|f| match &face_fade[f] {
+            Some(_) if rim[f].1 > 0 => rim[f].0 / rim[f].1 as f32,
+            Some(fade) => fade.rim_alpha(),
+            None => ink_alpha(f),
         })
         .collect()
 }

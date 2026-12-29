@@ -26,6 +26,17 @@ const COLOUR: [[f64; 3]; 3] = [
 /// with 1 they had 6 % more coordinates, drawn after the noise, and with 16 corners were lost.
 const ALIKE: f64 = 4.0;
 
+/// How many times as much again the noise of the two colours counts where a border runs between two
+/// fills: a JPEG keeps one colour sample for two pixels each way, so what is wrong with it runs on
+/// twice as far as what is wrong with the brightness.
+pub(crate) const BORDER: f64 = 2.0;
+
+/// And where an outline is read from areas. There a row of pixels that are off alike looks like a
+/// bump that all of them agree on, and it was drawn: teeth between two greens of
+/// `synthetic/mosaic_grid6`. Of 1, 2, 4, 8 and 16 the outlines run closest to the artists' with 8
+/// and 16, on the gate's 246 icons as JPEGs.
+pub(crate) const OUTLINE: f64 = 8.0;
+
 /// The variance of a picture's brightness and two colours, block by block.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CodecNoise {
@@ -35,6 +46,8 @@ pub struct CodecNoise {
     blocks: [(usize, usize); 3],
     /// Of every block of each channel, row by row, colours from 0 to 1.
     variance: [Vec<f32>; 3],
+    /// See [`Self::for_a_draft`].
+    pub(crate) draft: bool,
 }
 
 impl CodecNoise {
@@ -67,13 +80,26 @@ impl CodecNoise {
             height,
             blocks,
             variance,
+            draft: false,
+        }
+    }
+
+    /// The same for a drawing that is only made to take the codec's marks out of the picture. It
+    /// keeps closer to the pixels ([`BORDER`] and [`OUTLINE`] do not count): what a draft leaves
+    /// out goes from the picture, too. The snowboarder's goggles, `noto-emoji/emoji_u1f3c2_1f3fd`,
+    /// lost their pale frame that way.
+    pub fn for_a_draft(self) -> Self {
+        Self {
+            draft: true,
+            ..self
         }
     }
 
     /// The covariance of red, green, blue and opacity (which a JPEG has none of) in a pixel of the
     /// picture traced, which is `across` px wide: as wide as the JPEG, or with as many pixels
-    /// more on either side.
-    pub(crate) fn at(&self, across: usize, (x, y): (i64, i64)) -> [[f64; 4]; 4] {
+    /// more on either side. The noise of the two colours counts `colours` times,
+    /// but in a draft.
+    pub(crate) fn at(&self, across: usize, (x, y): (i64, i64), colours: f64) -> [[f64; 4]; 4] {
         let before = across.saturating_sub(self.width) as i64 / 2;
         let inside = |v: i64, n: usize| (v - before).clamp(0, n as i64 - 1) as usize;
         let (x, y) = (inside(x, self.width), inside(y, self.height));
@@ -81,9 +107,14 @@ impl CodecNoise {
         for (k, by) in COLOUR.iter().enumerate() {
             let (w, h) = self.blocks[k];
             let v = f64::from(self.variance[k][y / h * self.width.div_ceil(w) + x / w]);
+            let times = if k == 0 || self.draft {
+                ALIKE
+            } else {
+                ALIKE * colours
+            };
             for (row, a) in out.iter_mut().zip(by) {
                 for (o, b) in row.iter_mut().zip(by) {
-                    *o += ALIKE * v * a * b;
+                    *o += times * v * a * b;
                 }
             }
         }
@@ -120,21 +151,32 @@ mod tests {
             ([0.0, -0.344_136, 1.772], blue, bright),
         ] {
             let n = half(change);
-            let v = along(&n.at(32, (5, 5)), &off);
+            let v = along(&n.at(32, (5, 5), 1.0), &off);
             assert!((v - level).abs() < 1e-3 * level, "{v}");
-            assert!(along(&n.at(32, (5, 5)), &still) < 1e-6 * level);
-            assert!(along(&n.at(32, (20, 5)), &off) < 1e-6 * level);
+            assert!(along(&n.at(32, (5, 5), 1.0), &still) < 1e-6 * level);
+            assert!(along(&n.at(32, (20, 5), 1.0), &off) < 1e-6 * level);
         }
+    }
+
+    #[test]
+    fn only_the_colours_are_doubted_more() {
+        let along_bright =
+            |n: &CodecNoise, c| along(&n.at(32, (5, 5), c), &[0.299, 0.587, 0.114, 0.0]);
+        let along_blue =
+            |n: &CodecNoise, c| along(&n.at(32, (5, 5), c), &[-0.169, -0.331, 0.5, 0.0]);
+        let (grey, blue) = (half([1.0; 3]), half([0.0, -0.344_136, 1.772]));
+        assert!((along_bright(&grey, OUTLINE) / along_bright(&grey, 1.0) - 1.0).abs() < 1e-6);
+        assert!((along_blue(&blue, OUTLINE) / along_blue(&blue, 1.0) - OUTLINE).abs() < 1e-6);
     }
 
     #[test]
     fn a_picture_with_a_border_keeps_its_blocks() {
         let n = half([1.0; 3]);
         for (x, y) in [(0, 0), (15, 3), (16, 15), (31, 8)] {
-            assert_eq!(n.at(32, (x, y)), n.at(36, (x + 2, y + 2)));
+            assert_eq!(n.at(32, (x, y), 1.0), n.at(36, (x + 2, y + 2), 1.0));
         }
         // The border is like the pixels beside it.
-        assert_eq!(n.at(36, (0, 0)), n.at(32, (0, 0)));
-        assert_eq!(n.at(36, (35, 19)), n.at(32, (31, 15)));
+        assert_eq!(n.at(36, (0, 0), 1.0), n.at(32, (0, 0), 1.0));
+        assert_eq!(n.at(36, (35, 19), 1.0), n.at(32, (31, 15), 1.0));
     }
 }

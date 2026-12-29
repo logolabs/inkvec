@@ -362,6 +362,72 @@ fn a_repeated_shape_still_reaches_under_its_neighbour() {
     assert!(left > 33.9 && right > 33.9, "{left} {right}: {svg}");
 }
 
+/// Two soap bubbles on a clear page, each solid at its rim and fading to nothing at its centre, the
+/// second over the first. `n` px across, eight samples a pixel each way.
+fn bubbles(n: usize) -> Rgba {
+    let blue = [0.5, 0.87, 0.92];
+    let opacity = |x: f32, y: f32| {
+        [(0.36, 0.5), (0.66, 0.5)]
+            .iter()
+            .fold(0.0, |under, &(cx, cy)| {
+                let r = ((x - cx).powi(2) + (y - cy).powi(2)).sqrt() / 0.22;
+                let a = if r > 1.0 {
+                    0.0
+                } else {
+                    ((r - 0.3) / 0.7).max(0.0) * 0.9
+                };
+                a + under * (1.0 - a)
+            })
+    };
+    image(n, n, |x, y| {
+        let at = |c: usize, k: usize| (c as f32 + (k as f32 + 0.5) / 8.0) / n as f32;
+        let sum: f32 = (0..64).map(|k| opacity(at(x, k % 8), at(y, k / 8))).sum();
+        let a = (sum / 64.0 * 255.0).round() / 255.0;
+        [blue[0], blue[1], blue[2], a]
+    })
+}
+
+/// Overlapping see-through bubbles are a few faded shapes, not rings and shards of one
+/// opacity each (`noto-emoji/emoji_u1f6c0_1f3ff`). At 64 px one is too small for that yet.
+#[test]
+fn bubbles_that_overlap_are_faded_shapes_and_not_rings() {
+    for n in [96, 128, 200, 256] {
+        let svg = traced_svg(bubbles(n), &Args::default());
+        let drawn = shapes(&svg);
+        assert!(drawn <= 4, "{n} px: {drawn} shapes\n{svg}");
+        assert!(svg.contains("stop-opacity"), "{n} px: no fade");
+    }
+}
+
+/// The see-through shadow of a dark bar, 1.4 px of it to be seen beside the bar. Its pixels are greys
+/// between the page and the bar, as those of the bar's own edge are, and it was lost
+/// (`noto-emoji/emoji_u1f9ed`, where it came out in teeth).
+#[test]
+fn a_thin_shadow_beside_a_dark_bar_is_not_its_edge() {
+    let bar = |x: f32, y: f32| (x - y).abs() < 48.0 && (x + y - 128.0).abs() < 6.4;
+    for strength in [0.27, 0.4] {
+        let svg = traced_svg(
+            image(128, 128, |x, y| {
+                let (mut dark, mut all) = (0.0, 0.0f32);
+                for k in 0..64 {
+                    let at = |c: usize, k: usize| c as f32 + (k as f32 + 0.5) / 8.0;
+                    let (u, v) = (at(x, k % 8), at(y, k / 8));
+                    if bar(u, v) {
+                        dark += 1.0 / 64.0;
+                        all += 1.0 / 64.0;
+                    } else if bar(u - 1.0, v - 1.0) {
+                        all += strength / 64.0;
+                    }
+                }
+                let ink = if all > 0.0 { 0.133 * dark / all } else { 0.0 };
+                [ink, ink, ink, (all * 255.0).round() / 255.0]
+            }),
+            &Args::default(),
+        );
+        assert_eq!(shapes(&svg), 2, "{strength}: {svg}");
+    }
+}
+
 /// `--max-dim` writes the geometry in capped space but presents it at the arrival size: the
 /// `viewBox` shrinks to the capped raster while `width`/`height` keep the size that arrived.
 #[test]

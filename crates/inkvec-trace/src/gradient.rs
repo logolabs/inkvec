@@ -118,7 +118,7 @@ const LEAST_RAMP_LOSSY: (f64, f64) = (9.0, 4.0);
 const EDGE_STEP: f32 = 8.0 / 255.0;
 
 /// [`LEAST_RAMP`] in an image with this much noise.
-fn least_ramp(sigma: f64) -> (f64, f64) {
+pub(crate) fn least_ramp(sigma: f64) -> (f64, f64) {
     if sigma > crate::coverage::NOISE_FLOOR {
         LEAST_RAMP_LOSSY
     } else {
@@ -296,7 +296,7 @@ impl FillModel {
     /// Whether its colour visibly changes within less than `least` px, and is level to either
     /// side of that: two colours with an edge between them, and no shading ([`LEAST_RAMP`]).
     /// The second limit is for the see-through layers.
-    fn has_edge(&self, least: (f64, f64)) -> bool {
+    pub(crate) fn has_edge(&self, least: (f64, f64)) -> bool {
         let across = match self.base() {
             FillModel::Linear { p0, p1, .. } => (p1.0 - p0.0).det_hypot(p1.1 - p0.1),
             FillModel::Radial { r, aspect, .. } => r / aspect,

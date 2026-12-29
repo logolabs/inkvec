@@ -265,9 +265,9 @@ impl Walk<'_, '_> {
                 &self.claim,
                 &self.nearest_ink,
                 |d| view.srgb[d],
-                &self.axes.srgb,
-                None,
+                (&self.axes.srgb, None),
                 represent::mixture_tolerance(sigma_noise),
+                represent::BESIDE,
             );
             if self.paldbg {
                 eprintln!(

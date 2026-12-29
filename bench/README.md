@@ -49,6 +49,8 @@ measures how far a trace is from what the artist made.
 | `holes` | solid parts: page showing through them, paint on the empty page (`holes.py`) | 5 % |
 | `flaws` | what a person sees: places where an outline is missing, made up or runs the wrong way (`looks.py`) | 5 % |
 | `direction` | smoothness: which way the outlines run where they can be seen, in degrees (`looks.py`) | 3 % |
+| `invented` | outline of our shapes where the artist drew none, in sides of the picture (`invented.py`) | 5 % |
+| `jagged` | outline that turns back and forth where the artist's does not, in sides of the picture (`jagged.py`) | 5 % |
 | `time` | (the tracer's CPU time against the build of `--time-ref`) | 25 %, 40 % in Fast; twice that in any one family |
 | `turning_gap` | how much all outlines turn, also the hidden ones (`turning.py`) | shown only |
 | `stop_gap`, `element_gap`, `byte_gap` | gradient stops, elements, file size, as ratios | shown only |
@@ -81,6 +83,17 @@ On the change that brought the pixel refit and the area fit it called 128 icons 
 them the outlines that can be seen ran closer to the artist's, and the visible flaws had gone from 3.4 to
 1.1 an icon. It is shown, since a rise on hidden outlines is still worth a look, and `direction` decides.
 
+`invented` joined on 2026-12-29. A tracer can copy soft shading with rings, shards and specks of flat
+colour: the picture comes out close, and closer with every speck, but nobody would draw it so. Every
+other measure looks at the picture, and praised the soap bubbles of one emoji for it. This one looks at
+the shapes: how much visible outline of ours lies where the artist's file has no outline and its picture
+no sharp edge. The artist's own file reads 0.
+
+`jagged` joined with it. An outline that follows the pixels comes out in teeth, close to the artist's and
+at once seen as wrong. `direction` averages over all outlines and hardly notices: a change that
+took a tenth of the teeth away at 128 px read 0.281 before and 0.284 after. This one counts only outline that turns
+back and forth by 40 degrees within a stretch of a pixel or two, where theirs does not.
+
 ### What blocks a change
 
 1. **The set.** The change of every measure gets a paired, family-stratified bootstrap interval
@@ -94,8 +107,10 @@ them the outlines that can be seen ran closer to the artist's, and the visible f
 3. **One cluttered file.** So does one with more than twice the artist's gradients or shapes and
    two more, where the baseline had far fewer. (Shapes, not elements: twenty holes are twenty shapes
    whether one path cuts them out or twenty rectangles lie on top.)
-4. **An icon that no longer traces**, or whose trace cannot be read.
-5. **Time**, of the set and of each family of icons.
+4. **One shredded picture.** So does one with twice the baseline's `invented` outline, and a fifth of
+   the picture's side more.
+5. **An icon that no longer traces**, or whose trace cannot be read.
+6. **Time**, of the set and of each family of icons.
 
 Every run also names the icons that got worse, the families that did, the slowest icons and the
 largest memory, and prints what the files are made of beside the artists' (`gate_report.py`).

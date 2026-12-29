@@ -22,7 +22,7 @@
 
 use super::doubt::ends;
 use super::{Problem, Vars};
-use crate::codec_noise::{along as noise_along, CodecNoise};
+use crate::codec_noise::{along as noise_along, CodecNoise, OUTLINE};
 use crate::gradient::FillModel;
 use inkvec_core::Point;
 
@@ -156,7 +156,7 @@ pub(super) fn read(
                 let pixel = (at(pc.from.x, pc.to.x), at(pc.from.y, pc.to.y));
                 e2 = e2.max(near.at(pixel.0, pixel.1));
                 if let Some(c) = codec {
-                    noise = c.at(prob.w, pixel);
+                    noise = c.at(prob.w, pixel, OUTLINE);
                 }
             }
             e2 = e2.max(of(pc.l)).max(of(pc.r));
@@ -207,7 +207,7 @@ pub(super) fn read(
         let mut noise = of(face).max(near.most(pixel.0, pixel.1));
         if let Some(c) = codec {
             let square = off.iter().map(|d| d * d).sum::<f64>().max(1e-12);
-            let c = c.at(prob.w, (pixel.0 as i64, pixel.1 as i64));
+            let c = c.at(prob.w, (pixel.0 as i64, pixel.1 as i64), OUTLINE);
             noise += noise_along(&c, &off) / square;
         }
         let found = tip(prob, pixel, face, off, colour, noise);

@@ -110,6 +110,8 @@ const share = v => Math.round(v) + '\u00a0%', whole = places(0);
 const MEASURES = [
   {id: 'flaws', box: 'blocks', name: 'Places that look wrong', what: 'outlines missing, made up or running the wrong way, per icon', show: places(2)},
   {id: 'direction', box: 'blocks', name: 'Smoothness', what: 'how far off theirs our visible outlines run, degrees', show: places(2)},
+  {id: 'invented', box: 'blocks', name: 'Invented outline', what: 'where the artist drew none, sides of the picture', show: places(3)},
+  {id: 'jagged', box: 'blocks', name: 'Jagged outline', what: 'turning back and forth where theirs does not, sides of the picture', show: places(4)},
   {id: 'de00', box: 'blocks', name: 'Colour error', what: 'CIEDE2000, on a white page', show: places(3)},
   {id: 'geom', box: 'blocks', name: 'Edge distance', what: 'between our edges and theirs, px', show: places(3)},
   {id: 'steps', box: 'blocks', name: 'False steps', what: 'sharp changes in smooth shading, grey levels', show: places(3)},
@@ -295,7 +297,7 @@ function changes() {
 function finding() {
   const first = shown[0], last = shown.at(-1);
   if (!first || first === last) return;
-  const moved = ['flaws', 'direction', 'de00', 'geom', 'steps', 'ratio_gap', 'gradient_gap'].map(id => MEASURES.find(m => m.id === id))
+  const moved = ['flaws', 'direction', 'invented', 'jagged', 'de00', 'geom', 'steps', 'ratio_gap', 'gradient_gap'].map(id => MEASURES.find(m => m.id === id))
     .map(m => [m, value(first, m, 'all'), value(last, m, 'all')]).filter(([, a, b]) => a && b != null)
     .sort(([, a, b], [, c, d]) => Math.abs(Math.log((d || 1e-9) / c)) - Math.abs(Math.log((b || 1e-9) / a))).slice(0, 3)
     .map(([m, a, b]) => `${m.name.toLowerCase()}${m.points ? ' off the artist’s count' : ''} ${change(m, b, a)[0]}`);

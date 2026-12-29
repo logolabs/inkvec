@@ -448,6 +448,10 @@ class ImageScore:
     # degrees (`inkvec_bench/looks.py`).
     flaws: float = 0.0
     direction: float = 0.0
+    # Outline of ours where the artist drew none (`inkvec_bench/invented.py`).
+    invented: float = 0.0
+    # Outline of ours that turns back and forth where theirs does not (`inkvec_bench/jagged.py`).
+    jagged: float = 0.0
     # Share of the two files' colours that only one has (`design.palette_gap`).
     colour_gap: float = 0.0
     # What the file holds (`design.GATE_COUNTS`).
@@ -600,6 +604,8 @@ def _init_worker():
 #: (`inkvec_bench/looks.py`), are scored. Two readers learnt a shape whose fills are layered
 #: inside a `<clipPath>`: its outline counts, once, in `ratio`, and the page-sized sheets of
 #: fill do not in `turning`. No earlier trace writes one, so every earlier signal is unchanged.
+#: `invented`, outline where the artist drew none (`inkvec_bench/invented.py`), and `jagged`,
+#: outline in teeth (`inkvec_bench/jagged.py`), joined on 2026-12-29; nothing else changed.
 SCORER_VERSION = 5
 
 
@@ -680,11 +686,13 @@ def gt_pixels(gt: Path, corpus: str, stem: str) -> np.ndarray:
 def artist_page(gt: Path, ref8: np.ndarray, raster_px: int) -> dict[str, np.ndarray]:
     """What the measures read of the artist's file at every pixel of its render `ref8`:
     `smooth` (`steps.smooth`), its coverage `cover`, where that is `even` (`holes.even`) and
-    where it is `inked` (`holes.inked`); and its outlines, `edges` (`looks.edges`).
+    where it is `inked` (`holes.inked`); its outlines, `edges` (`looks.edges`); all it has drawn
+    an outline at, `drawn` (`invented.drawn`), and which way those run, `lines` (`jagged.lines`).
     Kept in the cache by the file's hash: it is the same in every run."""
-    from inkvec_bench import holes, looks, render, steps
-    rule = (f"4|{JUDGE_SIZE}|{raster_px}|{steps.SPAN}|{steps.EDGE}|{holes.NEAR_WHITE}|"
-            f"{looks.SMOOTH}|{looks.SEEN}|")
+    from inkvec_bench import holes, invented, jagged, looks, render, steps
+    rule = (f"6|{JUDGE_SIZE}|{raster_px}|{steps.SPAN}|{steps.EDGE}|{holes.NEAR_WHITE}|"
+            f"{looks.SMOOTH}|{looks.SEEN}|{invented.NEAR}|{invented.SHARP}|{invented.WHOLE}|"
+            f"{invented.WIDE}|")
     key = hashlib.sha256(rule.encode() + gt.read_bytes()).hexdigest()[:32]
     cp = CACHE / "page" / f"{key}.npz"
     n = ref8.shape[0]
@@ -692,20 +700,23 @@ def artist_page(gt: Path, ref8: np.ndarray, raster_px: int) -> dict[str, np.ndar
         with suppress(OSError, ValueError, KeyError, zipfile.BadZipFile), np.load(cp) as z:
             bits = {k: np.unpackbits(z[k], count=n * n).reshape(n, n).astype(bool)
                     for k in ("smooth", "even", "inked")}
-            return {**bits, "cover": z["cover"], "edges": (z["at"], z["angle"], z["length"])}
+            return {**bits, "cover": z["cover"], "drawn": z["drawn"], "lines": z["lines"],
+                    "edges": (z["at"], z["angle"], z["length"])}
     cover = render.pixels(gt.read_text(encoding="utf-8"), n, n)[..., 3]
     page = {"smooth": steps.smooth(ref8, raster_px), "even": holes.even(cover, raster_px),
             "inked": holes.inked(cover, ref8, raster_px)}
     cp.parent.mkdir(parents=True, exist_ok=True)
     tmp = cp.with_name(f"{cp.stem}.{os.getpid()}.tmp.npz")
     outlines = looks.edges(ref8)
-    np.savez_compressed(tmp, cover=cover, **dict(zip(("at", "angle", "length"), outlines)),
-                        **{k: np.packbits(v) for k, v in page.items()})
+    theirs = gt.read_text(encoding="utf-8")
+    page |= {"cover": cover, "drawn": invented.drawn(theirs, ref8), "lines": jagged.lines(theirs)}
+    np.savez_compressed(tmp, **dict(zip(("at", "angle", "length"), outlines)),
+                        **{k: np.packbits(v) if v.dtype == bool else v for k, v in page.items()})
     try:
         os.replace(tmp, cp)
     except OSError:  # Windows: another worker has the same file open
         tmp.unlink(missing_ok=True)
-    return {**page, "cover": cover, "edges": outlines}
+    return {**page, "edges": outlines}
 
 
 # --- result cache ---------------------------------------------------------------------
@@ -831,7 +842,7 @@ def cache_save(exe: Path, extra_args, entries: dict) -> None:
 CACHE_FIELDS = ("de00", "dists", "ratio", "seconds", "corpus", "stem",
                 "self_res", "turning", "mirror", "geom", "geom_far", "steps", "holes",
                 "colour_gap", "gradients", "colours", "stops", "elements", "bytes", "subpaths",
-                "flaws", "direction", "sha256")
+                "flaws", "direction", "invented", "jagged", "sha256")
 
 
 def structure_signals(svg: str, src_png: Path) -> dict:
@@ -991,6 +1002,8 @@ def score_svg(svg: str, it: dict, png: Path, gt: Path, render_path: Path | None 
     from PIL import Image
     from inkvec_bench import design, looks, render, svgmodel
     from inkvec_bench.holes import holes, without_page
+    from inkvec_bench.invented import invented
+    from inkvec_bench.jagged import jagged
     from inkvec_bench.metrics import color as mcolor
     from inkvec_bench.steps import steps
     n = JUDGE_SIZE
@@ -1026,6 +1039,8 @@ def score_svg(svg: str, it: dict, png: Path, gt: Path, render_path: Path | None 
                 colour_gap=design.palette_gap(prof["palette"], palette, opaque),
                 **{k: prof[k] for k in design.GATE_COUNTS},
                 **looks.looks(looks.edges(ours8), page["edges"]),
+                invented=invented(svg, ours8, page["drawn"]),
+                jagged=jagged(svg, ours8, page["lines"], page["edges"]),
                 ratio=svgmodel.parse(svg).n_params / max(1, it["gt_params"]))
 
 

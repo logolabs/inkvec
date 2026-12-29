@@ -694,7 +694,7 @@ without one. This is `--restore auto`'s rule" (`lib.rs:617-626`). The stats line
 residual R > T, but no upscaler is available (<the error>); traced directly", and under
 `--monochrome` the image is traced again uncleaned, as asked (`lib.rs:630-634`). The tests
 `sr_auto_without_an_upscaler_traces_directly` and `sr_on_without_an_upscaler_is_an_error`
-(`crates/inkvec-cli/tests/pipeline.rs:481-521`) check that the fallback SVG equals the plain
+(`crates/inkvec-cli/tests/pipeline.rs:518-558`) check that the fallback SVG equals the plain
 trace, in colour and in monochrome, and that `on` still errors. The fallback covers an
 upscaler that cannot be built; a packaged tool that is found but fails while running still
 fails the trace, under `auto` as under `on` (`prepass(...)?`, `crates/inkvec-cli/src/lib.rs:668`).
@@ -833,7 +833,7 @@ the writer do not read it. A nonzero budget makes the output depend on the machi
 no budget and a reproducible output. Either way the merge is also bounded by a work cap set
 by the pixel count". Without a budget no clock is read: the merge stops at a deterministic
 work cap, `max(2²⁸, 32 per pixel)` units, which is on with a budget too (`MERGE_WORK_FLOOR`, `MERGE_WORK_PER_PIXEL`,
-`crates/inkvec-trace/src/gradient/bands.rs:45-76`; [05-gradients.md](05-gradients.md)), and the
+`crates/inkvec-trace/src/gradient/bands.rs:46-77`; [05-gradients.md](05-gradients.md)), and the
 boundary solve stops on its iteration count, and is skipped outright when its band tables
 would pass `max(256 MiB, 32 bytes per pixel)` (`TABLE_BUDGET_FLOOR`, `TABLE_BUDGET_PER_PIXEL`,
 `crates/inkvec-trace/src/boundary_opt/band/tables.rs:9-13`;

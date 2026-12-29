@@ -39,11 +39,11 @@
 //! # A JPEG's second run
 //!
 //! How far a codec moved the colours differs from block to block, and it is known
-//! ([`crate::codec_noise`]). Where no fill is a gradient, the rounds run once more with it, for the
-//! pixels within [`STRAY`] of the border that the first run found. It says where a border is, not
-//! whether there is a shape: asked that, it gave away the frame of the goggles in
-//! `noto-emoji/emoji_u1f469_1f3fb_200d_1f52c`. And a gradient that does not quite fit would have its
-//! own misfit forgiven as the codec's.
+//! ([`crate::codec_noise`]). The rounds run once more with it, for the pixels within [`STRAY`] of
+//! the border that the first run found. It says where a border is, not whether there is a shape:
+//! asked that, it gave away the frame of the goggles in `noto-emoji/emoji_u1f469_1f3fb_200d_1f52c`.
+//! A draft with gradients goes without: a gradient that does not quite fit has its own misfit
+//! forgiven as the codec's, and the draft is there to say what the codec did.
 //!
 //! Inspired by: S. Esedoḡlu, F. Otto (2015), Threshold dynamics for networks with arbitrary
 //! surface tensions, Comm. Pure Appl. Math. 68(5), doi:10.1002/cpa.21527.
@@ -57,7 +57,7 @@
 
 use super::eval::FillEval;
 use super::{FillFit, FillModel};
-use crate::codec_noise::{along, CodecNoise};
+use crate::codec_noise::{along, CodecNoise, BORDER};
 use rayon::prelude::*;
 
 /// Most that two fills may differ at a pixel to trade it, sRGB units, in the channel that
@@ -130,7 +130,7 @@ pub(crate) fn shorten(
     };
     let rounds = run(&of, labels);
     let flat = |f: &FillFit| matches!(f.model, FillModel::Flat(_));
-    if codec.is_none() || !fills.iter().all(flat) {
+    if codec.is_none_or(|noise| noise.draft && !fills.iter().all(flat)) {
         return rounds;
     }
     of.codec = codec;
@@ -178,7 +178,7 @@ impl Picture<'_> {
             / whole;
         let codec = codec.map_or(0.0, |noise| {
             let (x, y) = ((p % self.w) as i64, (p / self.w) as i64);
-            along(&noise.at(self.w, (x, y)), &[d[0], d[1], d[2], 0.0]) / whole
+            along(&noise.at(self.w, (x, y), BORDER), &[d[0], d[1], d[2], 0.0]) / whole
         });
         // `(1 - at)²` against `at²`, of the way.
         0.5 * whole * (1.0 - 2.0 * at) / (self.even + codec)

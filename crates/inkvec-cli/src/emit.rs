@@ -255,6 +255,11 @@ pub(crate) fn emit_color(doc: &ColorDoc, opts: &EmitOptions) -> String {
     };
     let unmoved = seams::Overrides::new();
     let (mut body, mut painted) = write_body(doc, &writer, &roots, &unmoved);
+    let alone = underlap::alone(doc, &nest, &stack, &paint, &writer, &painted);
+    let writer = Writer {
+        harmonized_d: &alone,
+        ..writer
+    };
 
     // Each face completed behind what is painted over it (see `crate::layers`), in the paint
     // order that makes the whole cheapest. The next pass writes completed faces in the same
@@ -288,12 +293,16 @@ pub(crate) fn emit_color(doc: &ColorDoc, opts: &EmitOptions) -> String {
 
     write_layers(doc, decimals, &mut body);
 
+    document((doc.w, doc.h), &defs, &body)
+}
+
+/// The file: its definitions, if it has any, and its elements on a page of `w` by `h`.
+fn document((w, h): (usize, usize), defs: &str, body: &str) -> String {
     let defs_block = if defs.is_empty() {
         String::new()
     } else {
         format!("<defs>{defs}</defs>")
     };
-    let (w, h) = (doc.w, doc.h);
     format!(
         "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"-0.5 -0.5 {w} {h}\" width=\"{w}\" height=\"{h}\">{defs_block}{body}</svg>"
     )

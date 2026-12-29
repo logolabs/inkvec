@@ -118,7 +118,7 @@ at 128 px. A corner where a dozen shapes meet still comes out as several points.
 
 `synthetic/mosaic_grid6`, of 222 numbers in the artist's file, went from 1,262 to 344 at 512 px with this, the removals
 below and the page taken out from between the tiles ([01](01-intake.md)), from 438 to 290 at 128 px, and from
-724 to 424 as a JPEG.
+724 to 426 as a JPEG.
 
 ## Changing the pieces
 

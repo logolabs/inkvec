@@ -307,6 +307,61 @@ fn pie_slices_side_by_side_show_no_background_at_their_shared_edges() {
     }
 }
 
+/// Two figures in one shirt, whose lower edge is the upper edge of the trousers. Drawn alike or
+/// not, the shirt has to go on under the trousers, or the page shows between the two.
+#[test]
+fn a_repeated_shape_still_reaches_under_its_neighbour() {
+    const FINE: usize = 8;
+    // Half as wide as a shoulder is at `y`: the curve (10, 20) (10, 12) (16, 8) (25, 8).
+    let shoulder = |y: f64| {
+        let on = |t: f64, p: [f64; 4]| {
+            let u = 1.0 - t;
+            p[0] * u * u * u + 3.0 * u * t * (p[1] * u + p[2] * t) + p[3] * t * t * t
+        };
+        let (mut a, mut b) = (0.0, 1.0);
+        for _ in 0..40 {
+            let t = 0.5 * (a + b);
+            match on(t, [20.0, 12.0, 8.0, 8.0]) > y {
+                true => a = t,
+                false => b = t,
+            }
+        }
+        25.0 - on(a, [10.0, 10.0, 16.0, 25.0])
+    };
+    let ink = |x: f64, y: f64| {
+        let x = ((x - 4.0).rem_euclid(64.0) - 25.0).abs();
+        let half = if y < 20.0 { shoulder(y) } else { 15.0 };
+        let shirt = (8.0..34.0).contains(&y) && x < half;
+        let trousers = (34.0..58.0).contains(&y) && x < 15.0 - (y - 34.0) / 6.0;
+        match (shirt, trousers) {
+            (true, _) => Some([0.47, 0.7, 0.35]),
+            (_, true) => Some([0.4, 0.46, 0.5]),
+            _ => None,
+        }
+    };
+    let img = image(128, 64, |x, y| {
+        let at = |i: usize, k: usize| i as f64 + (k as f64 + 0.5) / FINE as f64;
+        let seen: Vec<[f32; 3]> = (0..FINE * FINE)
+            .filter_map(|k| ink(at(x, k % FINE), at(y, k / FINE)))
+            .collect();
+        let n = seen.len().max(1) as f32;
+        let c = [0, 1, 2].map(|c| seen.iter().map(|p| p[c]).sum::<f32>() / n);
+        [c[0], c[1], c[2], seen.len() as f32 / (FINE * FINE) as f32]
+    });
+    let svg = traced_svg(img, &Args::default());
+    // The shirts are painted first; their edge is at 33.5 in the file's coordinates.
+    let d = svg.split(" d=\"").nth(1).and_then(|d| d.split('"').next());
+    let shirts = d.expect("a path").split(['M', 'L', 'C', ' ', 'Z']);
+    let lowest = |shirt: std::ops::Range<f64>| {
+        let points = shirts.clone().filter_map(|p| p.split_once(','));
+        let points = points.filter_map(|(x, y)| Some((x.parse().ok()?, y.parse().ok()?)));
+        let of = points.filter(|(x, _): &(f64, f64)| shirt.contains(x));
+        of.map(|(_, y)| y).fold(0.0, f64::max)
+    };
+    let (left, right) = (lowest(0.0..64.0), lowest(64.0..128.0));
+    assert!(left > 33.9 && right > 33.9, "{left} {right}: {svg}");
+}
+
 /// `--max-dim` writes the geometry in capped space but presents it at the arrival size: the
 /// `viewBox` shrinks to the capped raster while `width`/`height` keep the size that arrived.
 #[test]

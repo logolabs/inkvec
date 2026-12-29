@@ -83,9 +83,9 @@ const BLOCK: usize = 8;
 const UNLIKE: f64 = 0.3;
 /// And only if there is much to gain: as many gradients in the quick trace as this, or none and
 /// as many shapes as [`SHAPES`]. A second repair takes half as long again as all the rest, and three
-/// quarters if there is shading. Of the gate's 246 JPEGs 39 are above [`UNLIKE`]. The 11 with four
-/// gradients or more lose 32 flaws and most of their false steps by it; the 15 with one to three
-/// came out no better on the whole.
+/// quarters if there is shading. Of the gate's 246 JPEGs 39 are above [`UNLIKE`], and 13 are
+/// repaired again. Counted in their Fast drawings, 11 of the 39 have four gradients or more: those
+/// gain most. The 15 with one to three came out no better on the whole.
 const SHADINGS: usize = 4;
 /// The least shapes for a drawing without a gradient. The 5 with 20 shapes or more get outlines
 /// 0.1° straighter, and `synthetic/mosaic_grid6` 0.2°; the 8 with ten or fewer 0.05°.

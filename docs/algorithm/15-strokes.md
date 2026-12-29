@@ -24,7 +24,7 @@ fill and transparency are settled, before the document is written, beside the re
 curves to the pixels ([chapter 16](16-refit.md)), whose result it does not read
 (`crates/inkvec-cli/src/pipeline.rs:433`). The emitter drops the faces written as strokes
 from the fill tree and paints the strokes on top (`crates/inkvec-cli/src/emit.rs:173`,
-`write_ribbons`, `crates/inkvec-cli/src/emit.rs:1410`).
+`write_ribbons`, `crates/inkvec-cli/src/emit.rs:1415`).
 
 ## What problem this solves
 

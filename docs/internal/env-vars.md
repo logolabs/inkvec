@@ -69,7 +69,7 @@ No name from an unmerged research branch is listed: only what the code in this t
 | variable | type | default | read at | set by (outside the source) | what / why |
 |---|---|---|---|---|---|
 | `INKVEC_ABSDBG` | flag | off | crates/inkvec-trace/src/regions.rs:788 | docs/algorithm/04-regions.md | sliver-absorption rejections. |
-| `INKVEC_ALPHADBG` | flag | off | crates/inkvec-cli/src/alpha.rs:1030, crates/inkvec-cli/src/emit.rs:649 | docs/algorithm/01-intake.md, docs/algorithm/13-emit.md | alpha / layer / emit face dump. |
+| `INKVEC_ALPHADBG` | flag | off | crates/inkvec-cli/src/alpha.rs:1030, crates/inkvec-cli/src/emit.rs:654 | docs/algorithm/01-intake.md, docs/algorithm/13-emit.md | alpha / layer / emit face dump. |
 | `INKVEC_AREAS` | switch | on | crates/inkvec-cli/src/areas.rs:21 | docs/algorithm/17-areas-to-curves.md | `0` draws the outlines with the point program (stage 11) instead of from their areas. |
 | `INKVEC_BOPT` | switch | on | crates/inkvec-cli/examples/neural_trace.rs:246, crates/inkvec-trace/src/boundary_opt.rs:629 | CHANGELOG.md, bench/ablate.py, bench/spikes.py, docs/BINDINGS.md, docs/algorithm/08-boundary-solve.md, tools/quality_audit/REPORT-2026-09-26.md | `0` skips the global boundary solve. bench/ablate.py and bench/spikes.py price the stage with it. |
 | `INKVEC_BOPTDBG` | flag | off | crates/inkvec-trace/src/boundary_opt.rs:668 | docs/algorithm/08-boundary-solve.md, tools/quality_audit/REPORT-2026-09-26.md | boundary-solve iteration trace. |
@@ -199,7 +199,7 @@ No name from an unmerged research branch is listed: only what the code in this t
 | `INKVEC_SMOOTH` | number | 0.0 | was crates/inkvec-fit/src/merge.rs:88 | nothing | now `merge::SMOOTH_SLACK`. |
 | `INKVEC_SMOOTH_FRACTION` | number | 0.5 | was crates/inkvec-trace/src/gradient/regions.rs:38 | nothing | now `SMOOTH_FRACTION`. |
 | `INKVEC_SMOOTH_STEP` | number | 3.0 | was crates/inkvec-trace/src/gradient/regions.rs:29 | nothing | now `SMOOTH_STEP`. |
-| `INKVEC_STROKE_TOL` | number | `STROKE_TOL` | was crates/inkvec-cli/src/emit.rs:279 | nothing | annulus-to-stroke tolerance. |
+| `INKVEC_STROKE_TOL` | number | `STROKE_TOL` | was crates/inkvec-cli/src/emit.rs:284 | nothing | annulus-to-stroke tolerance. |
 | `INKVEC_SUBPX_WIN` | count | 1 | was crates/inkvec-trace/src/planar.rs:393 | docs/algorithm/07-subpixel.md, docs/algorithm/constants.md | now `planar::chord::SUBPX_WIN`; LOG-43 measurement kept in the comment. |
 | `INKVEC_SVGMIN_COARSE_CAP` | count | 128 | was crates/inkvec-svgmin/src/fit.rs:461 | nothing | minifier constant. |
 | `INKVEC_SVGMIN_MERGE` | number | 1 (on) | was crates/inkvec-svgmin/src/fit.rs:474 | nothing | minifier merge pass switch. |

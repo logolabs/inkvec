@@ -32,7 +32,7 @@ fn mean_ink(doc: &ColorDoc, base_of: &[Option<[f32; 3]>], i: usize) -> Option<[f
 ///
 /// `painted` is the paint rank of every face the first writing pass wrote. A face may
 /// reach under a neighbour (be the *lower* face) when its outline is written from its own
-/// rings -- not a harmonized consensus, a symbol or a stroke. It may be reached under (be
+/// rings -- not a symbol or a stroke. It may be reached under (be
 /// the *upper* face) only when it paints opaque everywhere: no opacity attribute, no fade,
 /// no alpha ramp. A pair where one is already painted whole beneath the other (an
 /// ancestor in the stack) cannot seam and is skipped.
@@ -56,6 +56,26 @@ pub(super) fn seam_overrides(
     (!moved.is_empty()).then_some(moved)
 }
 
+/// The harmonized faces that keep the consensus: those with no neighbour to reach under. A
+/// consensus is up to a tenth of a pixel off the outline a neighbour was drawn against, and reaches
+/// under nothing. So of two people in one shirt each keeps the outline that meets the trousers, or
+/// the page shows between the two (`twemoji/1f468-1f3fb-200d-1f91d-200d-1f468-1f3fd`).
+pub(super) fn alone(
+    doc: &ColorDoc,
+    nest: &Nesting,
+    stack: &Stacking,
+    paint: &Paint,
+    writer: &Writer,
+    painted: &[(usize, usize)],
+) -> HashMap<usize, String> {
+    let mut alone = writer.harmonized_d.clone();
+    if !alone.is_empty() {
+        let moved = seam_overrides(doc, nest, stack, paint, writer, painted).unwrap_or_default();
+        moved.keys().for_each(|(f, _)| drop(alone.remove(f)));
+    }
+    alone
+}
+
 /// The document as [`crate::seams`] reads it, handed to `use_it`: see [`seam_overrides`].
 pub(super) fn seam_faces<R>(
     doc: &ColorDoc,
@@ -76,7 +96,6 @@ pub(super) fn seam_faces<R>(
     let lower_ok: Vec<bool> = (0..n)
         .map(|i| {
             z[i].is_some()
-                && !writer.harmonized_d.contains_key(&i)
                 && !writer.symbol_use.contains_key(&i)
                 && !writer.strokes.contains_key(&i)
                 && !writer.completed.contains_key(&i)

@@ -565,7 +565,7 @@ A JPEG is repaired twice only where the quick trace explains it badly and there 
 as the picture was, it is off by more than a level in over 30 % of the picture's 8 × 8 blocks (`UNLIKE`), and it
 has at least four gradients (`SHADINGS`), or none and at least 16 shapes (`SHAPES`). Of the gate's 246 JPEGs 13
 are. Repairing every one took 82 % longer than v0.2.5; these 13 bring visible flaws from 0.67 to 0.57 an icon,
-false steps from 0.45 to 0.37 levels and the outlines' direction error from 0.319° to 0.308°. That draft is
+false steps from 0.44 to 0.37 levels and the outlines' direction error from 0.319° to 0.308°. That draft is
 written as a finished drawing is, but for shapes redrawn alike: the seams between its shapes are part of its look.
 
 ### Taking out the page between shapes (`leak.rs`)
@@ -694,7 +694,7 @@ without one. This is `--restore auto`'s rule" (`lib.rs:617-626`). The stats line
 residual R > T, but no upscaler is available (<the error>); traced directly", and under
 `--monochrome` the image is traced again uncleaned, as asked (`lib.rs:630-634`). The tests
 `sr_auto_without_an_upscaler_traces_directly` and `sr_on_without_an_upscaler_is_an_error`
-(`crates/inkvec-cli/tests/pipeline.rs:426-466`) check that the fallback SVG equals the plain
+(`crates/inkvec-cli/tests/pipeline.rs:481-521`) check that the fallback SVG equals the plain
 trace, in colour and in monochrome, and that `on` still errors. The fallback covers an
 upscaler that cannot be built; a packaged tool that is found but fails while running still
 fails the trace, under `auto` as under `on` (`prepass(...)?`, `crates/inkvec-cli/src/lib.rs:668`).
@@ -1481,7 +1481,7 @@ Since the settings cleanup (CHANGELOG, 0.2.0, *Changed*) the engine reads its en
 | `INKVEC_TOOLS_DIR=<dir>` | the folder holding the packaged SR pre-pass (`inkvec_sr`); when set, the only folder looked in | unset (`tools/` beside the binary or up to three folders above it, then the source checkout) | `crates/inkvec-cli/src/lib.rs:915-925` |
 | `INKVEC_PYTHON=<program>` | the interpreter the packaged SR pre-pass runs with | unset (`python` on Windows, `python3` elsewhere) | `crates/inkvec-sr/src/external.rs:59-68` |
 | `INKVEC_DIAG=1\|json` | structured diagnostic lines on stderr; the intake's are the ICC outcome (`load/icc.rs`) and the soft-intake gate (edge width, ringing, lossy flag) | unset (silent) | `crates/inkvec-trace/src/diag.rs:47-60`; intake lines at `crates/inkvec-trace/src/load/icc.rs:79-147`, `crates/inkvec-trace/src/lib.rs:384-390` |
-| `INKVEC_ALPHADBG` | prints per-face alpha diagnostics and the emitter's face dump to stderr | unset (silent) | `crates/inkvec-cli/src/alpha.rs:1030`, `crates/inkvec-cli/src/emit.rs:646-649` |
+| `INKVEC_ALPHADBG` | prints per-face alpha diagnostics and the emitter's face dump to stderr | unset (silent) | `crates/inkvec-cli/src/alpha.rs:1030`, `crates/inkvec-cli/src/emit.rs:651-654` |
 
 No `INKVEC_*` variable is read in `inkvec-trace/src/load.rs` or `inkvec-trace/src/load/icc.rs`:
 sniffing, the zero-side check, the decode limits, the ICC conversion, the orientation,

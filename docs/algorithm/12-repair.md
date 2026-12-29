@@ -56,7 +56,7 @@ unit the defect can be seen in at all.
 inverts" — the strongest statement in the source is that a self-crossing ring is "invalid,
 resolved arbitrarily by whichever fill rule applies, and unpleasant to edit"
 (`simple.rs:24`, restated in `crates/inkvec-fit/tests/self_intersection.rs:5-7` and in `repair_fits`'s doc,
-`crates/inkvec-cli/src/pipeline.rs:904-909`). The mechanism behind that arbitrariness is this
+`crates/inkvec-cli/src/pipeline.rs:905-910`). The mechanism behind that arbitrariness is this
 document's reading of the fill rules (SVG 1.1 §11.3), not a code comment. Since 2026-10 the
 emitter winds every ring of a compound path by its nesting depth and writes no `fill-rule`, so
 the default `nonzero` rule paints exactly what `evenodd` would; `fill-rule="evenodd"` remains
@@ -335,7 +335,7 @@ changes."
 
 ### Where repair sits in the pipeline
 
-`repair_fits` (`crates/inkvec-cli/src/pipeline.rs:901-987`), the call site itself; its doc,
+`repair_fits` (`crates/inkvec-cli/src/pipeline.rs:902-988`), the call site itself; its doc,
 verbatim (`pipeline.rs:845-850`):
 
 > "A self-crossing boundary is invisible to the objective — both curves pass through

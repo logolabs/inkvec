@@ -114,6 +114,24 @@ A **step-edge test** (requiring the mean contrast across a cluster's boundary wi
 
 **On a transparent canvas** (the native-alpha path, `native.rs:915-932`). The carve is shared with the classic path and names a minted feature by the palette entry nearest its median colour over white. "Over white the clear ground *is* white, so a light feature -- pale yellow, white paint -- is named by the clear ink whenever no light paint ink is nearer, and on this path a face's opacity is its ink's: the feature was cut out as a face and then drawn at opacity 0" (`native.rs:703-710`). So after the carve, `name_carved_paint` (`native.rs:727-792`) takes each minted label whose ink is clear (opacity at most `CLEAR_INK_ALPHA = 0.02`, `native.rs:377`), and when the feature's mean opacity is at least `CARVED_PAINT_ALPHA = 0.5` renames it to the visible ink nearest the two-ground point of its mean colour over white and its mean opacity (`Ink2::dist`, ties to the lower index). Its fill, the feature's own median colour, is not touched; a feature the carve named by a visible ink, or one that is mostly see-through, keeps its name, so a trace with neither is unchanged in every byte. The threshold was measured 2026-10-02 "on every feature the carve named by the clear ink in the screen and held_a icons at 128 px: anti-aliasing residue left in the clear ground's interior (light grey flecks in `simple-icons/mysql`, pale blue in `twemoji/1faa3`) reads 0.14 to 0.36, and painting those opaque cost dE00 on five of the eight icons; paint reads 1.00 (white details in two openmoji icons) and the repro's pale disc, rim and all, 0.80 to 0.92. The half sits between the two groups" (`native.rs:691-700`); a first version that renamed above opacity 0.02 painted that residue (w2-bugs report, commit 9e72ebe). The code labels it "Not from the literature: a naming rule for this pipeline's carve stage, because the carve's over-white comparison cannot tell white paint from the clear ground, which is the distinction this module exists to keep (two grounds, see the module docs). See also: the classic carve in `gradient/carve.rs`, which keeps its sRGB naming, since on an opaque image every ink is paint" (`native.rs:728-732`). Repro test: `a_rare_light_shape_carved_from_the_clear_ground_is_painted` (`native/tests.rs:1132-1136`). The other way round, a feature named by an opaque ink whose mean opacity is below the half is a gap, and is renamed to the clear ink; and one that is paint in part and holds at least `CARVED_GAP` = 4 pixels of a gap is cut in two (`cut_carved_gaps`): the quite opaque pixels keep it, with their own median colour, and the rest is the clear ground. The mask is taken over white, so a highlight and the clear gap beside it could come out as one feature with a colour of neither, painted over the gap (`noto-emoji/emoji_u1f52b` at 128 px has 64 % less colour error without it).
 
+### `borders::shorten` (`gradient/borders.rs`)
+
+Runs after the carving, on opaque pictures. Which of two fills a pixel belongs to was asked of each
+pixel alone, and where the two differ by a few levels the noise answered. On a JPEG that noise has
+the shape of the codec's blocks, so the seam between two shadings had steps and teeth: the sleeve of
+`noto-emoji/emoji_u1f3c2_1f3fd`, the hair of `noto-emoji/emoji_u1f926_1f3ff`. Now a border costs
+`PRICE` = 12 nats for each pixel of its length, and a pixel changes fill where that makes the sum of
+misfit and length smaller. The length is measured with a Gaussian (threshold dynamics: S. Esedoḡlu,
+F. Otto (2015), *Comm. Pure Appl. Math.* 68(5), doi:10.1002/cpa.21527), so that a straight line at
+any angle is shorter than a staircase, and no round makes the sum larger. Only fills within `FAINT` =
+16 levels of each other trade a pixel, so an edge that anyone sees does not move. No move splits a
+patch, and a patch that is not worth its outline goes to its neighbour.
+
+Measured on the gate's 246 icons as JPEGs, of which it changes 23: direction error 0.343 → 0.332,
+false steps 0.51 → 0.49 levels, flaws 0.76 → 0.74 an icon, colour error 0.1197 → 0.1194. Tests:
+`a_faint_border_under_block_noise_is_straight`, `a_shape_the_pixels_pay_for_stays`,
+`a_visible_edge_is_left_alone`, `no_patch_is_split`.
+
 ### Fill fitting
 
 **`fit_pixels` (`gradient.rs:991-1079`).** Three tiers of samples, taken in order until one is non-empty: strictly interior pixels that pass `evidence` (all candidates are fitted); any pixel that passes `evidence`; any pixel at all (both flat only). An empty pixel list gives a black flat fill at the cost of its parameters.
@@ -169,7 +187,7 @@ lambda = ln(extent / precision)
 
 ### The `--no-gradients` fast path
 
-Quoted in full, from `ColorOptions::gradients`'s doc comment (`crates/inkvec-trace/src/lib.rs:157-162`):
+Quoted in full, from `ColorOptions::gradients`'s doc comment (`crates/inkvec-trace/src/lib.rs:158-163`):
 
 > Turning this off is a genuine fast path, not a cosmetic one. Gradient fitting is the dominant cost in the tracer: with every optional stage disabled a slow emoji still took 10.9s, and capping the palette — which is what feeds the per-region gradient search — took it to 6.3s. The CLI's `--no-gradients` used to replace the fitted model with a flat one *after* paying for the fit, so it changed the output and saved nothing.
 

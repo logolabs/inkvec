@@ -184,6 +184,9 @@ stage's own reference document — this table only summarizes. Paths are relativ
 | `LAYER_ROUNDING` | 0.3/255 | `inkvec-trace/src/gradient/bands/recut.rs` | error a see-through layer adds to a pixel, for the renderer's rounding after each | motivated (a uniform half level is off by a quarter on average) |
 | `RIM_WEIGHT` | 0.1 | `inkvec-trace/src/gradient/bands/recut.rs` | what a pixel just past a part counts | measured (0 and 0.1: 0.969 and 0.925 of the colour error; 1 made the peach worse) |
 | `MIN_LOST` | 6 px | `inkvec-trace/src/gradient/bands/recut.rs` | fewest pixels of a lost shape, and fewest that one of the layers over a flat colour covers | none; without the second 10 instead of 7 of 1,021 flat icons the gate does not hold come back with a gradient |
+| `FAINT` | 16/255 | `inkvec-trace/src/gradient/borders.rs` | most that two fills may differ at a pixel to trade it | measured (8, 16, 28: 0.342, 0.331, 0.327 direction error on JPEGs; 28 also moves edges of flat logos) |
+| `PRICE` | 12 nats/px | `inkvec-trace/src/gradient/borders.rs` | what a border between two such fills costs for its length | motivated (the logarithm of the pixels there are); measured (20: the same) |
+| `REACH`, `RADIUS` | 3 px, 6 px | `inkvec-trace/src/gradient/borders.rs` | width of the Gaussian that measures the length, and how far it is followed | measured (2, 3, 4: 0.333, 0.331, 0.334) |
 | `MAX_GLAZES` | 8 | `inkvec-trace/src/gradient/glaze/solve.rs` | most see-through layers over one base | motivated; measured (12: the same) |
 | `POINTS`, `LATTICE` | 1024, 8192 | `inkvec-trace/src/gradient/glaze/solve.rs` | points the layers are solved on, and looked for on | measured (700, 1024, 2048: 1.008, 1, 0.992 of the cost) |
 | `ROBUST` | 1.5/255 | `inkvec-trace/src/gradient/glaze/solve.rs` | residual from which a point counts less than its square | motivated; measured (other values: the same cost) |
@@ -488,7 +491,7 @@ half-integer lattice points (`inkvec-trace/src/symmetry.rs:19-21,176-186,220,243
 | `EVENODD` | ` fill-rule="evenodd"` | `inkvec-cli/src/emit/winding.rs:102` | written only on a path the winding pass cannot read; every other path is wound by nesting depth and carries no `fill-rule` | derived (the old output as a safe fallback) |
 | `LEAST_SEEN` | 0.01 (OKLab) | `inkvec-cli/src/pipeline/demote.rs:10` | a gradient whose every pair of stops is closer than this is painted flat | measured (0.02, a just-noticeable difference, took two of the artists' gradients at 512 px and no false one) |
 | `CUT_CORNER` | 1.5 px | `inkvec-cli/src/pipeline.rs:550` | a JPEG's rounded rectangle of a smaller radius gets right angles | derived (half a pixel off a corner is a radius of 1.2 px); measured (26 rectangles on 15 icons had 0.9 to 1.5 px, the next larger radius was 3.0) |
-| `UNDERLAP` | 0.5 px | `inkvec-cli/src/seams.rs:54` | how far a face reaches under its neighbour | derived |
+| `UNDERLAP` | 4 px | `inkvec-cli/src/seams.rs:54` | the most a face reaches under its neighbour | derived, measured |
 | `TAPER` | 12 reaches | `inkvec-cli/src/seams.rs:64` | where a straight edge is out at full reach, from the junction | measured (4 reaches: 3.3 % more coordinates, 12: 1.8 %) |
 | `FAINT_SEAM` | 0.12 (RGB) | `inkvec-cli/src/seams.rs:69` | a seam over a ground this near its two colours is left alone | derived |
 | `LAYER_SIGMA_SRGB` | 3/255 | `inkvec-cli/src/alpha/layers.rs:22` | colour uncertainty a `--layers` hypothesis is judged against | measured (smallest value that finds a known layer) |

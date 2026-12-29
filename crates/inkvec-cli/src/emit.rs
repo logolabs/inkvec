@@ -143,6 +143,8 @@ pub(crate) struct EmitOptions {
     pub use_symbols: bool,
     /// Complete each face behind what is painted over it ([`crate::layers`]).
     pub layers: bool,
+    /// The most a face reaches under its neighbour, px ([`crate::seams`]).
+    pub underlap: f64,
 }
 
 /// Emit the map as a **stacked** document: faces painted back to front, each drawing only
@@ -245,6 +247,7 @@ pub(crate) fn emit_color(doc: &ColorDoc, opts: &EmitOptions) -> String {
         holes: &stack.holes,
         decimals,
         size: (doc.w, doc.h),
+        underlap: opts.underlap,
         harmonized_d: &harmonized.d,
         symbol_use: &harmonized.symbols,
         strokes: &strokes,
@@ -1043,6 +1046,8 @@ struct Writer<'a> {
     decimals: usize,
     /// Width and height of the page, px.
     size: (usize, usize),
+    /// The most a face reaches under its neighbour, px.
+    underlap: f64,
     /// Faces whose `d` is a harmonized consensus.
     harmonized_d: &'a HashMap<usize, String>,
     /// Faces written as a `<use>` of a shared symbol: (symbol id, transform).

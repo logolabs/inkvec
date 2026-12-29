@@ -542,6 +542,7 @@ fn emit_options(args: &Args, fast: bool) -> EmitOptions {
         harmonize_threshold: args.harmonize_threshold,
         use_symbols: args.use_symbols,
         layers: !fast && crate::layers::enabled(),
+        underlap: crate::seams::underlap_width(args.draft),
     }
 }
 

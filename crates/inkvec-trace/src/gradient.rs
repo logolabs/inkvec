@@ -1374,6 +1374,7 @@ pub fn fit_fill(
 }
 
 pub mod bands;
+pub(crate) mod borders;
 mod budget;
 pub mod carve;
 mod debug;

@@ -24,7 +24,8 @@
 //!    explains become one label, and every label gets its fitted fill (flat, linear or
 //!    radial, whichever pays).
 //! 7. **carve** ([`gradient::carve`]): clusters of pixels no fill explains become labels of
-//!    their own.
+//!    their own. On the opaque path the borders between fills of nearly one colour are then
+//!    shortened (`gradient/borders.rs`).
 //! 8. **fades** (native-alpha path only, `native/fade.rs`): translucent bands become one
 //!    opacity gradient.
 //! 9. **split** ([`regions::split_components`]): labels become faces, one per 4-connected
@@ -480,6 +481,8 @@ pub fn trace_color_full_with_alpha(
     if let Some(p) = &plateaus {
         p.settle(&mut labels, &mut fills_by_label, &rgb);
     }
+    let size = (img.width, img.height);
+    gradient::borders::shorten(&mut labels, &rgb, size, &fills_by_label, sigma_noise);
     sw.mark("carve");
     progress::begin("split");
 

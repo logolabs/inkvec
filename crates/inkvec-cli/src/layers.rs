@@ -295,7 +295,7 @@ fn stroke_cover(strokes: &[StrokeShape]) -> Region {
 }
 
 /// How far a completion must reach under its cover wherever the face meets it, px: the
-/// half pixel the underlap of [`crate::seams`] reaches, so a completed face, which the
+/// half pixel that the underlap of [`crate::seams`] reaches at least, so a completed face, which the
 /// underlap no longer moves, keeps the ground out of the cover's anti-aliased edge.
 pub(crate) const UNDER: f64 = 0.5;
 

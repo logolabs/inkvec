@@ -50,9 +50,8 @@ pub(super) fn seam_overrides(
     writer: &Writer,
     painted: &[(usize, usize)],
 ) -> Option<seams::Overrides> {
-    let reach = seams::underlap_width();
     let moved = seam_faces(doc, nest, stack, paint, writer, painted, |faces| {
-        seams::underlap(faces, reach)
+        seams::underlap(faces, writer.underlap)
     });
     (!moved.is_empty()).then_some(moved)
 }
@@ -139,6 +138,7 @@ pub(super) fn seam_faces<R>(
         z: &z,
         lower_ok: &lower_ok,
         upper_ok: &upper_ok,
+        holes: &stack.holes,
         contrast: &contrast,
         under: &under,
     })

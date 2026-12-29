@@ -11,7 +11,7 @@ program), `multimodel.rs` and `multimodel/scan.rs` (the dynamic program), `candi
 post-fit passes), `choice.rs` (curve or primitive), `simple.rs` (self-crossing test).
 **Entry point:** `optimal_multimodel()` (`crates/inkvec-fit/src/multimodel.rs:205`), called
 for every boundary of the colour path from `fit_boundaries`
-(`crates/inkvec-cli/src/pipeline.rs:718`) through `inkvec_fit::choice::describe`
+(`crates/inkvec-cli/src/pipeline.rs:719`) through `inkvec_fit::choice::describe`
 (`pipeline.rs:720-744`), and for strokes from `crates/inkvec-cli/src/strokes.rs:263`.
 **When it runs:** since [stage 17](17-areas-to-curves.md) draws the boundaries from their areas,
 this program draws what that one has no areas for: Fast mode's outlines, those of a lossy file that
@@ -852,7 +852,7 @@ cheapest whole-ring circle, ellipse or (rounded) rectangle, or a run of arcs
 (`fit_primitive_or_arcs`, `primitives.rs:720`), which prices itself. The primitive wins when
 its cost is strictly below the curve's (`choose`, `choice.rs:261-276`); a tie or a NaN keeps
 the curve. The CLI reaches the choice through `describe` (`choice.rs:293-322`), called from
-`fit_boundaries` (`crates/inkvec-cli/src/pipeline.rs:787`), which avoids work the choice
+`fit_boundaries` (`crates/inkvec-cli/src/pipeline.rs:788`), which avoids work the choice
 discards:
 
 1. **The image frame.** When one face touches every border pixel (the background of 166 of

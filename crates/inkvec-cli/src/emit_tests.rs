@@ -166,6 +166,7 @@ fn test_emit_color_single_face() {
         harmonize_threshold: 0.05,
         use_symbols: false,
         layers: false,
+        underlap: crate::seams::UNDERLAP,
         cutout: false,
         no_background: false,
     };
@@ -299,6 +300,7 @@ fn test_emit_color_with_layers() {
         harmonize_threshold: 0.05,
         use_symbols: false,
         layers: false,
+        underlap: crate::seams::UNDERLAP,
         cutout: false,
         no_background: false,
     };
@@ -409,6 +411,7 @@ fn a_glazed_face_is_one_outline_with_a_sheet_per_layer() {
         harmonize_threshold: 0.05,
         use_symbols: false,
         layers: false,
+        underlap: crate::seams::UNDERLAP,
         cutout: false,
         no_background: true,
     };

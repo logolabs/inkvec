@@ -324,7 +324,7 @@ The resolved `args.lossy == Mode::On` becomes `ColorOptions::lossy_intake`
 (`color_options`, `crates/inkvec-cli/src/pipeline.rs:167`), which the colour front end
 reads alongside `coverage::intake_scale` and a third, pixel-level signal,
 `coverage::ringing_score`, to decide whether the palette's soft-intake constants
-(`SOFT_NOISE_SIGMAS`, `SOFT_SAME_INK_DE00`) switch on (`crates/inkvec-trace/src/lib.rs:359-379`).
+(`SOFT_NOISE_SIGMAS`, `SOFT_SAME_INK_DE00`) switch on (`crates/inkvec-trace/src/lib.rs:360-380`).
 `ringing_score` (`crates/inkvec-trace/src/coverage.rs:579-627`) reads *where* the Laplacian's
 energy sits — a band 3 to 7 px out from strong edges, where clean vector art is flat, times
 the sign-alternation rate there — and is "the only one of the three a re-encode cannot
@@ -797,8 +797,8 @@ which the colour pipeline calls as it starts (`pipeline.rs:229`), so the clock r
 there and each probe trace gets a clock of its own: 60% of the budget becomes
 `ColorOptions::deadline`, after which gradient-band merging stops (the one stage whose cost
 grows with the square of the region count — "an unmerged band is a correct fill, just a
-separate one", `crates/inkvec-trace/src/lib.rs:166-169`); 25%, and at least 50 ms, becomes
-`boundary_ms`, the boundary solve's wall-clock budget (`crates/inkvec-trace/src/lib.rs:178-181`).
+separate one", `crates/inkvec-trace/src/lib.rs:167-170`); 25%, and at least 50 ms, becomes
+`boundary_ms`, the boundary solve's wall-clock budget (`crates/inkvec-trace/src/lib.rs:179-182`).
 The help text states the contract (`crates/inkvec-cli/src/args.rs:364-371`): "Gradient-band
 merging stops at 60% of it, checked between fits, and the boundary solve gets 25%; the
 output is still a correct trace, with more fills or a less polished outline. The palette and
@@ -987,7 +987,7 @@ let up = if edge > inkvec_trace::color::SOFT_INTAKE_EDGE {
 * min-area `× r²` when the longest side exceeds `R`, else unchanged;
 * lambda `× r` when the longest side exceeds `R` and `r > 1`, else unchanged — through
   `args.lambda_scale`, which `fit_boundaries` multiplies into every boundary's lambda
-  (`crates/inkvec-cli/src/pipeline.rs:744-748`) and the ring repair prices with
+  (`crates/inkvec-cli/src/pipeline.rs:745-749`) and the ring repair prices with
   (`pipeline.rs:903`).
 
 The round trip is not 1 on every native render: it reads 1 for 212 of the 246 screen icons
@@ -1453,8 +1453,8 @@ Since the settings cleanup (CHANGELOG, 0.2.0, *Changed*) the engine reads its en
 | `INKVEC_NATIVE_ALPHA=0` | turns native alpha off, as `--no-native-alpha` does: the image is matted first | unset (native alpha on) | `crates/inkvec-cli/src/args.rs:264` |
 | `INKVEC_TOOLS_DIR=<dir>` | the folder holding the packaged SR pre-pass (`inkvec_sr`); when set, the only folder looked in | unset (`tools/` beside the binary or up to three folders above it, then the source checkout) | `crates/inkvec-cli/src/lib.rs:912-922` |
 | `INKVEC_PYTHON=<program>` | the interpreter the packaged SR pre-pass runs with | unset (`python` on Windows, `python3` elsewhere) | `crates/inkvec-sr/src/external.rs:59-68` |
-| `INKVEC_DIAG=1\|json` | structured diagnostic lines on stderr; the intake's are the ICC outcome (`load/icc.rs`) and the soft-intake gate (edge width, ringing, lossy flag) | unset (silent) | `crates/inkvec-trace/src/diag.rs:47-60`; intake lines at `crates/inkvec-trace/src/load/icc.rs:79-147`, `crates/inkvec-trace/src/lib.rs:383-389` |
-| `INKVEC_ALPHADBG` | prints per-face alpha diagnostics and the emitter's face dump to stderr | unset (silent) | `crates/inkvec-cli/src/alpha.rs:1030`, `crates/inkvec-cli/src/emit.rs:629-632` |
+| `INKVEC_DIAG=1\|json` | structured diagnostic lines on stderr; the intake's are the ICC outcome (`load/icc.rs`) and the soft-intake gate (edge width, ringing, lossy flag) | unset (silent) | `crates/inkvec-trace/src/diag.rs:47-60`; intake lines at `crates/inkvec-trace/src/load/icc.rs:79-147`, `crates/inkvec-trace/src/lib.rs:384-390` |
+| `INKVEC_ALPHADBG` | prints per-face alpha diagnostics and the emitter's face dump to stderr | unset (silent) | `crates/inkvec-cli/src/alpha.rs:1030`, `crates/inkvec-cli/src/emit.rs:642-645` |
 
 No `INKVEC_*` variable is read in `inkvec-trace/src/load.rs` or `inkvec-trace/src/load/icc.rs`:
 sniffing, the zero-side check, the decode limits, the ICC conversion, the orientation,

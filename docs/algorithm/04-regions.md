@@ -116,7 +116,7 @@ After the scan, every pixel's label is rewritten to its union-find root (`region
 
 | name | value | controls | stated derivation |
 |---|---|---|---|
-| `ColorOptions::min_region` (default) | `4` (library default, `lib.rs:217`), but the CLI always overrides it with `args.min_area.max(1.0) as usize` (`crates/inkvec-cli/src/pipeline.rs:185`), and `args.min_area` defaults to `2.0` (`crates/inkvec-cli/src/args.rs:251`) — so the shipped default is **2 pixels**. Above the reference extent the CLI scales `--min-area` by the square of the measured oversampling factor (`price_in_raster_units`, `crates/inkvec-cli/src/lib.rs:382-396`, reasons at `lib.rs:442-473`) | `despeckle`'s `min_size`, and (via `min_region.max(2)`) the carve pass's minimum feature size (`crates/inkvec-trace/src/lib.rs:679`) | See the comment at `crates/inkvec-cli/src/pipeline.rs:173-184`, quoted below |
+| `ColorOptions::min_region` (default) | `4` (library default, `lib.rs:217`), but the CLI always overrides it with `args.min_area.max(1.0) as usize` (`crates/inkvec-cli/src/pipeline.rs:185`), and `args.min_area` defaults to `2.0` (`crates/inkvec-cli/src/args.rs:251`) — so the shipped default is **2 pixels**. Above the reference extent the CLI scales `--min-area` by the square of the measured oversampling factor (`price_in_raster_units`, `crates/inkvec-cli/src/lib.rs:382-396`, reasons at `lib.rs:442-473`) | `despeckle`'s `min_size`, and (via `min_region.max(2)`) the carve pass's minimum feature size (`crates/inkvec-trace/src/lib.rs:682`) | See the comment at `crates/inkvec-cli/src/pipeline.rs:173-184`, quoted below |
 | `SADDLE_SIGMAS` | `3.0` | how many propagated-noise sigma a corner's coverage value must clear the 0.5 mark by before a saddle is resolved | `regions.rs:43-45`: "three sigma of the propagated coverage noise. Below that the two readings are indistinguishable, and the corner keeps the junction it has always had." No further derivation than "three sigma" as a standard significance bar; not tuned against a benchmark in the comment. |
 | `MAX_FACES` | `65,535` (`u16::MAX`) | most faces a face map can number; past it `cap_components` merges the smallest components | derived: ids are `u16` and `u16::MAX` is reserved for the outside of the image (`regions.rs:205-208`) |
 | absorption rounds | `2` | how many rounds `absorb_blend_slivers` runs | `regions.rs:768-769`: "dissolving one sliver can leave a neighbouring one thinner or bounded by fewer inks"; no numeric derivation for two |
@@ -138,7 +138,7 @@ The comment reads in the order the idea was tried and then reverted; the operati
 
 ## Failure modes and edge cases
 
-- **`mosaic_grid6`** (`crates/inkvec-trace/src/lib.rs:552-557`): unabsorbed blend slivers on a 36-cell flat mosaic produced 128 faces and 368 edges against a 37-region truth — the canonical example of why blend absorption exists at all.
+- **`mosaic_grid6`** (`crates/inkvec-trace/src/lib.rs:555-560`): unabsorbed blend slivers on a 36-cell flat mosaic produced 128 faces and 368 edges against a 37-region truth — the canonical example of why blend absorption exists at all.
 - **Genuinely thin features**: a thin component whose colour is off every segment and triangle between its neighbours' inks fails the third absorption test and keeps its own label; a component with a real interior fails the first (`regions.rs:675-688`). No unit test in this crate names a thin-feature canary.
 - **Translucent edges**: an outer-edge pixel composited onto white is a mixture with the backdrop; the backdrop is a candidate ink whenever any pixel in the group (or the pixel, in the per-pixel pass) is translucent, and a pixel whose dominant ink is the backdrop goes to the dominant real ink instead (`regions.rs:629-636`, `regions.rs:943-944`).
 - **Deterministic tie-breaks**: `despeckle`, `cap_components` and the absorption tally break ties on the label value itself rather than on hash-map or thread order (`regions.rs:1086-1089`, `regions.rs:305-306`, `regions.rs:716`); the per-pixel pass decides every pixel of a round from the same snapshot, so the result does not depend on scan order or thread count (`regions.rs:944-946`).
@@ -151,11 +151,11 @@ Since the settings cleanup (CHANGELOG, 0.2.0, *Changed*) the engine reads its en
 
 | variable | effect |
 |---|---|
-| `INKVEC_NO_ABSORB` | if set, skips both `absorb_blend_slivers` and `reassign_blend_pixels` (and the despeckle after them) on the classic path (`crates/inkvec-trace/src/lib.rs:558`) and their four-channel counterparts on the native-alpha path (`native.rs:884`) |
+| `INKVEC_NO_ABSORB` | if set, skips both `absorb_blend_slivers` and `reassign_blend_pixels` (and the despeckle after them) on the classic path (`crates/inkvec-trace/src/lib.rs:561`) and their four-channel counterparts on the native-alpha path (`native.rs:884`) |
 | `INKVEC_ABSDBG` | prints per-component rejection reasons from `absorb_blend_slivers` to stderr for components over 15 pixels: not thin, contacts too spread, blend fail (read at `regions.rs:788`, printed at `regions.rs:704-746` and `regions.rs:805-807`) |
 | `INKVEC_SADDLE` (*research build*) | must be set to turn the saddle pass **on**; it is off by default (`regions.rs:91`) |
 | `INKVEC_SADDLEDBG` (*research build*) | prints, per decided or tied corner, the two ink ids, the corner value, its uncertainty and the verdict, then a count of the joins (`regions.rs:94`, `regions.rs:167-177`, `regions.rs:196-201`) |
-| `INKVEC_DUMP_LABELS` | (path) writes the post-absorption label image as a binary PPM using palette colours, labels without a palette entry in magenta (`crates/inkvec-trace/src/lib.rs:589-591`, `dump_labels` at `regions.rs:1092-1105`) |
+| `INKVEC_DUMP_LABELS` | (path) writes the post-absorption label image as a binary PPM using palette colours, labels without a palette entry in magenta (`crates/inkvec-trace/src/lib.rs:592-594`, `dump_labels` at `regions.rs:1092-1105`) |
 | `INKVEC_DIAG` | among the engine's diagnostics, reports a split that had to merge components to fit the face-id limit (`regions.rs:237-240`) |
 | `INKVEC_TIMING` | enables the `Stopwatch` (`crates/inkvec-trace/src/lib.rs:1223-1231`, `:1268-1298`), printing each stage mark's wall-clock time |
 

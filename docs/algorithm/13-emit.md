@@ -7,7 +7,7 @@
 `emit/winding.rs` (ring direction), `crates/inkvec-cli/src/pathdata.rs` (path data),
 `primitive.rs` (circle, ellipse and rectangle elements), `rings.rs` (nesting),
 `crates/inkvec-cli/src/post.rs` (output options), and `inkvec_svgmin::compact` for `--minify`.
-**Entry points:** `emit_color()` (`crates/inkvec-cli/src/emit.rs:151`); post-processing via
+**Entry points:** `emit_color()` (`crates/inkvec-cli/src/emit.rs:153`); post-processing via
 `post_process()` (`crates/inkvec-cli/src/post.rs:451`).
 **Pipeline position:** after fill assignment (stage mark `"fills"`,
 `crates/inkvec-cli/src/pipeline.rs:396`), through the stage mark `"emit"`
@@ -413,12 +413,18 @@ images the distance from the artist's turning rose by 14 %.
 
 `INKVEC_PAINT_ORDER=0` keeps the order the faces come in.
 
-A face that is not completed reaches half a pixel under its neighbours, so that the ground does
-not show through their shared edge (`crates/inkvec-cli/src/seams.rs`). There too, one piece that
+A face that is not completed reaches under its neighbours, so that the ground does
+not show through their shared edge (`crates/inkvec-cli/src/seams.rs`): by four traced pixels, or
+two, one, a half, whichever leaves least of the seam at the sizes a drawing is shown at
+(`seam_left`) and stays hidden (`Run::hidden`). The seam depends on the reach in pixels of the
+screen, and until 2026-12-28 it was half a traced one, which on a 512 px picture shown at 64 is
+nearly nothing. On the emoji of the gate traced from JPEGs, the pixels that show such a line went
+from 29 to 15 an icon at 64 px, and from 66 to 24 at 160 px (`main` that day: 57 and 143; the artists'
+own files: 6 and 14). Under a face that something is punched out of, the reach stays a half, and in
+the quick drawing that `undo` reads back too. There too, one piece that
 cannot move without cutting into the face used to leave the whole edge where it was, with the page
 showing all along it (`twemoji/1f91c-1f3fe`, round the thumb). Now that piece is asked for half
-the reach, then keeps its ends, and the pieces beside it taper to it. A run that cannot move at
-the full reach is tried whole at half of it.
+the reach, and so on, then keeps its ends, and the pieces beside it taper to it.
 
 A run can also be a whole ring: a shape inside its own outline has one neighbour all round. Then
 nothing is pinned, every vertex moves, and a circle, ellipse or rectangle written as one grows by the
@@ -624,7 +630,7 @@ let pays = pl < pf && bl <= bf;  // fewer shapes AND not more bytes
 | `CANVAS_TOL` | `post.rs:186` | 0.25 px | `--no-background` rect match | motivated (a fitted canvas rect lands 0.01-0.02 px off) |
 | margin viewBox precision | `post.rs:393` | 2 decimals | `--margin` growth | no stated derivation |
 | `LEAST_SEEN` | `pipeline/demote.rs:10` | 0.01 (OKLab) | gradient demotion | half a just-noticeable difference; measured: 0.02 took two of the artists' gradients at 512 px and no false one |
-| `UNDERLAP` | `seams.rs:54` | 0.5 px | how far a face reaches under its neighbour | derived: leaves at most 6 % of the ground at the traced size, nothing at twice that |
+| `UNDERLAP` | `seams.rs:54` | 4 px | the most a face reaches under its neighbour | derived: a pixel of the screen at a quarter of the traced size; measured (0.5, 1, 2, 4 px: 66, 43, 24, 22 seam pixels an emoji at 160 px) |
 | `TAPER` | `seams.rs:64` | 12 reaches | where a straight edge is out at full reach, from the junction; twice and four times where that is too thin | measured (4 reaches: 3.3 % more coordinates, 12: 1.8 %) |
 | `FAINT_SEAM` | `seams.rs:69` | 0.12 (RGB) | a seam over a ground this near its two colours is left alone | derived: the most it can show is a quarter of that |
 | `LAYER_MAX_DE00` | `alpha/layers.rs:32` | 1.0 dE00 | `--layers` reproduction guard | about one just-noticeable difference, the tolerance the merge after it already spends |

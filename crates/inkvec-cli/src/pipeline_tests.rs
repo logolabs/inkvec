@@ -286,6 +286,7 @@ fn test_write_colour() {
         harmonize_threshold: 0.05,
         use_symbols: false,
         layers: false,
+        underlap: crate::seams::UNDERLAP,
         cutout: false,
         no_background: false,
     };

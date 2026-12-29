@@ -72,8 +72,8 @@ pub(super) fn complete_layers(
     };
     let strokes: Vec<crate::layers::StrokeShape> = doc.ribbons.shapes.values().cloned().collect();
     let stroke_faces: Vec<usize> = doc.ribbons.shapes.keys().copied().collect();
-    let reach = seams::underlap_width();
     seam_faces(doc, nest, stack, paint, writer, painted, |faces| {
+        let reach = writer.underlap;
         let underlap = (reach > 0.0).then(|| seams::Underlap::new(faces, reach));
         let lap = |f: usize, above: &[usize]| -> seams::Overrides {
             let over = |u: usize| above.contains(&u) || doc.ribbons.elements.contains_key(&u);

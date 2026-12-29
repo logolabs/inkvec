@@ -419,7 +419,7 @@ two, one, a half, whichever leaves least of the seam at the sizes a drawing is s
 (`seam_left`) and stays hidden (`Run::hidden`). The seam depends on the reach in pixels of the
 screen, and until 2026-12-28 it was half a traced one, which on a 512 px picture shown at 64 is
 nearly nothing. On the emoji of the gate traced from JPEGs, the pixels that show such a line went
-from 29 to 15 an icon at 64 px, and from 66 to 24 at 160 px (`main` that day: 57 and 143; the artists'
+from 29 to 12 an icon at 64 px, and from 66 to 20 at 160 px (`main` that day: 57 and 143; the artists'
 own files: 6 and 14). Under a face that something is punched out of, the reach stays a half, and in
 the quick drawing that `undo` reads back too. There too, one piece that
 cannot move without cutting into the face used to leave the whole edge where it was, with the page
@@ -431,7 +431,8 @@ nothing is pinned, every vertex moves, and a circle, ellipse or rectangle writte
 same (`Writer::grown`). Until 0.3.6 such shapes were left as they were (`openmoji/1F49B`).
 
 A run ends at junctions, which do not move, so it has to come off them. A straight edge gets one
-more point twelve reaches in (`TAPER`), or two or four times as far where the neighbour comes to
+more point six pixels in (`TAPER`; it was twelve reaches, 48 px for the longest, which left the page
+showing beside every junction and along any shorter edge), or two or four times as far where the neighbour comes to
 a point there and the first pixels hide nothing. A curve needs no point: its control point beside
 the junction moves out by itself, and further than the rest, so the curve is out at full reach
 within the first tenth of its length instead of only at its far end. Before, on
@@ -630,9 +631,9 @@ let pays = pl < pf && bl <= bf;  // fewer shapes AND not more bytes
 | `CANVAS_TOL` | `post.rs:186` | 0.25 px | `--no-background` rect match | motivated (a fitted canvas rect lands 0.01-0.02 px off) |
 | margin viewBox precision | `post.rs:393` | 2 decimals | `--margin` growth | no stated derivation |
 | `LEAST_SEEN` | `pipeline/demote.rs:10` | 0.01 (OKLab) | gradient demotion | half a just-noticeable difference; measured: 0.02 took two of the artists' gradients at 512 px and no false one |
-| `UNDERLAP` | `seams.rs:54` | 4 px | the most a face reaches under its neighbour | derived: a pixel of the screen at a quarter of the traced size; measured (0.5, 1, 2, 4 px: 66, 43, 24, 22 seam pixels an emoji at 160 px) |
-| `TAPER` | `seams.rs:64` | 12 reaches | where a straight edge is out at full reach, from the junction; twice and four times where that is too thin | measured (4 reaches: 3.3 % more coordinates, 12: 1.8 %) |
-| `FAINT_SEAM` | `seams.rs:69` | 0.12 (RGB) | a seam over a ground this near its two colours is left alone | derived: the most it can show is a quarter of that |
+| `UNDERLAP` | `seams.rs:60` | 4 px | the most a face reaches under its neighbour | derived: a pixel of the screen at a quarter of the traced size; measured (0.5, 1, 2, 4 px: 66, 43, 24, 22 seam pixels an emoji at 160 px) |
+| `TAPER` | `seams.rs:82` | 12 reaches of at most half a pixel | where a straight edge is out at full reach, from the junction; twice and four times where that is too thin | measured (4 reaches: 3.3 % more coordinates, 12: 1.8 %) |
+| `FAINT_SEAM` | `seams.rs:87` | 0.12 (RGB) | a seam over a ground this near its two colours is left alone | derived: the most it can show is a quarter of that |
 | `LAYER_MAX_DE00` | `alpha/layers.rs:32` | 1.0 dE00 | `--layers` reproduction guard | about one just-noticeable difference, the tolerance the merge after it already spends |
 | gate margin on coordinates | `bench/gate_axes.py` `AXES` | 3% relative, at the one-sided 95% upper bound | regression gate on parameter count vs artist | change detection, not the 1.5x absolute rule cited in commit history |
 

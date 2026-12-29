@@ -1,6 +1,7 @@
 //! Tests of the underlap.
 
 use super::*;
+use crate::rings::point_in_ring;
 
 fn line_path(a: Point, b: Point) -> FittedPath {
     FittedPath {
@@ -174,7 +175,22 @@ fn an_edge_reaches_as_far_as_its_cover_and_its_length_allow() {
     assert_eq!(middle_reach(300.0, 40.0), 4.0);
     assert_eq!(middle_reach(300.0, 3.0), 2.0);
     assert_eq!(middle_reach(300.0, 1.2), 0.5);
-    assert!(middle_reach(40.0, 40.0) < 4.0);
+    assert_eq!(middle_reach(40.0, 40.0), 4.0);
+    assert!(middle_reach(14.0, 40.0) < 4.0);
+}
+
+/// A longer reach does not take longer to be there: the sleeve's edge in the same picture is
+/// 45 px, and with a taper of twelve reaches at both ends the page showed along most of it.
+#[test]
+fn a_long_reach_is_there_as_soon_as_a_short_one() {
+    let shared = line_path(Point::new(20.0, 0.0), Point::new(20.0, 45.0));
+    let inside_u = |q: Point| q.x > 20.0 && q.x < 60.0 && q.y > 0.0 && q.y < 45.0;
+    let inside_v = |q: Point| q.x > 0.0 && q.x < 20.0 && q.y > 0.0 && q.y < 45.0;
+    let moved = displace(&[shared], false, 1.0, UNDERLAP, &inside_u, &inside_v).unwrap();
+    let ends: Vec<Point> = moved[0].segments.iter().map(Segment::end).collect();
+    let steep = TAPER * SHORT;
+    assert_eq!(ends[0], Point::new(24.0, steep), "{ends:?}");
+    assert_eq!(ends[1], Point::new(24.0, 45.0 - steep), "{ends:?}");
 }
 
 /// An arc keeps its ends and bows out by the reach at its middle: still one arc, with
@@ -277,7 +293,7 @@ fn a_piece_that_cannot_move_does_not_keep_the_others() {
     };
     let wedge = fine_ring(&[(0, false)], std::slice::from_ref(&run));
     let area = signed_area(&wedge);
-    let inside_v = |q: Point| point_in_ring(q, &wedge) && ring_distance(q, &wedge) > 2.0 * FLAT_TOL;
+    let inside_v = |q: Point| point_in_ring(q, &wedge) && distance(q, &wedge) > 2.0 * FLAT_TOL;
     let inside_u = |q: Point| !point_in_ring(q, &wedge);
     let moved = displace_run(
         std::slice::from_ref(&run),
@@ -466,18 +482,59 @@ fn the_lower_face_is_flattened_close_to_its_curves() {
     };
     let fine = fine_ring(&[(0, false)], std::slice::from_ref(&path));
     let mid = eval_segment(&cubic, a, 0.5);
-    assert!(
-        ring_distance(mid, &fine) <= FLAT_TOL,
-        "{}",
-        ring_distance(mid, &fine)
-    );
+    assert!(distance(mid, &fine) <= FLAT_TOL, "{}", distance(mid, &fine));
     let coarse = crate::rings::ring_points(&vec![(0, false)], std::slice::from_ref(&path));
-    assert!(
-        ring_distance(mid, &coarse) > 0.3,
-        "{}",
-        ring_distance(mid, &coarse)
-    );
+    assert!(distance(mid, &coarse) > 0.3, "{}", distance(mid, &coarse));
     // A point on the outline is not inside it; one well inside is.
-    assert!(!(point_in_ring(mid, &fine) && ring_distance(mid, &fine) > 2.0 * FLAT_TOL));
+    assert!(!(point_in_ring(mid, &fine) && distance(mid, &fine) > 2.0 * FLAT_TOL));
     assert!(point_in_ring(Point::new(200.0, 190.0), &fine));
+}
+
+/// The distance from `q` to the closed polygon `r`, px.
+fn distance(q: Point, r: &[Point]) -> f64 {
+    let n = r.len();
+    (0..n)
+        .map(|k| to_chord(q, r[k], r[(k + 1) % n]))
+        .fold(f64::INFINITY, f64::min)
+}
+
+/// Sorted by rows, an outline answers as it does when it is walked whole.
+#[test]
+fn rows_answer_as_the_whole_outline_does() {
+    let mut seed = 7_u64;
+    let mut next = |most: f64| {
+        seed = seed
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (seed >> 40) as f64 / (1_u64 << 24) as f64 * most
+    };
+    for sides in [3_usize, 4, 9, 60, 400] {
+        for tall in [0.5, 30.0, 300.0] {
+            // Some points on whole heights, where a ray meets a corner or a flat side.
+            let mut at = |k: usize| {
+                let y = next(tall);
+                Point::new(next(80.0), if k % 3 == 0 { y.floor() } else { y })
+            };
+            let ring: Vec<Point> = (0..sides).map(&mut at).collect();
+            let rows = Rows::new(ring.clone());
+            for k in 0..400 {
+                let mut q = at(k);
+                if k % 5 == 0 {
+                    q = Point::new(q.x - 5.0, 1.4 * q.y - 0.2 * tall);
+                }
+                assert_eq!(
+                    rows.inside(q),
+                    point_in_ring(q, &ring),
+                    "{sides} {tall} {q:?}"
+                );
+                for d in [0.02, 1.0] {
+                    assert_eq!(
+                        rows.near(q, d),
+                        distance(q, &ring) <= d,
+                        "{sides} {tall} {q:?}"
+                    );
+                }
+            }
+        }
+    }
 }

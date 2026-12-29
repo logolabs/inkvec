@@ -114,7 +114,7 @@ No name from an unmerged research branch is listed: only what the code in this t
 | `INKVEC_SVGMIN_DEBUG` | flag | off | crates/inkvec-svgmin/src/fit.rs:414, crates/inkvec-svgmin/src/fit.rs:592 | nothing | minifier merge decisions. |
 | `INKVEC_TAPERDBG` | flag | off | crates/inkvec-trace/src/planar/junctions.rs:69 | CHANGELOG.md, docs/algorithm/07-subpixel.md | taper fits (was `TAPERDBG`, renamed to the prefix). |
 | `INKVEC_TIMING` | flag | off | crates/inkvec-cli/src/pipeline.rs:757, crates/inkvec-cli/src/ribbons.rs:248, crates/inkvec-cli/src/rings.rs:286 (+6) | docs/algorithm/00-overview.md, docs/algorithm/04-regions.md, docs/algorithm/05-gradients.md, docs/algorithm/10-symmetry.md, docs/algorithm/12-repair.md, docs/algorithm/13-emit.md, docs/algorithm/14-fast-mode.md | stage timings on stderr (Stopwatch and per-stage logs). |
-| `INKVEC_UNDERLAP` | number (px) | `UNDERLAP` | crates/inkvec-cli/src/seams.rs:85 | CHANGELOG.md | seam underlap reach, `0` off (CHANGELOG 0.2.0). |
+| `INKVEC_UNDERLAP` | number (px) | `UNDERLAP` | crates/inkvec-cli/src/seams.rs:86 | CHANGELOG.md | seam underlap reach, `0` off (CHANGELOG 0.2.0). |
 
 ## (b) RESEARCH: `--features research` only
 

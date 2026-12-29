@@ -37,6 +37,7 @@
 
 use inkvec_core::math::DetMath;
 use std::collections::HashMap;
+use std::sync::OnceLock;
 
 use inkvec_core::Point;
 use inkvec_fit::curves::{arc_ellipse_center, Segment};
@@ -44,7 +45,9 @@ use inkvec_fit::structural::eval_segment;
 use inkvec_fit::FittedPath;
 
 use crate::faces::FaceRings;
-use crate::rings::point_in_ring;
+
+mod rows;
+use rows::Rows;
 
 /// The most a lower face reaches under an upper one, in pixels of the traced image.
 ///
@@ -71,8 +74,9 @@ const SIZES: [f64; 4] = [0.5, 1.0, 2.0, 4.0];
 /// pixels would otherwise show the lower colour through them.
 const CLEARANCE: f64 = 0.5;
 
-/// Length of a tapered end, in reaches: the lower face comes off the junction point at
-/// under 5 degrees. Shorter tapers mend more of the seam next to a junction but add a
+/// Length of a tapered end, in reaches of at most [`SHORT`], so six pixels: the lower face comes
+/// off the junction point at under 5 degrees for that reach, and more steeply for a longer one,
+/// whose seam would else be open along 48 px. It is under the upper face all the way. Shorter tapers mend more of the seam next to a junction but add a
 /// vertex to more lines: at 4 reaches the parameter count on the gate's screen set rose
 /// 3.3%, at 12 it rises 1.8% for 0.9x the seam pixels removed.
 const TAPER: f64 = 12.0;
@@ -254,14 +258,6 @@ fn to_chord(q: Point, a: Point, b: Point) -> f64 {
         0.0
     };
     q.dist(add(a, scale(ab, t)))
-}
-
-/// The distance from `q` to the closed polygon `r`, px.
-fn ring_distance(q: Point, r: &[Point]) -> f64 {
-    let n = r.len();
-    (0..n)
-        .map(|k| to_chord(q, r[k], r[(k + 1) % n]))
-        .fold(f64::INFINITY, f64::min)
 }
 
 /// The signed shoelace area of a closed polygon, px²: `Σ_k (x_k·y_(k+1) - x_(k+1)·y_k) / 2`.
@@ -659,7 +655,7 @@ fn spans(
             let at = add(j, scale(along, t));
             inside_u(add(at, scale(side, out + CLEARANCE)))
         };
-        std::iter::successors(Some(TAPER * delta), |t| Some(2.0 * t))
+        std::iter::successors(Some(TAPER * delta.min(SHORT)), |t| Some(2.0 * t))
             .take_while(|t| l > 3.0 * t)
             .find(|t| hides(*t, delta) && hides(0.5 * t, 0.5 * delta))
             .map(|t| add(j, scale(along, t)))
@@ -805,8 +801,8 @@ fn once(a: f64) -> f64 {
 }
 
 /// [`displace_run`] by `most`, or by whichever of its halves leaves less of the seam
-/// ([`seam_left`]): a long reach takes long tapers, which a straight edge between two
-/// junctions may be too short for, and a cover may be too thin for it. [`LEAST`] is for where
+/// ([`seam_left`]): a straight edge between two junctions may be too short for its two
+/// tapers, and a cover may be too thin for it. [`LEAST`] is for where
 /// nothing else moves.
 fn displace(
     paths: &[FittedPath],
@@ -824,8 +820,9 @@ fn displace(
         let Some(moved) = displace_run(paths, looped, sgn, d, inside_u, inside_v) else {
             continue;
         };
-        let left = seam_left(paths, &moved);
-        if best.as_ref().is_none_or(|b| left < b.0) {
+        let least = best.as_ref().map_or(f64::INFINITY, |b| b.0);
+        let left = seam_left(paths, &moved, least);
+        if left < least {
             best = Some((left, moved));
         }
     }
@@ -833,8 +830,8 @@ fn displace(
 }
 
 /// What is left of the seam along the edges `was` when they reach to `is`: `(1 - r/s)^2` of
-/// its length where the reach is `r`, for each of [`SIZES`] `s`.
-fn seam_left(was: &[FittedPath], is: &[FittedPath]) -> f64 {
+/// its length where the reach is `r`, for each of [`SIZES`] `s`. Counted no further than `most`.
+fn seam_left(was: &[FittedPath], is: &[FittedPath], most: f64) -> f64 {
     let line = |p: &FittedPath| {
         let mut out = vec![p.start];
         for s in &p.segments {
@@ -856,6 +853,9 @@ fn seam_left(was: &[FittedPath], is: &[FittedPath]) -> f64 {
             // A straight side is one chord, and its taper is not the same all along.
             let l = w[0].dist(w[1]);
             let n = (l / 4.0).ceil().clamp(1.0, 32.0);
+            if left >= most {
+                return left;
+            }
             for i in 0..n as usize {
                 let at = add(w[0], scale(sub(w[1], w[0]), (i as f64 + 0.5) / n));
                 let r = to(at, &is);
@@ -987,8 +987,8 @@ pub(crate) struct Underlap<'a> {
     faces: &'a Faces<'a>,
     /// The faces whose rings hold each edge.
     owners: HashMap<usize, Vec<usize>>,
-    /// Per face that can hide another, the rings that bound it ([`fine_ring`]).
-    covers: Vec<Vec<Vec<Point>>>,
+    /// Per face, the rings that bound it ([`fine_ring`]), once it has to hide another.
+    covers: Vec<OnceLock<Vec<Rows>>>,
     /// How far to reach, px.
     delta: f64,
 }
@@ -1004,20 +1004,21 @@ impl<'a> Underlap<'a> {
                 }
             }
         }
-        let covers = (faces.order.iter().enumerate())
-            .map(|(u, face)| match faces.upper_ok.get(u) {
-                Some(true) => (faces.outer[u].iter())
-                    .map(|&k| fine_ring(&face[k], faces.fitted))
-                    .collect(),
-                _ => Vec::new(),
-            })
-            .collect();
         Self {
             faces,
             owners,
-            covers,
+            covers: faces.order.iter().map(|_| OnceLock::new()).collect(),
             delta,
         }
+    }
+
+    /// The rings that bound face `u`, to hide others under.
+    fn cover(&self, u: usize) -> &[Rows] {
+        self.covers[u].get_or_init(|| {
+            (self.faces.outer[u].iter())
+                .map(|&k| Rows::new(fine_ring(&self.faces.order[u][k], self.faces.fitted)))
+                .collect()
+        })
     }
 
     /// The edges face `v` has to move, and where to, under the faces painted `above` it.
@@ -1040,9 +1041,6 @@ impl<'a> Underlap<'a> {
             if area.abs() < 1.0 {
                 continue;
             }
-            // Both faces themselves, not the nesting's coarse polygons of them ([`fine_ring`]);
-            // a point on its outline is not inside.
-            let fine_v = fine_ring(ring, f.fitted);
             // The upper face across each edge, where that edge needs mending.
             let need: Vec<Option<usize>> = ring
                 .iter()
@@ -1060,6 +1058,12 @@ impl<'a> Underlap<'a> {
                 })
                 .collect();
             let (looped, runs) = runs(&need);
+            if runs.is_empty() {
+                continue;
+            }
+            // Both faces themselves, not the nesting's coarse polygons of them ([`fine_ring`]);
+            // a point on its outline is not inside.
+            let fine_v = Rows::new(fine_ring(ring, f.fitted));
             for (s, len, u) in runs {
                 let positions: Vec<usize> = (0..len).map(|i| (s + i) % n).collect();
                 let paths: Vec<FittedPath> = positions
@@ -1071,10 +1075,9 @@ impl<'a> Underlap<'a> {
                 {
                     continue;
                 }
-                let inside_u = |q: Point| self.covers[u].iter().any(|r| point_in_ring(q, r));
-                let inside_v = |q: Point| {
-                    point_in_ring(q, &fine_v) && ring_distance(q, &fine_v) > 2.0 * FLAT_TOL
-                };
+                let cover = self.cover(u);
+                let inside_u = |q: Point| cover.iter().any(|r| r.inside(q));
+                let inside_v = |q: Point| fine_v.inside(q) && !fine_v.near(q, 2.0 * FLAT_TOL);
                 let most = match f.holes.get(u).is_none_or(Vec::is_empty) {
                     true => delta,
                     false => delta.min(SHORT),

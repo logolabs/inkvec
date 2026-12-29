@@ -491,9 +491,9 @@ half-integer lattice points (`inkvec-trace/src/symmetry.rs:19-21,176-186,220,243
 | `EVENODD` | ` fill-rule="evenodd"` | `inkvec-cli/src/emit/winding.rs:102` | written only on a path the winding pass cannot read; every other path is wound by nesting depth and carries no `fill-rule` | derived (the old output as a safe fallback) |
 | `LEAST_SEEN` | 0.01 (OKLab) | `inkvec-cli/src/pipeline/demote.rs:10` | a gradient whose every pair of stops is closer than this is painted flat | measured (0.02, a just-noticeable difference, took two of the artists' gradients at 512 px and no false one) |
 | `CUT_CORNER` | 1.5 px | `inkvec-cli/src/pipeline.rs:550` | a JPEG's rounded rectangle of a smaller radius gets right angles | derived (half a pixel off a corner is a radius of 1.2 px); measured (26 rectangles on 15 icons had 0.9 to 1.5 px, the next larger radius was 3.0) |
-| `UNDERLAP` | 4 px | `inkvec-cli/src/seams.rs:54` | the most a face reaches under its neighbour | derived, measured |
-| `TAPER` | 12 reaches | `inkvec-cli/src/seams.rs:64` | where a straight edge is out at full reach, from the junction | measured (4 reaches: 3.3 % more coordinates, 12: 1.8 %) |
-| `FAINT_SEAM` | 0.12 (RGB) | `inkvec-cli/src/seams.rs:69` | a seam over a ground this near its two colours is left alone | derived |
+| `UNDERLAP` | 4 px | `inkvec-cli/src/seams.rs:60` | the most a face reaches under its neighbour | derived, measured |
+| `TAPER` | 12 reaches of at most half a pixel | `inkvec-cli/src/seams.rs:82` | where a straight edge is out at full reach, from the junction | measured (4 reaches: 3.3 % more coordinates, 12: 1.8 %) |
+| `FAINT_SEAM` | 0.12 (RGB) | `inkvec-cli/src/seams.rs:87` | a seam over a ground this near its two colours is left alone | derived |
 | `LAYER_SIGMA_SRGB` | 3/255 | `inkvec-cli/src/alpha/layers.rs:22` | colour uncertainty a `--layers` hypothesis is judged against | measured (smallest value that finds a known layer) |
 | `LAYER_MAX_DE00` | 1.0 dE00 | `inkvec-cli/src/alpha/layers.rs:32` | `--layers` reproduction guard: every covered face within this of its own colour | motivated (about one just-noticeable difference, the tolerance the merge after it already spends) |
 | `CANVAS_TOL` | 0.25 px | `inkvec-cli/src/post.rs:186` | `--no-background` match of a fitted canvas `<rect>` | measured (a fitted canvas rect lands 0.01-0.02 px off; the path match uses `EMIT_DECIMALS`) |

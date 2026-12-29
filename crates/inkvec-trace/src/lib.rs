@@ -482,7 +482,8 @@ pub fn trace_color_full_with_alpha(
         p.settle(&mut labels, &mut fills_by_label, &rgb);
     }
     let size = (img.width, img.height);
-    gradient::borders::shorten(&mut labels, &rgb, size, &fills_by_label, sigma_noise);
+    let codec = opts.codec_noise.as_deref();
+    gradient::borders::shorten(&mut labels, &rgb, size, &fills_by_label, sigma_noise, codec);
     sw.mark("carve");
     progress::begin("split");
 

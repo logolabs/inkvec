@@ -512,8 +512,36 @@ impl Desk<'_> {
                 shift += e.was.len() as isize - at[i].len() as isize;
             }
         }
+        self.follow(&mut out.0, &mut moved, (params, x));
         (self.mirror)(&mut out.0, &mut out.1);
         (out, now_at, moved)
+    }
+
+    /// Put the ends of the boundaries that stayed as they were where those that moved now meet
+    /// them. A line a hair off upright is upright to the unknowns, which shifts a junction at its
+    /// end without any change to pay for it. Left apart, the two could not share an unknown again,
+    /// and every later solve held the junction where it was.
+    fn follow(&self, paths: &mut [FittedPath], moved: &mut [bool], (params, x): (&Params, &[f64])) {
+        let edges = &self.map.edges;
+        let mut met: HashSet<u32> = HashSet::new();
+        for (e, _) in edges.iter().zip(&*moved).filter(|(e, m)| **m && !e.closed) {
+            met.extend([e.start_node, e.end_node]);
+        }
+        for (k, e) in edges.iter().enumerate() {
+            if moved[k] || e.closed || paths[k].segments.is_empty() {
+                continue;
+            }
+            let (was, all) = (&paths[k], 0..paths[k].segments.len());
+            let now = params.edge(k, x).0;
+            let end =
+                |node: u32, was: Point, now: Point| if met.contains(&node) { now } else { was };
+            let a = end(e.start_node, was.start, now.start);
+            let b = end(e.end_node, was.end(), now.end());
+            if a != was.start || b != was.end() {
+                (paths[k].segments, paths[k].start) = (between(was, &all, a, b), a);
+                moved[k] = true;
+            }
+        }
     }
 
     /// The edits that do not pay in the drawing with all of them, or that a new crossing is

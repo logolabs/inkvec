@@ -105,6 +105,21 @@ that was not restored (`refit::wanted`), as the boundary solve does not. A JPEG 
 taken out first ([01](01-intake.md), `undo.rs`) counts as restored: how far off each of its pixels may
 still be is known from the file, so both stages run on it.
 
+## One point for four shapes
+
+The planar map is cut along pixel sides, where four faces seldom meet in one corner: it has two junctions there,
+a boundary shorter than a pixel between them, and each of the four outlines a point too many. The refit moves
+both, never onto each other. So before it, two such junctions become one (`refit/weld.rs`). Two things look the
+same to the map. The end of a thin line that touches a shape is known by its sides, which leave side by side. Two
+outlines that end on a third within a pixel of each other are not, so the pixels are asked: the drawing is refitted
+both ways, and the junctions are joined where that leaves no more error within 3 px than the numbers it saves are
+worth. Joining them all brought five more flaws to `noto-emoji/emoji_u1f469_1f3fe_200d_1faef_200d_1f469_1f3fd`
+at 128 px. A corner where a dozen shapes meet still comes out as several points.
+
+`synthetic/mosaic_grid6`, of 222 numbers in the artist's file, went from 1,262 to 344 at 512 px with this, the removals
+below and the page taken out from between the tiles ([01](01-intake.md)), from 438 to 290 at 128 px, and from
+724 to 424 as a JPEG.
+
 ## Changing the pieces
 
 The refit moves the pieces the curve fit chose and cannot choose others. The fit chose
@@ -115,8 +130,8 @@ three rounds of:
 
 1. **Propose.** Windows of one to three consecutive pieces. Those that miss their pixels by
    more than a finer drawing would cost are fitted again at 0.4 or 0.12 times the price of a
-   number, the others at 4 times, with the fit's own dynamic program on the points measured
-   there and the window's ends where they are. No window is tried twice, and none that could
+   number, the others at 4 times, with the fit's own dynamic program on up to 48 of the points
+   measured there and the window's ends where they are. No window is tried twice, and none that could
    not pay even if it left no error at all.
 2. **Move.** The new pieces, and the handles of their neighbours, are solved against the
    pixels exactly as above, on that stretch alone (four steps).
@@ -143,6 +158,10 @@ three rounds of:
 An outline of a few pixels has too few measured points for a window: the tip of a finger, the corner of a
 small button. Before the last round it is offered a round end, one round corner or all its corners
 rounded (`pieces/small.rs`), which is solved and judged like any other change.
+
+And after it, what the outline can do without is offered for removal (`pieces/tidy.rs`): a piece shorter than
+2.5 px goes and its neighbours run on to where they meet, and a curve that stays within 0.3 px of its chord
+becomes the chord.
 
 So the total falls with every round that changes anything and never rises. Primitives, the
 outline of the image and mirrored copies are not touched. Last, what changed is refitted, up

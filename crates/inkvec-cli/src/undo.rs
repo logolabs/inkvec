@@ -75,12 +75,29 @@ const MENDED: f64 = 0.6;
 /// tell. Larger ones are seldom so dense, and it would double their time.
 const AGAIN: usize = 128 * 128;
 
+/// Pixels to a side of a block that a JPEG is judged by.
+const BLOCK: usize = 8;
+/// A JPEG is repaired a second time, from a full trace, if the quick one explains it badly: if in
+/// more than this part of its blocks the trace, damaged as the picture was, differs by over a level
+/// ([`unlike`]).
+const UNLIKE: f64 = 0.3;
+/// And only if there is much to gain: as many gradients in the quick trace as this, or none and
+/// as many shapes as [`SHAPES`]. A second repair takes half as long again as all the rest, and three
+/// quarters if there is shading. Of the gate's 246 JPEGs 39 are above [`UNLIKE`]. The 11 with four
+/// gradients or more lose 32 flaws and most of their false steps by it; the 15 with one to three
+/// came out no better on the whole.
+const SHADINGS: usize = 4;
+/// The least shapes for a drawing without a gradient. The 5 with 20 shapes or more get outlines
+/// 0.1° straighter, and `synthetic/mosaic_grid6` 0.2°; the 8 with ten or fewer 0.05°.
+const SHAPES: usize = 16;
+
 /// How much of each filter a picture went through.
 type Amounts = [f64; FILTERS];
 
 /// What a drawing says about the picture it was traced from.
 enum Look {
-    /// Something was done to it, and this is the picture without; whether that leaves nothing;
+    /// Something was done to it, and this is the picture without; whether that leaves nothing (for a
+    /// JPEG: whether it is not to be repaired again, by [`UNLIKE`] and [`worth_more`]);
     /// and for a JPEG, how far off it may still be.
     Damaged(Rgba, bool, Option<CodecNoise>),
     /// Nothing was: its pixels are the averages of what they cover.
@@ -104,10 +121,10 @@ pub(crate) enum Outcome<T> {
 /// Undo what was done to `img`, if anything was. `trace` makes the drawings that takes (and
 /// `svg` reads them), with settings that `price` puts in a picture's own units.
 ///
-/// A quick trace comes first. For a JPEG it is enough. On a resized picture it only halves
-/// the damage, because a quick trace of one is itself some way off; so the picture is
-/// repaired once more, from a full trace of the first repair. If that better drawing shows
-/// no filter after all, there was none. And if the quick trace is too far off to show
+/// A quick trace comes first. It is itself some way off, and on a resized picture only halves
+/// the damage; so the picture is repaired once more, from a full trace of the first repair. If
+/// that better drawing shows no filter after all, there was none. A JPEG is repaired once more only
+/// where the quick trace explains it badly and that is worth the time ([`UNLIKE`], [`SHADINGS`]). And if the quick trace is too far off to show
 /// anything, on a picture whose edges say that something was done, a full trace of the
 /// picture as it came is asked instead: were nothing found, it would be needed anyway.
 ///
@@ -167,7 +184,25 @@ pub(crate) fn undone<T, E>(
     let first = look(img, svg(&trace(img.clone(), &quick)?), codec);
     sw.mark("undo");
     match first {
-        Look::Damaged(first, _, noise) if codec.is_some() => Ok(repaired(first, false, noise)),
+        Look::Damaged(first, true, noise) if codec.is_some() => Ok(repaired(first, false, noise)),
+        Look::Damaged(first, _, noise) if codec.is_some() => {
+            let better = Args {
+                undone: true,
+                codec_noise: noise.clone().map(Arc::new),
+                exact_pixels: Exact::No,
+                // Neither changes what is seen of a drawing by more than a pixel here and there.
+                no_repair: true,
+                detect_strokes: false,
+                ..quiet
+            };
+            let drawing = trace(first.clone(), &price(&first, better))?;
+            let second = look(img, svg(&drawing), codec);
+            sw.mark("undo");
+            Ok(match second {
+                Look::Damaged(second, _, noise) => repaired(second, false, noise),
+                _ => repaired(first, false, noise),
+            })
+        }
         Look::Damaged(first, ..) => {
             let drawing = trace(first.clone(), &price(&first, quiet))?;
             let second = look(img, svg(&drawing), None);
@@ -298,8 +333,9 @@ fn look(picture: &Rgba, svg: &str, codec: Option<&Codec>) -> Look {
         .collect();
     let (mark, mended, noise) = match codec {
         Some(codec) => {
-            let (mark, noise) = codec_marks(&seen, &drawn, codec);
-            (mark, false, Some(noise))
+            let (mark, noise, unlike) = codec_marks(&seen, &drawn, codec);
+            let enough = unlike < UNLIKE || !worth_more(svg);
+            (mark, enough, Some(noise))
         }
         None => match measure(&seen, &drawn) {
             Verdict::Filter(amounts, mended) => {
@@ -433,9 +469,9 @@ fn without_steps_unseen(seen: &[Px], drawn: &[Px], (w, h): (usize, usize)) -> Ve
     out
 }
 
-/// What the filter and the codec together add to every pixel of the drawing, and how much of that
-/// is the codec's.
-fn codec_marks(seen: &[Px], drawn: &Sampled, codec: &Codec) -> (Vec<Px>, CodecNoise) {
+/// What the filter and the codec together add to every pixel of the drawing, how much of that
+/// is the codec's, and in what part of the blocks the drawing, damaged like it, is not `seen`.
+fn codec_marks(seen: &[Px], drawn: &Sampled, codec: &Codec) -> (Vec<Px>, CodecNoise, f64) {
     // The file was resized before it was saved, so each filter is compared as the codec
     // leaves it: in brightness, which a JPEG keeps best.
     let light = |p: &Px| brightness([p[0], p[1], p[2]]);
@@ -480,7 +516,32 @@ fn codec_marks(seen: &[Px], drawn: &Sampled, codec: &Codec) -> (Vec<Px>, CodecNo
         .map(|(e, t)| [t[0] - e[0], t[1] - e[1], t[2] - e[2], 0.0])
         .collect();
     let noise = CodecNoise::new(codec.size(), codec.blocks(), &change);
-    (marks, noise)
+    (marks, noise, unlike(seen, &passed, codec.size()))
+}
+
+/// Whether a drawing has enough in it for a second repair ([`SHADINGS`], [`SHAPES`]).
+fn worth_more(svg: &str) -> bool {
+    match svg.matches("Gradient id=").count() {
+        0 => {
+            let shapes = ["<path", "<circle", "<ellipse", "<rect", "<polygon"];
+            shapes.iter().map(|s| svg.matches(s).count()).sum::<usize>() >= SHAPES
+        }
+        shadings => shadings >= SHADINGS,
+    }
+}
+
+/// The part of the blocks of 8 by 8 pixels in which two pictures differ by more than a level, as the
+/// root of the mean square over pixels and channels.
+fn unlike(a: &[Px], b: &[[f32; 3]], (w, h): (usize, usize)) -> f64 {
+    let across = w.div_ceil(BLOCK);
+    let mut blocks = vec![(0.0f64, 0u32); across * h.div_ceil(BLOCK)];
+    for (i, (a, b)) in a.iter().zip(b).enumerate() {
+        let of = &mut blocks[i / w / BLOCK * across + i % w / BLOCK];
+        let off = (0..3).map(|k| f64::from(a[k] - b[k]).powi(2)).sum::<f64>();
+        *of = (of.0 + off, of.1 + 3);
+    }
+    let over = blocks.iter().filter(|b| b.0 > f64::from(b.1)).count();
+    over as f64 / blocks.len().max(1) as f64
 }
 
 /// What the marks beside the edges say.

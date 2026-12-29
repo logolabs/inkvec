@@ -3,6 +3,7 @@
 use super::fit::scaled;
 use super::*;
 use crate::rings::nesting;
+use inkvec_trace::boundary_opt::refit;
 
 /// How many times the document will write each boundary: once for every painted face that has
 /// it on its outline, since a face's holes are painted over and not drawn
@@ -26,6 +27,7 @@ pub(super) fn times_written(
 }
 
 /// What the drawing's curves are the outlines of, for [`refit_to_pixels`].
+#[derive(Clone, Copy)]
 pub(super) struct Scene<'a> {
     pub map: &'a planar::PlanarMap,
     pub symmetry: &'a inkvec_trace::symmetry::Symmetry,
@@ -82,18 +84,43 @@ pub(super) fn refit_beside_strokes(
     )
 }
 
-/// Fit the finished drawing to the image it was traced from: move its numbers to where it
-/// renders closest ([`inkvec_trace::boundary_opt::refit`]: same segments, same joins, same
-/// count), then give stretches of it other pieces where the pixels are worth the numbers
-/// (`refit::pieces`).
-pub(super) fn refit_to_pixels(
+/// The map with one junction for every two that are really one ([`refit::weld`]), the drawing with it.
+/// `None` if there are none, without a `refit` and in another mode than Quality.
+pub(super) fn welded(
     (img, args, cfg): (&inkvec_trace::Rgba, &Args, &FitConfig),
+    refit: bool,
     scene: &Scene,
-    (fitted, prims): (&mut Vec<FittedPath>, &mut Vec<Option<PrimitiveFit>>),
-    sw: &mut inkvec_trace::Stopwatch,
-) {
-    use inkvec_trace::boundary_opt::refit;
-    inkvec_core::progress::begin("refit");
+    (fitted, prims): (&mut Vec<FittedPath>, &[Option<PrimitiveFit>]),
+) -> Option<(planar::PlanarMap, refit::weld::Welded)> {
+    if !refit || args.mode != TraceMode::Quality {
+        return None;
+    }
+    let cfg = scaled(cfg, args.lambda_scale);
+    let drawing = (fitted.clone(), prims.to_vec());
+    let of = seen((img, args), scene, &drawing.0, |target, mirror| {
+        refit::weld::worth(scene.map, target, &cfg, &drawing, mirror)
+    });
+    if of.is_empty() {
+        return None;
+    }
+    let mut map = scene.map.clone();
+    let done = refit::weld::weld(&mut map, fitted, prims, |k| of.contains(&k));
+    diag::stage(args.quiet, || {
+        format!(
+            "corners       {} pairs of junctions are one point",
+            done.count()
+        )
+    });
+    Some((map, done))
+}
+
+/// Call `with` what a refit of `fitted` is judged by.
+fn seen<T>(
+    (img, args): (&inkvec_trace::Rgba, &Args),
+    scene: &Scene,
+    fitted: &[FittedPath],
+    with: impl FnOnce(&refit::Target, &refit::Mirror) -> T,
+) -> T {
     // The image as the trace saw it.
     let rgb = img.composited([1.0, 1.0, 1.0]);
     let models: Vec<gradient::FillModel> = scene.fills.iter().map(|f| f.model.clone()).collect();
@@ -113,30 +140,51 @@ pub(super) fn refit_to_pixels(
     let mirror = |f: &mut [FittedPath], p: &mut [Option<PrimitiveFit>]| {
         apply_mirrors(scene.symmetry, f, p);
     };
-    let report = refit::refit(scene.map, &target, fitted, prims, &mirror);
-    if let Some(r) = &report {
-        diag::stage(args.quiet, || {
-            format!(
-                "refit         {} of {} parts, pixel error {:.4} -> {:.4}",
-                r.kept, r.parts, r.before, r.after
-            )
-        });
-    }
-    sw.mark("refit");
-    let mut drawing = (std::mem::take(fitted), std::mem::take(prims));
-    let stuck = report.map_or(Vec::new(), |r| r.stuck);
-    let cfg = scaled(cfg, args.lambda_scale);
-    let changes = refit::pieces::improve(scene.map, &target, &cfg, &mut drawing, &stuck, &mirror);
-    (*fitted, *prims) = drawing;
-    if let Some(c) = changes {
-        diag::stage(args.quiet, || {
-            format!(
-                "pieces        {} of {} changes, numbers {:+}, pixel error {:.4} -> {:.4}",
-                c.made, c.tried, c.numbers, c.before, c.after
-            )
-        });
-    }
-    sw.mark("pieces");
+    with(&target, &mirror)
+}
+
+/// Fit the finished drawing to the image it was traced from: move its numbers to where it
+/// renders closest ([`inkvec_trace::boundary_opt::refit`]: same segments, same joins, same
+/// count), then give stretches of it other pieces where the pixels are worth the numbers
+/// (`refit::pieces`).
+pub(super) fn refit_to_pixels(
+    (img, args, cfg): (&inkvec_trace::Rgba, &Args, &FitConfig),
+    scene: &Scene,
+    (fitted, prims): (&mut Vec<FittedPath>, &mut Vec<Option<PrimitiveFit>>),
+    sw: &mut inkvec_trace::Stopwatch,
+) {
+    inkvec_core::progress::begin("refit");
+    let as_fitted = fitted.clone();
+    seen((img, args), scene, &as_fitted, |target, mirror| {
+        let report = refit::refit(scene.map, target, fitted, prims, mirror);
+        if let Some(r) = &report {
+            diag::stage(args.quiet, || {
+                format!(
+                    "refit         {} of {} parts, pixel error {:.4} -> {:.4}",
+                    r.kept, r.parts, r.before, r.after
+                )
+            });
+        }
+        sw.mark("refit");
+        // Good enough to see what the codec did to it.
+        if args.draft && args.codec.is_some() {
+            return;
+        }
+        let mut drawing = (std::mem::take(fitted), std::mem::take(prims));
+        let stuck = report.map_or(Vec::new(), |r| r.stuck);
+        let cfg = scaled(cfg, args.lambda_scale);
+        let changes = refit::pieces::improve(scene.map, target, &cfg, &mut drawing, &stuck, mirror);
+        (*fitted, *prims) = drawing;
+        if let Some(c) = changes {
+            diag::stage(args.quiet, || {
+                format!(
+                    "pieces        {} of {} changes, numbers {:+}, pixel error {:.4} -> {:.4}",
+                    c.made, c.tried, c.numbers, c.before, c.after
+                )
+            });
+        }
+        sw.mark("pieces");
+    });
 }
 
 /// Run `here` on this thread and `beside` on rayon's workers at the same time, or one after

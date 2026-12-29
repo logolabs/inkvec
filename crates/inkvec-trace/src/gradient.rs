@@ -1070,6 +1070,10 @@ fn fit_samples(
     // the MDL below would accept them by a wide margin. (`INKVEC_MIN_CONTRAST` scaled the
     // floor so the full set could price it; the default never moved.)
     let min_contrast = (3.0 * sigma).max(MIN_VISIBLE_CONTRAST);
+    // Nor is one looked for where a smooth surface finds nothing to shade.
+    if score::shading(s, sigma) < score::least_shading(s.len(), min_contrast / sigma, lambda) {
+        return out;
+    }
     let narrowest = least_ramp(sigma);
     // Every candidate and its multi-stop variants, per interpolation space and per model, are
     // independent of one another, and the stop search is serial within one candidate: fit

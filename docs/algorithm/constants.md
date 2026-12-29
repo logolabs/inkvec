@@ -42,6 +42,9 @@ stage's own reference document — this table only summarizes. Paths are relativ
 | `SHARP_VETO` | 0.5 | `inkvec-cli/src/soft_intake.rs:59-65` | share of native-sharp cores at which soft intake stands aside (a glow or shadow) | measured (glow/shadow >= 0.80, upscales <= 0.20) |
 | `MIN_UPSCALE` | 3 | `inkvec-cli/src/soft_intake.rs:85-99` | least measured upscale soft intake reduces | measured (`down2up` 0.248 -> 0.295 when reduced) |
 | `MIN_FEATURE_PX` | 3.0 px | `inkvec-cli/src/soft_intake.rs:101-108` | least width the thinnest features keep after a reduction | measured |
+| `PROOF`, `FEW`, `ENOUGH` | 0.95, 4, 40 | `inkvec-cli/src/leak.rs` | share of the pixels off the mix of two inks that some page has to explain, fewest of them for a pair, fewest in the picture | motivated |
+| `MOSTLY` | 0.5 | `inkvec-cli/src/leak.rs` | share of all borders the page has to show along | measured (mosaics and flags 0.58 to 1, a false find 0.07; three between, at 0.11 to 0.39, are left alone) |
+| `UNLIKE`, `SHADINGS`, `SHAPES` | 0.3, 4, 16 | `inkvec-cli/src/undo.rs` | a JPEG is repaired a second time if the quick trace, damaged like it, is off by over a level in more than this part of its blocks, and has at least so many gradients, or none and at least so many shapes | measured (39 of the gate's 246 JPEGs are above 0.3; the 15 with one to three gradients gained nothing on the whole, the 8 flat ones of ten shapes or fewer 0.05°) |
 | `INTAKE_PARALLEL_MIN` | 65,536 px (256 x 256) | `inkvec-cli/src/alpha.rs:826-828` | below this the transparency scan and the flatten run on the calling thread | motivated |
 | `FLATTEN_CHUNK` | 16,384 px | `inkvec-cli/src/alpha.rs:829-830` | pixels per parallel job of the flatten, smallest job of the transparency scan | none |
 | `PARALLEL_MIN_PIXELS` (load) | 65,536 px (256 x 256) | `inkvec-trace/src/load.rs:274-276` | below this the byte-to-float conversion runs on the calling thread | motivated |
@@ -185,6 +188,10 @@ stage's own reference document — this table only summarizes. Paths are relativ
 | `RIM_WEIGHT` | 0.1 | `inkvec-trace/src/gradient/bands/recut.rs` | what a pixel just past a part counts | measured (0 and 0.1: 0.969 and 0.925 of the colour error; 1 made the peach worse) |
 | `MIN_LOST` | 6 px | `inkvec-trace/src/gradient/bands/recut.rs` | fewest pixels of a lost shape, and fewest that one of the layers over a flat colour covers | none; without the second 10 instead of 7 of 1,021 flat icons the gate does not hold come back with a gradient |
 | `FAINT` | 16/255 | `inkvec-trace/src/gradient/borders.rs` | most that two fills may differ at a pixel to trade it | measured (8, 16, 28: 0.342, 0.331, 0.327 direction error on JPEGs; 28 also moves edges of flat logos) |
+| `FAINT_CODED` | 28/255 | `inkvec-trace/src/gradient/borders.rs` | the same on a JPEG | measured (see `FAINT`) |
+| `STRAY` | 3 px | `inkvec-trace/src/gradient/borders.rs` | how far from the border it found the second run on a JPEG, with each block's own noise, may move it | motivated |
+| `OFF`, `CORE` | 6/255, 16 px | `inkvec-trace/src/gradient/carve/faint.rs` | how far off its fill a faint feature is, and how much of it lies inside | motivated |
+| `STEEP` | 0.75 | `inkvec-trace/src/gradient/carve/faint.rs` | share of the step that the picture climbs along such a feature's border | measured (artists' borders 0.8 to 1, a candle's glow 0.5) |
 | `PRICE` | 12 nats/px | `inkvec-trace/src/gradient/borders.rs` | what a border between two such fills costs for its length | motivated (the logarithm of the pixels there are); measured (20: the same) |
 | `REACH`, `RADIUS` | 3 px, 6 px | `inkvec-trace/src/gradient/borders.rs` | width of the Gaussian that measures the length, and how far it is followed | measured (2, 3, 4: 0.333, 0.331, 0.334) |
 | `MAX_GLAZES` | 8 | `inkvec-trace/src/gradient/glaze/solve.rs` | most see-through layers over one base | motivated; measured (12: the same) |
@@ -609,7 +616,7 @@ All in `inkvec-trace/src/boundary_opt/refit/`, but `LEAST` in `refit.rs`.
 | `BEND` | 5 numbers per degree | `pieces.rs` | the price of more turning | measured (free: 5 % further from the artist's turning at 128 px; here 6 % and 2 % closer) |
 | `CORNER` | 30 deg | `pieces.rs` | a join that no merge crosses | motivated (saves time; no effect on the error) |
 | `SHARPER` | 20 deg | `pieces.rs` | how much sharper corners may get before the numbers saved stop counting | derived (a right angle cut off makes 30; 5 to 25 catch it alike) |
-| `POINTS` / `REFITS` | 64 / 3 | `pieces.rs` | most points a window is fitted on / most refits at the end | measured (200 points: up to 1 % less error; one refit: 3 to 4 % more) |
+| `POINTS` / `REFITS` | 48 / 3 | `pieces.rs` | most points a window is fitted on / most refits at the end | measured (200 points: up to 1 % less error; one refit: 3 to 4 % more) |
 | `REACH` / `STEPS` / `SAME` | 2 px / 4 / 1.5 px | `pieces/round.rs` | the pixels a stretch is solved on / its solver steps / two crossings that are one | motivated |
 
 ### Small ends and corners (`pieces/small.rs`)
@@ -621,6 +628,17 @@ All in `inkvec-trace/src/boundary_opt/refit/`, but `LEAST` in `refit.rs`.
 | `FULL` | `std::f64::consts::PI / 8.0` | `inkvec-trace/src/boundary_opt/refit/pieces/small.rs:25` | what a round end of width one takes off its sides for the area to stay: `π/8` | derived |
 | `SHARE` | `0.45` | `inkvec-trace/src/boundary_opt/refit/pieces/small.rs:27` | the most of a side that is taken | motivated |
 | `NEAR` | `1.5` | `inkvec-trace/src/boundary_opt/refit/pieces/small.rs:29` | how far around a corner its pixels are looked at, px | motivated |
+
+### Corners and what an outline can do without (`refit/weld.rs`, `pieces/tidy.rs`)
+
+| name | value | file | controls | basis |
+|---|---|---|---|---|
+| `SHORT` | 1.5 px | `refit/weld.rs` | a boundary shorter than this may be two junctions that are one | none |
+| `BESIDE`, `AHEAD` | 0.85, 6 points | `refit/weld.rs` | cosine from which two boundaries leave side by side, as a thin line's do, and how far along they are read | motivated |
+| `AROUND` | 3 px | `refit/weld.rs` | how far around the corner both drawings are compared | motivated |
+| `STUB` | 2.5 px | `pieces/tidy.rs` | a piece shorter than this is offered for removal | none |
+| `STRAIGHT` | 0.3 px | `pieces/tidy.rs` | a curve this close to its chord is offered as the chord | none |
+| `TIDY` | 3 | `pieces.rs` | rounds of it | motivated (one removal can make the next possible) |
 
 ## 17 — From areas to curves ([17-areas-to-curves.md](17-areas-to-curves.md))
 

@@ -447,3 +447,31 @@ fn a_step_that_the_picture_does_not_show_is_not_drawn_into_it() {
     });
     assert_eq!(without_steps_unseen(&blurred, &halves, (w, h)), halves);
 }
+
+/// Of 3 by 2 blocks, the last of each row cut short, one is off by two levels, one by half a level
+/// and one in a single pixel.
+#[test]
+fn blocks_count_as_unlike_from_a_level_on() {
+    let (w, h) = (20, 16);
+    let a = vec![[100.0, 50.0, 25.0, 255.0]; w * h];
+    let mut b = vec![[100.0f32, 50.0, 25.0]; w * h];
+    for (i, c) in b.iter_mut().enumerate() {
+        match (i % w / 8, i / w / 8) {
+            (2, 1) => *c = c.map(|v| v + 2.0),
+            (0, 0) => *c = c.map(|v| v - 0.5),
+            _ => {}
+        }
+    }
+    b[8] = [103.0, 50.0, 25.0];
+    assert!((unlike(&a, &b, (w, h)) - 1.0 / 6.0).abs() < 1e-12);
+}
+
+/// A second repair is for a drawing with much shading, or many flat shapes.
+#[test]
+fn few_shapes_are_not_worth_a_second_repair() {
+    let shapes = |n: usize| "<path d=\"M0 0\"/>".repeat(n);
+    let shaded = |n: usize| "<linearGradient id=\"g\"/>".repeat(n) + &shapes(40);
+    assert!(!worth_more(&shapes(SHAPES - 1)) && worth_more(&shapes(SHAPES)));
+    assert!(!worth_more(&shaded(1)) && !worth_more(&shaded(SHADINGS - 1)));
+    assert!(worth_more(&shaded(SHADINGS)));
+}

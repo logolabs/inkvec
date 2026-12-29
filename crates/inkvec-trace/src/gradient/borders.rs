@@ -36,31 +36,46 @@
 //! sees a pixel is a blend, and says nothing about a faint border that ends there: its length
 //! decides alone.
 //!
+//! # A JPEG's second run
+//!
+//! How far a codec moved the colours differs from block to block, and it is known
+//! ([`crate::codec_noise`]). Where no fill is a gradient, the rounds run once more with it, for the
+//! pixels within [`STRAY`] of the border that the first run found. It says where a border is, not
+//! whether there is a shape: asked that, it gave away the frame of the goggles in
+//! `noto-emoji/emoji_u1f469_1f3fb_200d_1f52c`. And a gradient that does not quite fit would have its
+//! own misfit forgiven as the codec's.
+//!
 //! Inspired by: S. Esedoḡlu, F. Otto (2015), Threshold dynamics for networks with arbitrary
 //! surface tensions, Comm. Pure Appl. Math. 68(5), doi:10.1002/cpa.21527.
 //!
 //! # Measured
 //!
-//! On the gate's 246 icons as JPEGs it changes 23, those with gradients: the outlines' direction
+//! On the gate's 246 icons as JPEGs the first run changes 23, those with gradients: the outlines' direction
 //! error falls from 0.343 to 0.332, false steps from 0.51 to 0.49 levels, flaws from 0.76 to 0.74
-//! an icon. `FAINT` of 8 and 28 levels, `PRICE` of 20, and `REACH` of 2 and 4 px
+//! an icon. [`FAINT`] of 8 and 28 levels, `PRICE` of 20, and `REACH` of 2 and 4 px
 //! are better than nothing on the first two measures, too.
 
 use super::eval::FillEval;
-use super::FillFit;
+use super::{FillFit, FillModel};
+use crate::codec_noise::{along, CodecNoise};
 use rayon::prelude::*;
 
 /// Most that two fills may differ at a pixel to trade it, sRGB units, in the channel that
 /// differs most.
 const FAINT: f32 = 16.0 / 255.0;
+/// The same in a picture whose codec's noise is known. Without a codec a highlight 25 levels off,
+/// a pixel or two wide, is as sure as any other shape, and was given away.
+const FAINT_CODED: f32 = 28.0 / 255.0;
 /// Width of the Gaussian the length is measured by, px, and how far it is followed.
 const REACH: f64 = 3.0;
 const RADIUS: usize = 6;
 /// What a border costs, nats per px of its length: about the logarithm of how many pixels
 /// there are, for saying where it goes on.
-const PRICE: f64 = 12.0;
+pub(super) const PRICE: f64 = 12.0;
 /// Least noise reckoned with, sRGB units: a level.
 const LEAST_NOISE: f64 = 1.0 / 255.0;
+/// How far, px, a codec's noise may have moved a border.
+const STRAY: i64 = 3;
 /// Most rounds.
 const ROUNDS: usize = 40;
 
@@ -70,8 +85,14 @@ struct Picture<'a> {
     w: usize,
     h: usize,
     fills: Vec<FillEval<'a>>,
-    /// `1 / 2σ²`.
-    per_miss: f64,
+    /// Most that two fills may differ to trade a pixel.
+    faint: f32,
+    /// The variance of the noise, the same everywhere,
+    even: f64,
+    /// and what a codec's adds to it, block by block.
+    codec: Option<&'a CodecNoise>,
+    /// The labels before the codec's noise counted.
+    first: Vec<u16>,
 }
 
 /// Move the pixels of `labels` between fills of nearly one colour so that the borders between
@@ -83,20 +104,57 @@ pub(crate) fn shorten(
     (w, h): (usize, usize),
     fills: &[FillFit],
     sigma: f64,
+    codec: Option<&CodecNoise>,
 ) -> usize {
-    let of = Picture {
+    let mut of = Picture {
         rgb,
         w,
         h,
         fills: fills.iter().map(|f| f.model.eval()).collect(),
-        per_miss: 0.5 / sigma.max(LEAST_NOISE).powi(2),
+        faint: if codec.is_some() { FAINT_CODED } else { FAINT },
+        even: sigma.max(LEAST_NOISE).powi(2),
+        codec: None,
+        first: Vec::new(),
     };
     let bell: [f64; RADIUS + 1] = std::array::from_fn(|d| {
         inkvec_core::math::DetMath::det_exp(-0.5 * (d as f64 / REACH).powi(2))
     });
-    (0..ROUNDS)
-        .take_while(|_| of.round(labels, &bell) || of.give_away(labels))
-        .count()
+    let run = |of: &Picture, labels: &mut [u16]| {
+        let mut asked = Asked {
+            open: vec![true; w * h],
+            wants: vec![None; w * h],
+        };
+        (0..ROUNDS)
+            .take_while(|_| of.round(labels, &bell, &mut asked) || of.give_away(labels, &mut asked))
+            .count()
+    };
+    let rounds = run(&of, labels);
+    let flat = |f: &FillFit| matches!(f.model, FillModel::Flat(_));
+    if codec.is_none() || !fills.iter().all(flat) {
+        return rounds;
+    }
+    of.codec = codec;
+    of.first = labels.to_vec();
+    rounds + run(&of, labels)
+}
+
+/// What [`Picture::better`] said of each pixel. It reads the labels up to [`RADIUS`] px away, so
+/// it says the same again until one of those changes, and after the first rounds few do.
+struct Asked {
+    /// Whether it is to be asked, for the first time or again.
+    open: Vec<bool>,
+    wants: Vec<Option<u16>>,
+}
+
+impl Asked {
+    /// The label of pixel `p` changed.
+    fn changed(&mut self, p: usize, (w, h): (usize, usize)) {
+        let (x, y) = (p % w, p / w);
+        for v in y.saturating_sub(RADIUS)..(y + RADIUS + 1).min(h) {
+            let (from, to) = (x.saturating_sub(RADIUS), (x + RADIUS + 1).min(w));
+            self.open[v * w + from..v * w + to].fill(true);
+        }
+    }
 }
 
 impl Picture<'_> {
@@ -106,24 +164,62 @@ impl Picture<'_> {
         Some(self.fills.get(k as usize)?.color_at(x, y))
     }
 
-    /// What the colour `c` misses pixel `p` by, nats.
-    fn miss(&self, p: usize, c: [f32; 3]) -> f64 {
-        let off = |i: usize| f64::from(self.rgb[p][i] - c[i]).powi(2);
-        self.per_miss * (off(0) + off(1) + off(2))
+    /// How much worse the colour `b` is for pixel `p` than the colour `a`, nats. Only what the
+    /// pixel is off by along the line from one to the other tells them apart.
+    fn worse(&self, p: usize, a: [f32; 3], b: [f32; 3], codec: Option<&CodecNoise>) -> f64 {
+        let d: [f64; 3] = std::array::from_fn(|i| f64::from(b[i] - a[i]));
+        let whole: f64 = d.iter().map(|v| v * v).sum();
+        if whole < 1e-12 {
+            return 0.0;
+        }
+        let at = (0..3)
+            .map(|i| d[i] * f64::from(self.rgb[p][i] - a[i]))
+            .sum::<f64>()
+            / whole;
+        let codec = codec.map_or(0.0, |noise| {
+            let (x, y) = ((p % self.w) as i64, (p / self.w) as i64);
+            along(&noise.at(self.w, (x, y)), &[d[0], d[1], d[2], 0.0]) / whole
+        });
+        // `(1 - at)²` against `at²`, of the way.
+        0.5 * whole * (1.0 - 2.0 * at) / (self.even + codec)
+    }
+
+    /// Whether pixel `p` was within [`STRAY`] px of the border between two fills.
+    fn was_near(&self, p: usize, a: u16, b: u16) -> bool {
+        let (x, y) = ((p % self.w) as i64, (p / self.w) as i64);
+        let has = |k: u16| {
+            (-STRAY..=STRAY).any(|dy| {
+                (-STRAY..=STRAY).any(|dx| {
+                    let (u, v) = (x + dx, y + dy);
+                    dx * dx + dy * dy <= STRAY * STRAY
+                        && u >= 0
+                        && v >= 0
+                        && u < self.w as i64
+                        && v < self.h as i64
+                        && self.first[v as usize * self.w + u as usize] == k
+                })
+            })
+        };
+        has(a) && has(b)
     }
 
     /// One round of moves. Whether there were any.
-    fn round(&self, labels: &mut [u16], bell: &[f64]) -> bool {
+    fn round(&self, labels: &mut [u16], bell: &[f64], asked: &mut Asked) -> bool {
         let (w, h) = (self.w, self.h);
-        let near = near_borders(labels, w, h);
         let old = &*labels;
-        let wanted: Vec<(usize, u16)> = (near.par_iter())
-            .filter_map(|&p| Some((p, self.better(old, bell, p)?)))
+        (asked.wants.par_iter_mut().zip(&mut asked.open).enumerate())
+            .filter(|(_, (_, open))| **open)
+            .for_each(|(p, (wants, open))| {
+                (*wants, *open) = (self.better(old, bell, p), false);
+            });
+        let wanted: Vec<(usize, u16)> = (asked.wants.iter().enumerate())
+            .filter_map(|(p, k)| Some((p, (*k)?)))
             .collect();
         let mut any = false;
         for (p, k) in wanted {
             if sides(p, w, h).any(|q| labels[q] == k) && holds_without(labels, w, h, p) {
                 labels[p] = k;
+                asked.changed(p, (w, h));
                 any = true;
             }
         }
@@ -153,7 +249,7 @@ impl Picture<'_> {
                 }
             }
         }
-        let alike = |k: u16| self.paint(k, p).filter(|&c| faint(c, mine));
+        let alike = |k: u16| self.paint(k, p).filter(|&c| within(self.faint, c, mine));
         // A blend: something else than these fills is beside it.
         let blend = (y.saturating_sub(1)..(y + 2).min(h))
             .flat_map(|v| (x.saturating_sub(1)..(x + 2).min(w)).map(move |u| v * w + u))
@@ -161,7 +257,12 @@ impl Picture<'_> {
         let price = PRICE * (2.0 * std::f64::consts::PI).sqrt() / REACH / total;
         let cost = |&(k, g): &(u16, f64)| {
             let c = alike(k)?;
-            let miss = if blend { 0.0 } else { self.miss(p, c) };
+            let miss = if blend {
+                0.0
+            } else {
+                let codec = self.codec.filter(|_| self.was_near(p, own, k));
+                self.worse(p, mine, c, codec)
+            };
             Some((miss - price * g, k))
         };
         let now = cost(share.iter().find(|s| s.0 == own)?)?;
@@ -173,7 +274,7 @@ impl Picture<'_> {
 
     /// Give each patch of one fill to the fill it has the longest border with, if what that
     /// misses costs less than the border does. Whether any went.
-    fn give_away(&self, labels: &mut [u16]) -> bool {
+    fn give_away(&self, labels: &mut [u16], asked: &mut Asked) -> bool {
         let (w, h) = (self.w, self.h);
         let (patch, fills) = crate::regions::split_components(labels, w, h);
         let mut patches: Vec<Vec<usize>> = vec![Vec::new(); fills.len()];
@@ -199,10 +300,13 @@ impl Picture<'_> {
             let border = PRICE * std::f64::consts::FRAC_PI_4 * pairs as f64;
             let more = px.iter().try_fold(0.0, |sum, &p| {
                 let (a, b) = (self.paint(own, p)?, self.paint(k, p)?);
-                faint(a, b).then(|| sum + self.miss(p, b) - self.miss(p, a))
+                within(self.faint, a, b).then(|| sum + self.worse(p, a, b, None))
             });
             if more.is_some_and(|m| m < border) {
-                px.iter().for_each(|&p| labels[p] = k);
+                for &p in px {
+                    labels[p] = k;
+                    asked.changed(p, (w, h));
+                }
                 any = true;
             }
         }
@@ -210,13 +314,13 @@ impl Picture<'_> {
     }
 }
 
-/// Whether two colours are within [`FAINT`] of each other.
-fn faint(a: [f32; 3], b: [f32; 3]) -> bool {
-    (0..3).all(|c| (a[c] - b[c]).abs() <= FAINT)
+/// Whether two colours are within `most` of each other.
+fn within(most: f32, a: [f32; 3], b: [f32; 3]) -> bool {
+    (0..3).all(|c| (a[c] - b[c]).abs() <= most)
 }
 
 /// The pixels that share a side with `p`.
-fn sides(p: usize, w: usize, h: usize) -> impl Iterator<Item = usize> {
+pub(super) fn sides(p: usize, w: usize, h: usize) -> impl Iterator<Item = usize> {
     let (x, y) = (p % w, p / w);
     [
         (x > 0).then(|| p - 1),
@@ -226,14 +330,6 @@ fn sides(p: usize, w: usize, h: usize) -> impl Iterator<Item = usize> {
     ]
     .into_iter()
     .flatten()
-}
-
-/// The pixels on either side of a border, ascending.
-fn near_borders(labels: &[u16], w: usize, h: usize) -> Vec<usize> {
-    (0..w * h)
-        .into_par_iter()
-        .filter(|&p| sides(p, w, h).any(|q| labels[q] != labels[p]))
-        .collect()
 }
 
 /// Whether the patch that pixel `p` is in stays in one piece without it, as far as the eight

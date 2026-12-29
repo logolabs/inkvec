@@ -11,7 +11,7 @@ program), `multimodel.rs` and `multimodel/scan.rs` (the dynamic program), `candi
 post-fit passes), `choice.rs` (curve or primitive), `simple.rs` (self-crossing test).
 **Entry point:** `optimal_multimodel()` (`crates/inkvec-fit/src/multimodel.rs:205`), called
 for every boundary of the colour path from `fit_boundaries`
-(`crates/inkvec-cli/src/pipeline.rs:719`) through `inkvec_fit::choice::describe`
+(`crates/inkvec-cli/src/pipeline.rs:723`) through `inkvec_fit::choice::describe`
 (`pipeline.rs:720-744`), and for strokes from `crates/inkvec-cli/src/strokes.rs:263`.
 **When it runs:** since [stage 17](17-areas-to-curves.md) draws the boundaries from their areas,
 this program draws what that one has no areas for: Fast mode's outlines, those of a lossy file that
@@ -20,7 +20,7 @@ stage 17 finds no drawing for, the windows in which stage 16 tries other pieces,
 `INKVEC_AREAS=0` it draws everything, as it did before. The choice between a curve and a whole-boundary
 primitive described here is made for both.
 **Pipeline position:** after decode and symmetry enforcement (stages 9–10), before repair
-(stage 12). Stage mark `"fit_dp"` (`crates/inkvec-cli/src/pipeline.rs:525`, in
+(stage 12). Stage mark `"fit_dp"` (`crates/inkvec-cli/src/pipeline.rs:529`, in
 `fit_and_repair`).
 
 The crate's own overview (`crates/inkvec-fit/src/lib.rs:1-58`) lists the eight steps of the
@@ -564,7 +564,7 @@ Not under a span cap, because the merge re-joins short runs into free cubics tha
 again and the repair never converged: "1-2 s per round on a 250-point ring at span 7, against
 0.2 ms for the program itself (family emoji: 11.8 s in repair)" (`multimodel.rs:397-401`).
 `merge_free_cubics` and `sharpen_corners` run a second time inside stage 12's ring-level
-repair (`crates/inkvec-cli/src/rings.rs:556-557`), under a segment budget — see `12-repair.md`.
+repair (`crates/inkvec-cli/src/rings.rs:560-561`), under a segment budget — see `12-repair.md`.
 
 **`merge_free_cubics`** (`merge.rs:357`) replaces short runs of chord/cubic/chord with one
 free-tangent cubic, because the DP's own cubic is G1 — its tangent *directions* are inherited
@@ -852,7 +852,7 @@ cheapest whole-ring circle, ellipse or (rounded) rectangle, or a run of arcs
 (`fit_primitive_or_arcs`, `primitives.rs:720`), which prices itself. The primitive wins when
 its cost is strictly below the curve's (`choose`, `choice.rs:261-276`); a tie or a NaN keeps
 the curve. The CLI reaches the choice through `describe` (`choice.rs:293-322`), called from
-`fit_boundaries` (`crates/inkvec-cli/src/pipeline.rs:788`), which avoids work the choice
+`fit_boundaries` (`crates/inkvec-cli/src/pipeline.rs:792`), which avoids work the choice
 discards:
 
 1. **The image frame.** When one face touches every border pixel (the background of 166 of

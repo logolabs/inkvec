@@ -313,11 +313,21 @@ const RAMP: u32 = 4;
 /// raised from `V` so that no completion opens a seam where the face meets what is painted
 /// over it, and no higher than the underlap it replaces.
 pub(crate) fn required_region(v: &Region, u: &Region) -> Region {
-    let third = v.dilate(UNDER).minus(v).minus(u);
+    let round = v.dilate(UNDER);
+    let third = round.minus(v).minus(u);
     let mut need = v.clone();
     for k in 1..=RAMP {
         let s = k as f64 / RAMP as f64;
-        let reach = v.dilate(UNDER * s).intersect(u);
+        let reach = match k {
+            RAMP => round.intersect(u),
+            _ => v.dilate(UNDER * s).intersect(u),
+        };
+        let Some((x0, y0, x1, y1)) = reach.bbox() else {
+            continue;
+        };
+        // What of the third paint is too far to come to the reach need not be grown.
+        let far = TAPER * s + 1.0;
+        let third = third.crop(x0 - far, y0 - far, x1 + far, y1 + far);
         need = need.union(&reach.minus(&third.dilate(TAPER * s)));
     }
     need

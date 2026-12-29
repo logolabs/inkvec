@@ -102,6 +102,14 @@
     </section>
 
     <section>
+      <h2>One corner for four shapes</h2>
+      <p>Where four tiles meet, the first stages find two corners a fraction of a pixel apart, and
+        each of the four outlines gets a point too many. So the drawing is tried both ways, with
+        two corners and with one, and one is kept if the picture does not object. Afterwards, a
+        piece too short to be seen is dropped, and a curve that is straight becomes a line.</p>
+    </section>
+
+    <section>
       <h2>When the picture itself cannot be trusted</h2>
       <p>A PNG stores its pixels exactly. A JPEG does not: it saves space by getting every
         pixel slightly wrong. Matching wrong pixels more closely is not always an improvement,

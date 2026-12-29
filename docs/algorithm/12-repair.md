@@ -10,7 +10,7 @@ per-boundary sibling), `crates/inkvec-fit/src/multimodel.rs` (`optimal_multimode
 and `optimal_multimodel_forced`, the constrained DP)
 **Entry point:** `repair_ring_crossings()` (`crates/inkvec-cli/src/rings.rs:276`)
 **Pipeline position:** after curve fitting (stage 11), before fill assignment (stage mark
-`"fills"`). Stage mark `"repair"` (`crates/inkvec-cli/src/pipeline.rs:534`).
+`"fills"`). Stage mark `"repair"` (`crates/inkvec-cli/src/pipeline.rs:538`).
 
 ## What problem this solves
 
@@ -56,7 +56,7 @@ unit the defect can be seen in at all.
 inverts" — the strongest statement in the source is that a self-crossing ring is "invalid,
 resolved arbitrarily by whichever fill rule applies, and unpleasant to edit"
 (`simple.rs:24`, restated in `crates/inkvec-fit/tests/self_intersection.rs:5-7` and in `repair_fits`'s doc,
-`crates/inkvec-cli/src/pipeline.rs:905-910`). The mechanism behind that arbitrariness is this
+`crates/inkvec-cli/src/pipeline.rs:909-914`). The mechanism behind that arbitrariness is this
 document's reading of the fill rules (SVG 1.1 §11.3), not a code comment. Since 2026-10 the
 emitter winds every ring of a compound path by its nesting depth and writes no `fill-rule`, so
 the default `nonzero` rule paints exactly what `evenodd` would; `fill-rule="evenodd"` remains
@@ -260,6 +260,11 @@ a six-second trace" (`simple.rs:141-147`). Arcs are tested by their chord for th
 since "an arc is convex and cannot cross itself; its chord is enough to place it against its
 neighbours for this test" (`simple.rs:86-87`).
 
+A crossing whose loop is shorter than `UNSEEN` = 0.1 px is none (`rings.rs`, `cut_off`). Where four shapes meet, the
+map has two junctions a hundredth of a pixel apart, and two straight edges into them can cross on the way; the repair
+took them apart into a line per measured point, 25 on one side of a tile of `synthetic/mosaic_grid6`, for a loop
+of 0.05 px.
+
 ### Recorded history: the merge pass, removed and then re-added
 
 Two commits, roughly two and a half hours apart, record a genuine back-and-forth that both
@@ -335,7 +340,7 @@ changes."
 
 ### Where repair sits in the pipeline
 
-`repair_fits` (`crates/inkvec-cli/src/pipeline.rs:902-988`), the call site itself; its doc,
+`repair_fits` (`crates/inkvec-cli/src/pipeline.rs:906-992`), the call site itself; its doc,
 verbatim (`pipeline.rs:845-850`):
 
 > "A self-crossing boundary is invisible to the objective — both curves pass through
@@ -377,6 +382,7 @@ to 1.5 px where their artists drew none, and the next larger radius was 3.0 px.
 |---|---|---|---|---|
 | `ROUNDS` | `rings.rs:282` | 10 | max halving rounds of the outer loop | no stated derivation |
 | `MERGE_BUDGET` | `rings.rs:525` | 96 segments | per-boundary merge affordability; `4x` this is the global ceiling | derived from measured cost (~8 ms/segment; `simple-icons/biome` case); the specific 96 not separately justified |
+| `UNSEEN` | `rings.rs:692` | 0.1 px | shortest loop that makes a crossing one | motivated (a tenth of a pixel is not seen; the loops it is for have 0.05) |
 | `RING_SAMPLES` | `rings.rs:994` | 4 | interior samples per curved segment for area/containment | no stated derivation |
 | crossing-pair limit | `rings.rs:366`, `:664` | 32 | max crossing pairs reported per ring per call | unnamed literal, no stated derivation |
 | explosion thresholds | `rings.rs:630` | `c > 32 && c > 4*f` | when a capped refit is discarded for the unconstrained fit | derived from the `bulma` case; the exact pair (32, 4) not separately justified |

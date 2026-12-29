@@ -19,7 +19,7 @@
 
 use crate::alpha::{self, AlphaRamp, AlphaSource, FaceAlpha};
 use crate::areas;
-use crate::args::Args;
+use crate::args::{Args, TraceMode};
 use crate::diag;
 use crate::editable;
 use crate::emit::{emit_bilevel, emit_color, ColorDoc, EmitOptions};
@@ -45,7 +45,7 @@ mod fit;
 mod refit;
 use demote::demote_imperceptible_gradient;
 use fit::{fit_and_repair, Fits};
-use refit::{refit_beside_strokes, Scene};
+use refit::{refit_beside_strokes, welded, Scene};
 
 /// The bilevel pipeline (`--bilevel`): the image thresholded to ink and paper, each
 /// contour fitted with straight lines only, and written as one even-odd black path.
@@ -414,10 +414,14 @@ fn finish_color(
         opacity: &alpha.opacity,
         labels: &traced.labels,
     };
-    let ribbons = traced.refit.then(|| {
-        let drawing = (&mut fitted, &mut prims);
-        refit_beside_strokes((img, args, cfg), &scene, drawing, &mut sw)
-    });
+    let given = (img, args, cfg);
+    let welded = welded(given, traced.refit, &scene, (&mut fitted, &prims));
+    let map = welded.as_ref().map_or(&traced.map, |(map, _)| map);
+    let scene = Scene { map, ..scene };
+    let ribbons = traced
+        .refit
+        .then(|| refit_beside_strokes(given, &scene, (&mut fitted, &mut prims), &mut sw));
+    (welded.iter()).for_each(|(_, w)| w.settle(&mut fitted));
     inkvec_core::progress::begin("emit");
 
     // Editability mode: post-fit structure passes, each edit priced by MDL (editable::price).
@@ -445,9 +449,9 @@ fn finish_color(
         h,
         evidence: crate::harmonize::Evidence::kept(&polys, &lambda_scales, cfg),
     };
-    let (svg, mono_line) = write_document(&doc, &traced.map, &traced.labels, args, fast);
+    let (svg, mono_line) = write_document(&doc, map, &traced.labels, args, fast);
     sw.mark("emit");
-    write_uncertainty(args, &svg, &traced.map);
+    write_uncertainty(args, &svg, map);
 
     let report = report_lines(
         args,
@@ -531,14 +535,16 @@ fn report_lines(
     report
 }
 
-/// The emitter's options, from the command line. Harmonizing is skipped in fast mode.
+/// The emitter's options, from the command line. Harmonizing is skipped in fast mode, and on a
+/// draft, which is only looked at. Shapes are completed behind others even there: that keeps the
+/// ground out of the seams between them, which can be seen.
 fn emit_options(args: &Args, fast: bool) -> EmitOptions {
     EmitOptions {
         cutout: args.cutout,
         native: args.native_alpha,
         no_background: args.no_background,
         precision: args.precision,
-        harmonize: args.harmonize && !fast,
+        harmonize: args.harmonize && !fast && !args.draft,
         harmonize_threshold: args.harmonize_threshold,
         use_symbols: args.use_symbols,
         layers: !fast && crate::layers::enabled(),

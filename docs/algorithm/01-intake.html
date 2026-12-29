@@ -318,7 +318,20 @@
         the lines beside the edges. It traces the picture quickly and does the same to that
         trace. What that changes in the trace, it also changed in the picture, and it is taken
         out. Where the quick trace is wrong about a detail nothing is made up: the picture's
-        own pixels stay as they were.</p>
+        own pixels stay as they were. Then all of it is done once more, with a careful trace of
+        the repaired picture, because a better trace shows the marks better.</p>
+    </section>
+
+    <section>
+      <h2>The page between two tiles</h2>
+      <p>Put two tiles side by side and draw one after the other. In the pixels they share, each
+        covers its part, but the program that draws them does not know that the parts fit, and a
+        little of the page stays visible between them. Read as a mix of the two tiles, such a
+        pixel says that the edge is somewhere it is not, and straight tiles come back with
+        crooked sides.</p>
+      <p>How much page there can be follows from how such a program works, and so does whose
+        place it took. So where a picture shows this along most of its edges, the page is taken out
+        before anything is traced.</p>
     </section>
 
     <section>

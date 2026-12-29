@@ -7,11 +7,11 @@
 `emit/winding.rs` (ring direction), `crates/inkvec-cli/src/pathdata.rs` (path data),
 `primitive.rs` (circle, ellipse and rectangle elements), `rings.rs` (nesting),
 `crates/inkvec-cli/src/post.rs` (output options), and `inkvec_svgmin::compact` for `--minify`.
-**Entry points:** `emit_color()` (`crates/inkvec-cli/src/emit.rs:153`); post-processing via
+**Entry points:** `emit_color()` (`crates/inkvec-cli/src/emit.rs:156`); post-processing via
 `post_process()` (`crates/inkvec-cli/src/post.rs:451`).
 **Pipeline position:** after fill assignment (stage mark `"fills"`,
 `crates/inkvec-cli/src/pipeline.rs:396`), through the stage mark `"emit"`
-(`crates/inkvec-cli/src/pipeline.rs:476`); `post_process` then runs separately, outside the
+(`crates/inkvec-cli/src/pipeline.rs:480`); `post_process` then runs separately, outside the
 timed pipeline, just before the file is written.
 
 Crate header, `crates/inkvec-cli/src/lib.rs:6-21`, gives the whole pipeline shape:

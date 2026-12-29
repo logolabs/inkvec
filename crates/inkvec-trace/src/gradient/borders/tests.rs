@@ -59,10 +59,38 @@ fn a_faint_border_under_block_noise_is_straight() {
         (W, H),
         &fills(&[DARK, LIGHT]),
         3.0 / 255.0,
+        None,
     );
     assert!(off(&labels, line) < 2.5, "{}", off(&labels, line));
     let (_, patches) = crate::regions::split_components(&labels, W, H);
     assert_eq!(patches.len(), 2);
+}
+
+/// One block of a JPEG is off by most of the way from one tile to the next: where its noise is
+/// known, the border crosses it straight, and where it is not, three pixels to the side.
+#[test]
+fn a_border_goes_straight_through_a_block_known_to_be_off() {
+    let shade = |v: f32| [v / 255.0; 3];
+    let bad = |p: usize| (16..24).contains(&(p % W)) && (16..24).contains(&(p / W));
+    let rgb: Vec<[f32; 3]> = (0..W * H)
+        .map(|p| match (p % W < 19, bad(p)) {
+            (true, false) => shade(100.0),
+            (true, true) => shade(114.0),
+            _ => shade(120.0),
+        })
+        .collect();
+    let change: Vec<[f32; 3]> = (0..W * H)
+        .map(|p| if bad(p) { [14.0; 3] } else { [0.5; 3] })
+        .collect();
+    let noise = CodecNoise::new((W, H), [(8, 8), (16, 16), (16, 16)], &change);
+    let border = |codec| {
+        let mut labels: Vec<u16> = rgb.iter().map(|c| u16::from(c[0] > 0.43)).collect();
+        let two = fills(&[shade(100.0), shade(120.0)]);
+        shorten(&mut labels, &rgb, (W, H), &two, 2.0 / 255.0, codec);
+        off(&labels, |_| 19.0)
+    };
+    assert!(border(None) >= 2.0);
+    assert!(border(Some(&noise)) <= 1.0, "{}", border(Some(&noise)));
 }
 
 /// A shape that the picture does show stays, however faint: 12 by 12 px, six levels off, and
@@ -77,7 +105,7 @@ fn a_shape_the_pixels_pay_for_stays() {
     let mut labels = truth.clone();
     labels[30 * W + 30] = 0;
     labels[30 * W + 31] = 0;
-    shorten(&mut labels, &rgb, (W, H), &fills(&[DARK, LIGHT]), 0.0);
+    shorten(&mut labels, &rgb, (W, H), &fills(&[DARK, LIGHT]), 0.0, None);
     assert_eq!(labels, truth);
 }
 
@@ -95,6 +123,7 @@ fn a_visible_edge_is_left_alone() {
         (W, H),
         &fills(&[DARK, WHITE]),
         3.0 / 255.0,
+        None,
     );
     assert_eq!(labels, before);
 }
@@ -115,7 +144,7 @@ fn no_patch_is_split() {
             false => LIGHT,
         })
         .collect();
-    shorten(&mut labels, &rgb, (W, H), &fills(&[DARK, LIGHT]), 0.0);
+    shorten(&mut labels, &rgb, (W, H), &fills(&[DARK, LIGHT]), 0.0, None);
     let (_, patches) = crate::regions::split_components(&labels, W, H);
     assert_eq!(patches.iter().filter(|&&k| k == 0).count(), 1);
 }

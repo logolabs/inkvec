@@ -44,6 +44,7 @@ mod params;
 pub mod pieces;
 mod sample;
 mod solve;
+pub mod weld;
 
 use params::Params;
 use solve::{Part, Work};

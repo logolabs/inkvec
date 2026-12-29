@@ -28,7 +28,7 @@ front end; shares stages 01, 06, 07, 10 and 13; skips 08 (the boundary solve,
 `lib.rs:1141`, `boundary_opt::optimise_for` at `boundary_opt.rs:596-614`; balanced runs it,
 capped at eight iterations, §8) and 09 (decode, `lib.rs:1152`); and replaces 11 (curve fitting) with its own
 fitter, without 12 (repair) or shape harmonization (`repair_fits`,
-`crates/inkvec-cli/src/pipeline.rs:920`; `emit_options`, `pipeline.rs:526-537`).
+`crates/inkvec-cli/src/pipeline.rs:924`; `emit_options`, `pipeline.rs:526-537`).
 
 ## What problem this solves
 
@@ -981,7 +981,7 @@ the parallel pass would take it off the critical path, but needs 8 bytes per adm
 
 **What it computes.** The SVG document, from the fitted paths, the faces' fills and the
 palette: shared with Quality and documented in `13-emit.md`. Fast turns shape harmonization
-off (`emit_options`, `crates/inkvec-cli/src/pipeline.rs:586-597`). An image traced with its
+off (`emit_options`, `crates/inkvec-cli/src/pipeline.rs:590-601`). An image traced with its
 transparency keeps the native-alpha model: inks carry an opacity and the clear ground is an
 ink of its own (`fast/front.rs:14-16`).
 
@@ -1068,7 +1068,7 @@ to the per-part loop (`boundary_opt/lbfgs.rs:156-171`, `:238`); `None` is `optim
 bit (`boundary_opt/cap_tests.rs`). `ColorOptions::boundary_iters`
 (`crates/inkvec-trace/src/lib.rs:201-203`) carries it: `None` leaves Quality uncapped and Fast
 without a solve, `Some(n)` runs the solve in either mode (`boundary_opt::optimise_for`, `boundary_opt.rs:596-614`, called at
-`crates/inkvec-trace/src/lib.rs:1169`). The command line
+`crates/inkvec-trace/src/lib.rs:1170`). The command line
 sets it from `fast::solve_iters` and picks the fitter's tolerances with `fit_config`, both from
 the one test `fast::balanced` on the traced raster's size (`fast.rs:90-113`).
 

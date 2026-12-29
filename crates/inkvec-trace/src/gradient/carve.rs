@@ -9,6 +9,8 @@
 use super::*;
 use crate::color::Palette;
 
+mod faint;
+
 // ---------------------------------------------------------------------------------------
 // Features carved out of a region's residual
 // ---------------------------------------------------------------------------------------
@@ -143,11 +145,13 @@ pub fn carve_residual_features_with_detail_noise(
     };
     let mask = residual_mask(&img, labels, fills, detail_sigma);
     let (minted, parents) = mint_features(&img, labels, fills, ink, &mask, min_size);
-    if minted == 0 {
-        return 0;
+    if minted > 0 {
+        refit_parents(&img, labels, fills, parents);
     }
-    refit_parents(&img, labels, fills, parents);
-    minted
+    if codec_band == 0 {
+        return minted;
+    }
+    minted + faint::carve(&img, labels, fills, ink)
 }
 
 /// The inputs every carving stage reads and none changes: the sRGB image (0..1) of
@@ -466,13 +470,7 @@ fn mint_features(
         }
         fills.push(flat_only(colour, img.lambda));
         // Name it by the palette entry it is nearest to, as the band merger does.
-        let nearest = (0..pal.rgb.len())
-            .min_by(|&a, &b| {
-                let da: f32 = (0..3).map(|k| (pal.rgb[a][k] - colour[k]).powi(2)).sum();
-                let db: f32 = (0..3).map(|k| (pal.rgb[b][k] - colour[k]).powi(2)).sum();
-                da.total_cmp(&db)
-            })
-            .unwrap_or(l as usize);
+        let nearest = nearest_ink(pal, colour).unwrap_or(l as usize);
         ink.push(nearest);
         if !parents.contains(&(l as usize)) {
             parents.push(l as usize);
@@ -480,6 +478,15 @@ fn mint_features(
         minted += 1;
     }
     (minted, parents)
+}
+
+/// The palette entry nearest to a colour (squared sRGB distance).
+fn nearest_ink(pal: &Palette, colour: [f32; 3]) -> Option<usize> {
+    let off = |i: &usize| -> f32 {
+        let c = pal.rgb[*i];
+        (0..3).map(|k| (c[k] - colour[k]).powi(2)).sum()
+    };
+    (0..pal.rgb.len()).min_by(|a, b| off(a).total_cmp(&off(b)))
 }
 
 /// Stage 3: refit every parent without the pixels that were never its own.

@@ -44,6 +44,7 @@ use super::*;
 
 mod round;
 mod small;
+mod tidy;
 
 use round::View;
 
@@ -61,6 +62,20 @@ const ROUNDS: [[(usize, f64); 2]; 3] = [
     [(3, 0.4), (3, 4.0)],
     [(1, 0.12), (2, 4.0)],
 ];
+
+/// What a round tries.
+#[derive(Clone, Copy)]
+enum Try {
+    /// Other pieces for windows of so many, at so many times the price.
+    Fits(&'static [(usize, f64)]),
+    /// Round ends and corners, with so much taken off the sides.
+    Small(f64),
+    /// Fewer pieces ([`tidy`]).
+    Tidy,
+}
+
+/// How many rounds take out pieces that are hardly there, at the end: neighbours take turns.
+const TIDY: usize = 3;
 
 /// `s`, the residual a pixel on a boundary is expected to keep, grey levels: what turns the
 /// squared error into nats. Set, on icons that are not the gate's, so that the finished
@@ -91,9 +106,10 @@ const CORNER: f64 = 30.0;
 /// curve in place of a chord next to a corner counts as well.
 const SHARPER: f64 = 20.0;
 
-/// Most points a window is fitted on; the pixels place it, the points only propose. 200 gave
-/// 0.855 and 0.811.
-const POINTS: usize = 64;
+/// Most points a window is fitted on; the pixels place it, the points only propose. The fit takes
+/// the square of their number in time. 48 scores as 64 does on the gate's icons; at 40 a small
+/// rounded corner can be cut off.
+const POINTS: usize = 48;
 
 /// Most refits of what changed, each from where the last one ended. One gave 0.898 and 0.837.
 const REFITS: usize = 3;
@@ -286,9 +302,7 @@ impl Desk<'_> {
     /// What one number on boundary `k` is worth, in half squared grey levels: `λ·s²`, as many
     /// times as it is written.
     fn price(&self, k: usize) -> f64 {
-        let copies = self.target.written.get(k).copied().unwrap_or(1).max(1);
-        let noise = self.target.noise;
-        self.cfg.lambda * self.map.edges[k].lambda_scale * noise * noise * f64::from(copies)
+        price(self.map, self.target, self.cfg, k)
     }
 
     /// Whether a change to boundary `k` is worth it: `gain`, half the fall of the squared
@@ -471,6 +485,32 @@ fn key(p: &FittedPath, was: &Range<usize>, factor: f64) -> Vec<u64> {
     out
 }
 
+/// What one number on boundary `k` is worth, in half squared grey levels: `λ·s²`, as many
+/// times as it is written.
+pub(super) fn price(map: &PlanarMap, target: &Target, cfg: &FitConfig, k: usize) -> f64 {
+    let copies = target.written.get(k).copied().unwrap_or(1).max(1);
+    let noise = target.noise;
+    cfg.lambda * map.edges[k].lambda_scale * noise * noise * f64::from(copies)
+}
+
+/// Per pixel, the squared error in grey levels that a drawing leaves as it will be written
+/// ([`View::error`]).
+pub(super) fn error_left(
+    map: &PlanarMap,
+    target: &Target,
+    cfg: &FitConfig,
+    drawing: &Drawing,
+    mirror: &Mirror,
+) -> Option<Vec<f32>> {
+    let desk = Desk {
+        map,
+        target,
+        cfg,
+        mirror,
+    };
+    View::new(&desk, drawing).map(|v| v.error)
+}
+
 /// Give stretches of the drawing other pieces where that pays, and refit what changed.
 /// `stuck` is the refit's [`Report::stuck`]; `mirror` as for the refit.
 ///
@@ -508,8 +548,11 @@ pub fn improve(
     let mut changed = vec![false; ne];
     // The small shapes before the last round, which merges what they made of a chain.
     let (first, last) = ROUNDS.split_at(ROUNDS.len() - 1);
-    let small = small::SETBACK.map(Err);
-    let rounds = first.iter().map(Ok).chain(small).chain(last.iter().map(Ok));
+    let small = small::SETBACK.map(Try::Small);
+    let tidy = [Try::Tidy; TIDY];
+    let rounds = (first.iter().map(|r| Try::Fits(r)).chain(small))
+        .chain(last.iter().map(|r| Try::Fits(r)))
+        .chain(tidy);
     for round in rounds {
         // Closed paths from the other side, so that no window is out of reach for good.
         for (p, prim) in cur.0.iter_mut().zip(&cur.1) {
@@ -523,8 +566,9 @@ pub fn improve(
             .par_iter_mut()
             .enumerate()
             .flat_map_iter(|(k, tried)| match round {
-                Ok(steps) => desk.propose(k, &cur, &now, steps, tried),
-                Err(by) => desk.small(k, &cur, &now, by, tried),
+                Try::Fits(steps) => desk.propose(k, &cur, &now, steps, tried),
+                Try::Small(by) => desk.small(k, &cur, &now, by, tried),
+                Try::Tidy => desk.tidy(k, &cur, tried),
             })
             .collect();
         out.tried += edits.len();

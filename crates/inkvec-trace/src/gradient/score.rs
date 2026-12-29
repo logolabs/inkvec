@@ -113,6 +113,84 @@ impl Predictions {
     }
 }
 
+/// How much of the samples' chi² about their mean colour a cubic surface in `x` and `y` explains,
+/// by least squares on the strided subsample and scaled back as [`Predictions::chi2`] is.
+///
+/// A ramp, straight or round, is close to such a surface over most of its length, and noise is
+/// not. So this tells in one pass over the samples where the search for a ramp, hundreds of
+/// passes, cannot end in one ([`least_shading`]).
+pub(super) fn shading(s: &Samples, sigma: f64) -> f64 {
+    const TERMS: usize = 10;
+    let n = s.len();
+    let ends =
+        |v: &[f64]| (v.iter()).fold((f64::MAX, f64::MIN), |(lo, hi), &v| (lo.min(v), hi.max(v)));
+    let ((x0, x1), (y0, y1)) = (ends(&s.x), ends(&s.y));
+    let scale = 2.0 / (x1 - x0).max(y1 - y0).max(2.0);
+    // The normal equations, the three channels on their right.
+    let mut a = [[0.0f64; TERMS + 3]; TERMS];
+    let mut used = 0.0;
+    for i in (0..n).step_by((n / fit_cap()).max(1)) {
+        let x = (s.x[i] - 0.5 * (x0 + x1)) * scale;
+        let y = (s.y[i] - 0.5 * (y0 + y1)) * scale;
+        let (xx, xy, yy) = (x * x, x * y, y * y);
+        let c = |k: usize| f64::from(s.srgb[i][k] - s.srgb[0][k]);
+        let row = [
+            1.0,
+            x,
+            y,
+            xx,
+            xy,
+            yy,
+            xx * x,
+            xx * y,
+            x * yy,
+            yy * y,
+            c(0),
+            c(1),
+            c(2),
+        ];
+        for (r, a) in a.iter_mut().enumerate() {
+            for q in r..TERMS + 3 {
+                a[q] += row[r] * row[q];
+            }
+        }
+        used += 1.0;
+    }
+    // Eliminated term by term, each one's share is what it explains beyond those before it. The
+    // first is the mean.
+    let mut explained = 0.0;
+    for i in 0..TERMS {
+        let pivot = a[i];
+        if pivot[i] <= 1e-9 * used {
+            continue;
+        }
+        if i > 0 {
+            explained += pivot[TERMS..].iter().map(|v| v * v).sum::<f64>() / pivot[i];
+        }
+        for (r, a) in a.iter_mut().enumerate().skip(i + 1) {
+            let f = pivot[r] / pivot[i];
+            for q in r..TERMS + 3 {
+                a[q] -= f * pivot[q];
+            }
+        }
+    }
+    explained / (sigma * sigma) * (n as f64 / used)
+}
+
+/// The least [`shading`] with which one of `n` samples' ramps can be accepted, if a ramp must have a
+/// contrast of `contrast` noise levels.
+///
+/// It must save the price of a radial gradient over a flat colour, and a tenth of the samples
+/// ([`super::MIN_RAMP_SUPPORT`]) must be a quarter of its contrast off the mean or more. A cubic
+/// surface could miss a part of either. But of the 7,031 ramps that won on the gate's icons (128 px,
+/// 512 px and JPEG) every one had more, and in the JPEGs 40 % of the time spent on searches
+/// that ended in a flat colour is saved.
+pub(super) fn least_shading(n: usize, contrast: f64, lambda: f64) -> f64 {
+    let price = 2.0 * lambda * (super::PARAMS_RADIAL - super::PARAMS_FLAT);
+    let seen = super::MIN_RAMP_SUPPORT * n as f64 * (0.25 * contrast).powi(2);
+    price.max(seen)
+}
+
 /// Fraction of the samples at which `model` predicts a colour at least a quarter of its
 /// own contrast away from the region's mean colour — how much of the region the ramp
 /// actually shades. Half for a linear ramp; near zero for a ramp that is flat except at

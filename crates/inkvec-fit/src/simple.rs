@@ -149,8 +149,8 @@ pub fn self_crossings_touching(
     path: &FittedPath,
     limit: usize,
     mask: &[bool],
-) -> Vec<(usize, usize)> {
-    self_crossings_inner(path, limit, Some(mask))
+) -> Vec<(usize, usize, Point)> {
+    crossings_located(path, limit, Some(mask))
 }
 
 /// The crossing test behind [`self_crossings`] and [`self_crossings_touching`]: up to

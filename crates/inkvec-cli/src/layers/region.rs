@@ -437,6 +437,10 @@ fn push_span(v: &mut Vec<Span>, from: usize, a: f64, b: f64) {
 /// The union of two lists of spans, each sorted by start and disjoint: merged by start into
 /// one sorted list, then merged where they overlap or touch.
 fn union_spans(a: &[Span], b: &[Span], out: &mut Vec<Span>) {
+    if a.is_empty() || b.is_empty() {
+        out.extend_from_slice(if a.is_empty() { b } else { a });
+        return;
+    }
     let from = out.len();
     let (mut i, mut j) = (0, 0);
     while i < a.len() || j < b.len() {

@@ -317,7 +317,7 @@ fn the_total_never_rises() {
 #[test]
 fn boundaries_that_met_still_meet() {
     let mut rounds = 0;
-    for seed in 1..=30u64 {
+    for seed in 1..=120u64 {
         let mut n = noise(seed);
         let truth = outline(&leaf(&mut || 0.5 * n()), None);
         let rgb = image(&coverage(std::slice::from_ref(&truth)));
@@ -485,4 +485,33 @@ fn a_change_that_would_cross_is_taken_back() {
     improve(&map, &target, &cfg, &mut d, &[true, true], &|_, _| {});
     let after = View::new(&desk, &d).expect("drawable").crossings();
     assert_eq!((before, after), (0, 0));
+}
+
+/// A tile whose corner the noise put a stub beside, and one of whose sides came out as a curve a
+/// tenth of a pixel deep.
+#[test]
+fn a_stub_and_a_curve_that_is_a_line_go() {
+    let at = [pt(7.3, 9.1), pt(9.5, 29.3), pt(30.2, 31.7), pt(32.6, 11.4)];
+    let of = |segments| FittedPath {
+        start: at[0],
+        segments,
+        closed: true,
+    };
+    let line = |x, y| Segment::Line(pt(x, y));
+    let last = [line(32.6, 11.4), line(7.3, 9.1)];
+    let side = Segment::Cubic(pt(17.0, 30.3), pt(24.0, 30.9), at[2]);
+    let mut path = of(vec![line(9.4, 28.2), line(10.7, 29.5), side]);
+    path.segments.extend(last.clone());
+    let truth = of([line(9.5, 29.3), line(30.2, 31.7)]
+        .into_iter()
+        .chain(last)
+        .collect());
+    let shape = outline(&truth, None);
+    let rgb = image(&coverage(std::slice::from_ref(&shape)));
+    let mut d: Drawing = (vec![path], vec![None]);
+    let changes = run(&rgb, &shape, &mut d, 1).expect("there is something to gain");
+    assert!(changes.numbers < 0.0, "{changes:?}");
+    let lines = |s: &Segment| matches!(s, Segment::Line(_));
+    assert!(d.0[0].segments.len() == 4 && d.0[0].segments.iter().all(lines));
+    assert!(error(&rgb, &d.0, &d.1) < 1e-4);
 }

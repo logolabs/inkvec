@@ -317,7 +317,16 @@ pub(crate) fn repair_ring_crossings(
                 round_t.elapsed().as_secs_f64() * 1e3
             )
         });
-        for (k, f, by_pin) in st.refit(&guilty, &proposed, polys, cfg) {
+        for Refit {
+            edge: k,
+            fit: f,
+            by_pin,
+            pinned,
+        } in st.refit(&guilty, &proposed, polys, cfg)
+        {
+            if let Some((path, pins)) = pinned.zip(proposed.get(&k)) {
+                st.pinned_fit.insert(k, (pins.clone(), path));
+            }
             if by_pin {
                 st.pins[k] = proposed.remove(&k).unwrap_or_default();
                 st.pinned_rounds[k] += 1;
@@ -364,7 +373,11 @@ fn located_crossings(
             let mut g: Vec<(usize, usize, Point)> = Vec::new();
             if ring.len() >= 2 {
                 let (path, owner) = ring_as_located_path(ring, fitted);
-                for (i, j, at) in simple::self_crossing_points(&path, 32) {
+                let seen = |&(i, j, at): &_| cut_off(&path, i, j, at) > UNSEEN;
+                for (i, j, at) in simple::self_crossing_points(&path, 32)
+                    .into_iter()
+                    .filter(seen)
+                {
                     for s in [i, j] {
                         if let Some(&(k, q)) = owner.get(s) {
                             g.push((k, q, at));
@@ -377,6 +390,16 @@ fn located_crossings(
         .collect();
     hits.sort_by(|a, b| (a.0, a.1).cmp(&(b.0, b.1)).then(a.2.x.total_cmp(&b.2.x)));
     hits
+}
+
+/// One edge refitted ([`RepairState::refit`]).
+struct Refit {
+    edge: usize,
+    fit: multimodel::MultimodelFit,
+    /// Whether that is the pinned candidate, not the halved cap's.
+    by_pin: bool,
+    /// The pinned candidate, chosen or not, if it had no cap.
+    pinned: Option<FittedPath>,
 }
 
 /// What [`repair_ring_crossings`] keeps between rounds, per edge (indexed like `fitted`).
@@ -393,6 +416,9 @@ struct RepairState {
     pinned_rounds: Vec<usize>,
     /// Each edge's latest proposed pins, kept or not, for the pins-only offer at the end.
     last_proposed: std::collections::HashMap<usize, Vec<usize>>,
+    /// Each edge's last refit under pins alone, with those pins: the offer at the end is this
+    /// very fit unless more pins came later.
+    pinned_fit: std::collections::HashMap<usize, (Vec<usize>, FittedPath)>,
     /// Vertices of every boundary the loop refitted, for the merge pass afterwards.
     refit_vertices: std::collections::HashMap<usize, Vec<usize>>,
     /// Refits made.
@@ -411,6 +437,7 @@ impl RepairState {
             pins: vec![Vec::new(); polys.len()],
             pinned_rounds: vec![0; polys.len()],
             last_proposed: std::collections::HashMap::new(),
+            pinned_fit: std::collections::HashMap::new(),
             refit_vertices: std::collections::HashMap::new(),
             repaired: 0,
             n_pinned: 0,
@@ -449,8 +476,7 @@ impl RepairState {
         proposed
     }
 
-    /// Each guilty edge's refit, and whether it is the pinned candidate (else the halved
-    /// cap's): the halved cap with its existing pins, and where pins were proposed the pinned
+    /// Each guilty edge's refit: the halved cap with its existing pins, and where pins were proposed the pinned
     /// program with no new cap too, the cheaper kept (ties to the pin, the local change).
     /// The refits of different edges are independent, so they run on every core.
     fn refit(
@@ -459,7 +485,7 @@ impl RepairState {
         proposed: &std::collections::HashMap<usize, Vec<usize>>,
         polys: &[inkvec_core::Polyline],
         cfg: &FitConfig,
-    ) -> Vec<(usize, multimodel::MultimodelFit, bool)> {
+    ) -> Vec<Refit> {
         use rayon::prelude::*;
         let live = inkvec_core::progress::handle();
         guilty
@@ -481,29 +507,30 @@ impl RepairState {
                 match proposed.get(&k) {
                     Some(p) => {
                         let pinned = fit(self.cap[k], p);
-                        if halved.cost < pinned.cost {
-                            (k, halved, false)
-                        } else {
-                            (k, pinned, true)
+                        // No segment is longer than the edge, so this cap is none.
+                        let free = self.cap[k] >= polys[k].len();
+                        let by_pin = pinned.cost <= halved.cost;
+                        Refit {
+                            edge: k,
+                            by_pin,
+                            pinned: free.then(|| pinned.path.clone()),
+                            fit: if by_pin { pinned } else { halved },
                         }
                     }
-                    None => (k, halved, false),
+                    None => Refit {
+                        edge: k,
+                        fit: halved,
+                        by_pin: false,
+                        pinned: None,
+                    },
                 }
             })
             .collect()
     }
 
-    /// The merged ("smoothed") version of every refitted edge the merge budget can afford:
-    /// free cubics merged and corners sharpened, shortest boundary first.
-    fn smoothed(
-        &self,
-        fitted: &[FittedPath],
-        polys: &[inkvec_core::Polyline],
-        cfg: &FitConfig,
-        timing: bool,
-    ) -> Vec<(usize, FittedPath)> {
-        use rayon::prelude::*;
-        let live = inkvec_core::progress::handle();
+    /// The refitted edges whose merge ("smoothing": free cubics merged and corners sharpened)
+    /// the budget can afford, shortest boundary first.
+    fn affordable(&self, fitted: &[FittedPath], timing: bool) -> std::collections::HashSet<usize> {
         let refit_vertices = &self.refit_vertices;
         // A capped refit is the constrained program's raw answer: chords and G1 cubics
         // with the corner chamfers left in. Under the cap the merge pass was skipped
@@ -512,7 +539,6 @@ impl RepairState {
         // refitted boundary once, and keep the result only where the rings it belongs to
         // stay simple. Without this, 1f9d1-1f3ff-200d-1f680 and 1f640 (twemoji) came
         // back faceted at +0.12 and +0.10 dE00.
-        let merge_t = inkvec_core::clock::Instant::now();
         // The merge searches a grid of tangent directions and arm lengths per candidate
         // run, which costs about eight milliseconds for every segment it looks at. That is
         // affordable on the handful of segments a normal repair touches and not affordable
@@ -548,26 +574,7 @@ impl RepairState {
                 spent
             )
         });
-        inkvec_core::progress::step("refits smoothed", 0, affordable.len() as u64);
-        let merged: Vec<(usize, FittedPath)> = affordable
-            .par_iter()
-            .map(|&(k, verts)| {
-                live.check();
-                let mut path = fitted[k].clone();
-                inkvec_fit::merge::merge_free_cubics(&mut path, &polys[k], verts, cfg);
-                inkvec_fit::merge::sharpen_corners(&mut path);
-                live.tick();
-                (k, path)
-            })
-            .collect();
-        diag::debug(timing, || {
-            format!(
-                "  [t] repair merge {} edge(s) {:.1} ms",
-                merged.len(),
-                merge_t.elapsed().as_secs_f64() * 1e3
-            )
-        });
-        merged
+        affordable.into_iter().map(|(k, _)| k).collect()
     }
 
     /// After the rounds: offer every refitted edge, in sorted key order, its original fit,
@@ -581,11 +588,9 @@ impl RepairState {
         cfg: &FitConfig,
         timing: bool,
     ) {
-        use rayon::prelude::*;
-        let live = inkvec_core::progress::handle();
         let (full_fit, refit_vertices) = (&self.full_fit, &self.refit_vertices);
         let (pins, last_proposed, cap) = (&self.pins, &self.last_proposed, &self.cap);
-        let merged = self.smoothed(fitted, polys, cfg, timing);
+        let affordable = self.affordable(fitted, timing);
         // Test candidates one at a time. The previous all-at-once trial was needlessly
         // pessimistic: one unsafe cubic caused every other candidate in the same face
         // ring to be discarded too, leaving a full staircase of capped pixel chords.
@@ -595,25 +600,35 @@ impl RepairState {
         // Every refitted edge gets its compact fit offered back, not only the ones the
         // merge pass could afford. The edges the budget refused are precisely the ones
         // whose capped refit exploded, and they were the only ones never offered it.
-        let smoothed: std::collections::HashMap<usize, FittedPath> = merged.into_iter().collect();
         let mut keys: Vec<usize> = refit_vertices.keys().copied().collect();
         keys.sort_unstable();
         // The pins alone, with no cap: the smallest change that separates the curves where
         // they crossed, merged like the original fit with the pins kept. An edge the
         // objective moved on to halving still had its crossing located, so its last
         // proposal is offered too; an edge whose last refit already was this (never halved)
-        // is not offered it twice. Independent per edge, so fitted on every core.
-        let pins_only: std::collections::HashMap<usize, FittedPath> = keys
-            .par_iter()
-            .filter_map(|&k| {
-                let p = last_proposed.get(&k).unwrap_or(&pins[k]);
-                (!p.is_empty() && cap[k] < polys[k].len().max(2)).then(|| {
-                    live.check();
-                    let fit = multimodel::optimal_multimodel_forced(&polys[k], cfg, usize::MAX, p);
-                    (k, fit.path)
-                })
+        // is not offered it twice. The round that proposed the pins mostly solved this already.
+        let pins_only = |k: usize| {
+            let p = last_proposed.get(&k).unwrap_or(&pins[k]);
+            (!p.is_empty() && cap[k] < polys[k].len().max(2)).then(|| {
+                match self.pinned_fit.get(&k) {
+                    Some((solved, path)) if solved == p => path.clone(),
+                    _ => multimodel::optimal_multimodel_forced(&polys[k], cfg, usize::MAX, p).path,
+                }
             })
-            .collect();
+        };
+        let smoothed = |k: usize, refit: &FittedPath| {
+            affordable.contains(&k).then(|| {
+                let mut path = refit.clone();
+                inkvec_fit::merge::merge_free_cubics(
+                    &mut path,
+                    &polys[k],
+                    &refit_vertices[&k],
+                    cfg,
+                );
+                inkvec_fit::merge::sharpen_corners(&mut path);
+                path
+            })
+        };
         for k in keys {
             inkvec_core::progress::checkpoint();
             // A capped refit that came back with many times the segments of the
@@ -642,14 +657,14 @@ impl RepairState {
             // staircase without weakening the topology constraint. If that would cross,
             // the pins alone are the next smallest change, and the locally smoothed
             // capped path a third, still-safe opportunity.
-            let mut candidates = vec![full_fit[k].clone()];
-            if let Some(p) = pins_only.get(&k) {
-                candidates.push(p.clone());
-            }
-            if let Some(sc) = smoothed.get(&k) {
-                candidates.push(sc.clone());
-            }
-            for candidate in candidates {
+            // Each is made only once those before it have failed.
+            for offer in 0..3 {
+                let candidate = match offer {
+                    0 => Some(full_fit[k].clone()),
+                    1 => pins_only(k),
+                    _ => smoothed(k, &fitted[k]),
+                };
+                let Some(candidate) = candidate else { continue };
                 let previous = std::mem::replace(&mut fitted[k], candidate);
                 // Every ring is simple at this point - the loop above only exits when
                 // none of them cross - so a crossing this candidate introduces has to
@@ -662,7 +677,8 @@ impl RepairState {
                     .all(|ring| {
                         let (path, owner) = ring_as_path(ring, fitted);
                         let mask: Vec<bool> = owner.iter().map(|&o| o == k).collect();
-                        simple::self_crossings_touching(&path, 32, &mask).is_empty()
+                        (simple::self_crossings_touching(&path, 32, &mask).iter())
+                            .all(|&(i, j, at)| cut_off(&path, i, j, at) <= UNSEEN)
                     });
                 if safe {
                     break;
@@ -677,6 +693,29 @@ impl RepairState {
             )
         });
     }
+}
+
+/// A crossing that cuts off a loop no longer than this, px, is none. Where four shapes meet, the
+/// planar map has two junctions a hundredth of a pixel apart, and two straight edges into them can
+/// cross on the way. Refitting them until they did not took both apart into one line per measured
+/// point: 25 of them on a side of a tile of `synthetic/mosaic_grid6` at 128 px, for a loop that
+/// is 0.05 px long.
+const UNSEEN: f64 = 0.1;
+
+/// How long a loop the crossing at `at` of segments `i` and `j` cuts off the closed `path`, px:
+/// the shorter way round from one to the other.
+fn cut_off(path: &FittedPath, i: usize, j: usize, at: Point) -> f64 {
+    let (i, j) = (i.min(j), i.max(j));
+    let n = path.segments.len();
+    let end = |k: usize| path.segments[k].end();
+    let start = |k: usize| if k == 0 { path.start } else { end(k - 1) };
+    let between = |ks: std::ops::Range<usize>| ks.map(|k| start(k).dist(end(k))).sum::<f64>();
+    if i == j {
+        return f64::INFINITY;
+    }
+    let inner = at.dist(end(i)) + between(i + 1..j) + start(j).dist(at);
+    let outer = at.dist(end(j)) + between(j + 1..n) + between(0..i) + start(i).dist(at);
+    inner.min(outer)
 }
 
 /// Pinned refits one edge may have before the repair only halves its cap.
@@ -1149,6 +1188,34 @@ mod tests {
             0
         );
         assert!(none.is_empty());
+    }
+
+    /// Two sides of a tile that cross just before the corner they run to, as those of
+    /// `synthetic/mosaic_grid6` do: the loop beyond is 0.05 px long. And two that cross where
+    /// anybody sees it.
+    #[test]
+    fn a_crossing_counts_by_the_loop_it_cuts_off() {
+        let square = |corner: [Point; 2]| FittedPath {
+            start: p(0.0, 0.0),
+            segments: [
+                p(20.0, 0.0),
+                corner[0],
+                corner[1],
+                p(0.0, 20.0),
+                p(0.0, 0.0),
+            ]
+            .map(Segment::Line)
+            .to_vec(),
+            closed: true,
+        };
+        let short = square([p(20.0, 20.01), p(20.01, 20.0)]);
+        let long = square([p(20.0, 23.0), p(23.0, 20.0)]);
+        for (path, seen) in [(short, false), (long, true)] {
+            let found = simple::self_crossing_points(&path, 32);
+            assert_eq!(found.len(), 1);
+            let (i, j, at) = found[0];
+            assert_eq!(cut_off(&path, i, j, at) > UNSEEN, seen);
+        }
     }
 
     #[test]

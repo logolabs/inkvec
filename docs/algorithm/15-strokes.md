@@ -22,9 +22,9 @@ switches it off and `INKVEC_RIBBONS=1` on (`crates/inkvec-cli/src/ribbons.rs:70`
 `--monochrome`): after every boundary is fitted, repaired and mirrored and every face's
 fill and transparency are settled, before the document is written, beside the refit of the
 curves to the pixels ([chapter 16](16-refit.md)), whose result it does not read
-(`crates/inkvec-cli/src/pipeline.rs:429`). The emitter drops the faces written as strokes
-from the fill tree and paints the strokes on top (`crates/inkvec-cli/src/emit.rs:170`,
-`write_ribbons`, `crates/inkvec-cli/src/emit.rs:1406`).
+(`crates/inkvec-cli/src/pipeline.rs:433`). The emitter drops the faces written as strokes
+from the fill tree and paints the strokes on top (`crates/inkvec-cli/src/emit.rs:173`,
+`write_ribbons`, `crates/inkvec-cli/src/emit.rs:1410`).
 
 ## What problem this solves
 
@@ -199,7 +199,7 @@ shows: the face the ring sits in is painted across all of its area underneath. S
 the candidate alone encloses, painted exactly the colour of the face the candidate sits in
 (flat, opaque, the same `#rrggbb`), leaves with it, and its outline counts in `k_vanish`.
 The emitter drops it only where its nearest painted ancestor after the drop still has its
-colour and nothing is punched out of it (`crates/inkvec-cli/src/emit.rs:177`). Lucide
+colour and nothing is punched out of it (`crates/inkvec-cli/src/emit.rs:180`). Lucide
 `closed-caption` on white: a black rounded rectangle under a white one (12 parameters)
 becomes one stroked rectangle (7), as the artist drew it.
 

@@ -56,6 +56,7 @@ mod faces;
 mod fast;
 mod harmonize;
 mod layers;
+mod leak;
 mod mirror_fit;
 mod mono;
 mod naming;
@@ -662,6 +663,8 @@ fn trace_prepared_priced(prepared: Intake) -> Result<Traced, Box<dyn std::error:
     } else {
         put_back(img, args, asked)?
     };
+    let as_drawn = traced.is_none() && args.mode == TraceMode::Quality;
+    let (img, note) = leak::sealed(img, note, as_drawn);
     let (args, sr_note) = (&args, note.or(sr_note));
 
     // With `--hypotheses`, the structural alternatives are traced as well and the trace with

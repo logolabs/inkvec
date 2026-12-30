@@ -25,6 +25,11 @@
 //! term of its sum has a factor `L[i][k]` with `k < first[i]`, zero by induction -- so the
 //! factor overwrites `A` in place. Then `L·z = y` forwards and `Lᵀ·x = z` backwards.
 //!
+//! It is done [`BLOCK`] columns at a time: once they are known, their products are taken from the
+//! rest of every row they reach, along the row. Each entry still loses its products in the order of
+//! `k`, one after the other, so the order of the work changes no bit of the result, and a row's
+//! entries do not wait for each other.
+//!
 //! **Why the result is the dense solve's, bit for bit.** The dense Cholesky this replaces
 //! sums each `A[i][j] - Σ_k L[i][k]·L[j][k]` over every `k < j` in increasing `k`. Every
 //! term this one skips has a factor that is exactly zero (left of an envelope), so it is
@@ -46,6 +51,9 @@
 //! doi:10.1007/3-540-44480-7_21, on exploiting the sparsity of Gauss-Newton normal
 //! equations; the single dense row of `h` is their "arrowhead" border, which the
 //! envelope stores at the cost of one full row.
+
+/// Columns of `L` that are made together. Four products a time for one load and one store.
+const BLOCK: usize = 4;
 
 /// A symmetric `n x n` matrix stored as the envelope of its lower triangle.
 #[derive(Clone, Debug)]
@@ -146,34 +154,20 @@ impl Skyline {
     /// where the dense factorisation fails.
     ///
     /// Cost `O(Σ_i (i - first[i]) · b_i)` for the factorisation, `b_i` the overlap of the
-    /// envelopes it reads, plus `O(n²)` comparisons in back substitution (it scans each
-    /// column's rows in increasing order, as the dense loop did).
+    /// envelopes it reads. Back substitution scans each column's rows in increasing order, as the
+    /// dense loop did, down to the last one that reaches it.
     pub(crate) fn cholesky_solve(&mut self, y: &[f64]) -> Option<Vec<f64>> {
         let n = self.n();
-        for i in 0..n {
-            let fi = self.first[i];
-            for j in fi..i {
-                let fj = self.first[j];
-                let k0 = fi.max(fj);
-                let mut s = self.val[self.at(i, j)];
-                let (ri, rj) = (self.at(i, k0), self.at(j, k0));
-                for k in 0..j - k0 {
-                    s -= self.val[ri + k] * self.val[rj + k];
-                }
-                let d = self.val[self.at(j, j)];
-                let ij = self.at(i, j);
-                self.val[ij] = s / d;
-            }
-            let ii = self.at(i, i);
-            let mut d = self.val[ii];
-            let r0 = self.at(i, fi);
-            for k in 0..i - fi {
-                d -= self.val[r0 + k] * self.val[r0 + k];
-            }
-            if d <= 1e-300 {
-                return None;
-            }
-            self.val[ii] = d.sqrt();
+        // The last row that reaches column `j`: nothing below it has an entry there.
+        let mut last: Vec<usize> = (0..n).collect();
+        for (i, &f) in self.first.iter().enumerate() {
+            last[f] = last[f].max(i);
+        }
+        for j in 1..n {
+            last[j] = last[j].max(last[j - 1]);
+        }
+        if !self.factor(&last) {
+            return None;
         }
         // Forward: L z = y.
         let mut z = y.to_vec();
@@ -189,7 +183,7 @@ impl Skyline {
         // Backward: Lᵀ x = z, column i of L read in increasing row order.
         for i in (0..n).rev() {
             let mut s = z[i];
-            for k in i + 1..n {
+            for k in i + 1..=last[i] {
                 if self.first[k] <= i {
                     s -= self.val[self.at(k, i)] * z[k];
                 }
@@ -197,6 +191,53 @@ impl Skyline {
             z[i] = s / self.val[self.at(i, i)];
         }
         Some(z)
+    }
+
+    /// Overwrite the matrix with its factor `L`, or say that it is not positive definite. `last` is
+    /// the last row that reaches each column.
+    fn factor(&mut self, last: &[usize]) -> bool {
+        let n = self.n();
+        // The columns of `L` in the block being made, each from its own row on.
+        let mut cols: [Vec<f64>; BLOCK] = std::array::from_fn(|_| vec![0.0; n]);
+        for from in (0..n).step_by(BLOCK) {
+            let to = (from + BLOCK).min(n);
+            for i in from..=last[to - 1] {
+                let (first, start) = (self.first[i], self.start[i]);
+                let row = &mut self.val[start..=start + i - first];
+                // Row `i` of `L` in the block.
+                let mut l = [0.0; BLOCK];
+                for j in first.max(from)..to.min(i + 1) {
+                    let mut s = row[j - first];
+                    if j == i {
+                        l[..j - from].iter().for_each(|l| s -= l * l);
+                        if s <= 1e-300 {
+                            return false;
+                        }
+                        s = s.sqrt();
+                    } else {
+                        for (l, col) in l.iter().zip(&cols).take(j - from) {
+                            s -= l * col[j];
+                        }
+                        s /= cols[j - from][j];
+                    }
+                    l[j - from] = s;
+                    row[j - first] = s;
+                }
+                for (col, l) in cols.iter_mut().zip(l) {
+                    col[i] = l;
+                }
+                if i < to || l == [0.0; BLOCK] {
+                    continue;
+                }
+                // What the block takes from the rest of the row, in the order of its columns.
+                let [a, b, c, d] = cols.each_ref().map(|col| &col[to..=i]);
+                let rest = row[to - first..].iter_mut().zip(a).zip(b).zip(c).zip(d);
+                for ((((s, a), b), c), d) in rest {
+                    *s = *s - l[0] * a - l[1] * b - l[2] * c - l[3] * d;
+                }
+            }
+        }
+        true
     }
 }
 

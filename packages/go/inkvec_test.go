@@ -335,9 +335,10 @@ func TestConcurrentCalls(t *testing.T) {
 	ctx := context.Background()
 	e := cachedEngine(t, Config{MaxInstances: 3})
 	inputs := [][]byte{fixture(t, "tiny.png"), fixture(t, "white_on_clear.png")}
+	small := &Options{MaxDim: Ptr(48)} // the calls are the matter here, not the drawing
 	want := make([]string, len(inputs))
 	for i, in := range inputs {
-		tr, err := e.Trace(ctx, in, nil)
+		tr, err := e.Trace(ctx, in, small)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -352,7 +353,7 @@ func TestConcurrentCalls(t *testing.T) {
 			defer wg.Done()
 			for r := range rounds {
 				i := (g + r) % len(inputs)
-				tr, err := e.Trace(ctx, inputs[i], nil)
+				tr, err := e.Trace(ctx, inputs[i], small)
 				if err != nil {
 					errs <- err
 				} else if tr.SVG != want[i] {
@@ -375,7 +376,7 @@ func TestConcurrentCalls(t *testing.T) {
 // the context's error at once, in both modes, and the engine keeps working.
 func TestContextCancellation(t *testing.T) {
 	pngBytes := fixture(t, "tiny.png")
-	slow := &Options{MaxDim: Ptr(0), Precision: Ptr(0.01)} // about a second in the module
+	slow := &Options{MaxDim: Ptr(0), Precision: Ptr(0.01)} // seconds in the module
 	for _, interruptible := range []bool{false, true} {
 		t.Run(fmt.Sprintf("interruptible=%v", interruptible), func(t *testing.T) {
 			e := cachedEngine(t, Config{MaxInstances: 1, Interruptible: interruptible})
@@ -403,7 +404,8 @@ func TestContextCancellation(t *testing.T) {
 			// The next call waits for the one instance: behind the abandoned trace when it
 			// runs on, at once when the context stopped it.
 			start2 := time.Now()
-			if _, err := e.Trace(context.Background(), pngBytes, nil); err != nil {
+			small := &Options{MaxDim: Ptr(24)}
+			if _, err := e.Trace(context.Background(), pngBytes, small); err != nil {
 				t.Fatalf("after a cancellation: %v", err)
 			}
 			t.Logf("cancelled call returned after %v; the next call took %v", took, time.Since(start2))
@@ -434,6 +436,8 @@ func TestRetainMemory(t *testing.T) {
 // time); without the rewrite this input comes out differently (1296 bytes either way,
 // different hashes). Both run on wazero's deterministic clocks: the interpreter is slow
 // enough to reach the tracer's wall-clock caps, which would make its output depend on speed.
+// CI runs this test without the race detector, which makes the interpreter 16 times slower and
+// has nothing to find in it: it is one goroutine.
 func TestCompilerMatchesInterpreter(t *testing.T) {
 	if testing.Short() {
 		t.Skip("the interpreter takes seconds")

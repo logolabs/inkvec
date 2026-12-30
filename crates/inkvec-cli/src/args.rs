@@ -149,8 +149,8 @@ pub struct Args {
     /// given.
     pub quiet: bool,
     /// Treat the intake as lossily compressed, so the palette's noise guard runs even
-    /// though the edges are sharp. `Auto` reads the container: JPEG and lossy WebP are
-    /// lossy, PNG/GIF/BMP/TIFF are not. Set it `On` for a PNG that was once a JPEG --
+    /// though the edges are sharp. `Auto` reads the container, JPEG and lossy WebP being
+    /// lossy, and asks the pixels whether they are noisy. Set it `On` for a PNG that was once a JPEG --
     /// a re-saved screenshot, an export from a chat app -- where the file no longer
     /// admits what was done to it.
     pub lossy: inkvec_sr::Mode,
@@ -591,7 +591,7 @@ SUPER-RESOLUTION PRE-PASS:
     artist's to 6.8x. On CLEAN input it is three times worse than not using it,
     which is why `auto` measures before deciding.
 
-        --lossy <mode>      auto  read the container: JPEG/lossy WebP -> on (default)
+        --lossy <mode>      auto  on for a JPEG or lossy WebP, and for noise (default)
                             on    the source was compressed, whatever the file says
                             off   trust the pixels
         --sr <mode>         off   never (default)

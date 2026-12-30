@@ -571,7 +571,7 @@ fn trace_prepared_priced(prepared: Intake) -> Result<Traced, Box<dyn std::error:
         stretch,
         display,
     } = prepared;
-    let args = &args;
+    let args = &damage::settled(args, &img);
     let mut sr_note: Option<String> = None;
 
     // The restorer comes after the intake (see `intake`) and before SR, which resamples: it
@@ -987,25 +987,22 @@ fn run(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
 /// but a colour profile and a thumbnail can stand before them.
 pub const HEAD: usize = 1 << 20;
 
-/// Turn `--lossy auto` into a definite yes or no by looking at the container, and read how a
-/// JPEG was made.
+/// Turn `--lossy auto` into a yes if the container says so, and read how a JPEG was made.
 ///
-/// `head` supplies the first [`HEAD`] bytes of the source file, or `None` when they cannot be read;
-/// an unreadable or unrecognised container resolves to `Off`, because the palette's noise
-/// guard costs 10.9 % on the 246-icon screen set when it runs on a clean intake
-/// (0.4005 -> 0.4442, measured 2026-09-08) and must not fire on a guess.
+/// `head` supplies the first [`HEAD`] bytes of the source file, or `None` when they cannot be read.
+/// A container that is lossless, unreadable or not recognised says nothing about what was done to
+/// the picture before it was saved, so that stays `auto` until the pixels are there to ask
+/// ([`damage::settled`]). It is no yes: the palette's noise guard costs 10.9 % on the 246-icon
+/// screen set when it runs on a clean intake (0.4005 -> 0.4442, measured 2026-09-08) and must not
+/// fire on a guess.
 pub fn resolve_lossy(args: &Args, head: impl FnOnce() -> Option<Vec<u8>>) -> Args {
     let mut out = args.clone();
     if out.lossy == inkvec_sr::Mode::Off {
         return out;
     }
     let head = head().unwrap_or_default();
-    if out.lossy == inkvec_sr::Mode::Auto {
-        out.lossy = if inkvec_trace::lossy_container(&head).unwrap_or(false) {
-            inkvec_sr::Mode::On
-        } else {
-            inkvec_sr::Mode::Off
-        };
+    if out.lossy == inkvec_sr::Mode::Auto && inkvec_trace::lossy_container(&head) == Some(true) {
+        out.lossy = inkvec_sr::Mode::On;
     }
     if inkvec_trace::decoded_as_stored(&head) {
         out.codec = undo::jpeg::Codec::read(&head);
@@ -1397,10 +1394,10 @@ mod command_tests {
         assert_eq!(jpeg_res.lossy, inkvec_sr::Mode::On);
 
         let png_res = resolve_lossy(&args, || Some(vec![0x89, 0x50, 0x4E, 0x47]));
-        assert_eq!(png_res.lossy, inkvec_sr::Mode::Off);
+        assert_eq!(png_res.lossy, inkvec_sr::Mode::Auto);
 
         let none_res = resolve_lossy(&args, || None);
-        assert_eq!(none_res.lossy, inkvec_sr::Mode::Off);
+        assert_eq!(none_res.lossy, inkvec_sr::Mode::Auto);
     }
 
     #[test]

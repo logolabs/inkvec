@@ -44,6 +44,11 @@ use crate::ribbon::skyline::Skyline;
 
 /// Most Levenberg–Marquardt steps of a refit.
 pub(super) const MAX_STEPS: usize = 12;
+/// The most multiplications one step's equations may take ([`Skyline::work`]); a part that needs
+/// more stays as it is. The most that one of the gate's icons takes is 19 million
+/// (`noto-emoji/emoji_u1f6c0_1f3ff` as a JPEG); the specks of a noisy logo, 16,000 unknowns that all
+/// hang together, took 700 million, a hundred times over.
+const MAX_WORK: u64 = 200_000_000;
 /// Relative decrease of the objective below which a part is done.
 const TOL: f64 = 2e-3;
 /// Root-mean-square residual, sRGB per channel over the pixels a part cuts, below which it
@@ -508,14 +513,15 @@ fn pixels<const C: usize>(
 }
 
 /// The normal equations of the pixels and the prices (`unit` squared residuals to a nat), in
-/// the ordering's places: `JᵀJ` and `Jᵀr`. `alpha` is whether the opacity is a channel.
+/// the ordering's places: `JᵀJ` and `Jᵀr`. `alpha` is whether the opacity is a channel. `None` if
+/// they would take more than [`MAX_WORK`] to solve.
 fn normal(
     rows: &Rows,
     prices: &Prices,
     unit: f64,
     order: &[u32],
     alpha: bool,
-) -> (Skyline, Vec<f64>) {
+) -> Option<(Skyline, Vec<f64>)> {
     let n = order.len();
     let place = |i: u32| order[i as usize] as usize;
     let mut first: Vec<usize> = (0..n).collect();
@@ -534,6 +540,9 @@ fn normal(
     }
     for t in &prices.rows {
         widen(&mut t.iter().map(|e| e.0), &mut places);
+    }
+    if Skyline::work(&first) > MAX_WORK {
+        return None;
     }
     let mut hess = Skyline::zeros(first);
     let mut grad = vec![0.0; n];
@@ -564,7 +573,7 @@ fn normal(
             }
         }
     }
-    (hess, grad)
+    Some((hess, grad))
 }
 
 /// Solve one part from `x`, in place, in at most `steps` steps.
@@ -606,7 +615,10 @@ pub(super) fn solve(
                 break;
             }
         }
-        let (mut hess, mut grad) = normal(&rows, &prices, unit, &order, prob.alpha.is_some());
+        let alpha = prob.alpha.is_some();
+        let Some((mut hess, mut grad)) = normal(&rows, &prices, unit, &order, alpha) else {
+            break;
+        };
         for (l, &i) in part.unknowns.iter().enumerate() {
             let (p, i) = (order[l] as usize, i as usize);
             let d2 = params.scale[i] * params.scale[i];

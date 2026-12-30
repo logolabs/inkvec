@@ -739,7 +739,8 @@ Since the settings cleanup (CHANGELOG, 0.2.0, *Changed*) the engine reads its en
   opens the gate on a JPEG re-saved as PNG, and on a soft intake the noise is then measured against
   the labels (`inkvec-trace/src/lib.rs:434-496`). Neither runs on an intake that shows no edge,
   container or ringing evidence, and the ringing score is built around a JPEG artefact: it "fires
-  on only 21% of VAE output against 88% of JPEG" (`inkvec-trace/src/lib.rs:463-465`).
+  on only 21% of VAE output against 88% of JPEG" (`inkvec-trace/src/lib.rs:463-465`). Noise that
+  leaves no quiet place is recognised since (`coverage::noisy`, see [stage 01](01-intake.md)).
 - **The opaque walk has no counterpart of the transparent walk's rarity exemption.** By design:
   on an opaque image every ink is paint, and a rare shape is an ink when it is represented or is
   drawn in its own colour by the carve stage, so the rule was not mirrored. The fork table in

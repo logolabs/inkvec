@@ -53,6 +53,11 @@ have to be resolved before a single pixel reaches the palette:
    pixel by pixel, like a slightly noisy PNG — except the noise clusters at edges in a way
    that fooled the first pixel-level detectors tried (see below), so the container format
    itself has to be asked.
+   Noise in the pixels is asked for as well, whatever the container
+   (`coverage::noisy`): a drawing has flat places and noise leaves none. A picture where a tenth of
+   the 32 px tiles have no quiet pixels (louder than noise of 1.5 grey levels) is traced as a damaged one. Before that, every speck of a
+   noisy PNG was a shape: `simple-icons/redsys` at 400 px with noise of 8 grey levels came back as
+   7,210 shapes, and is 7 now.
 3. **Undo what a viewer already did to the file.** Someone with a 96-px logo who wants a
    large SVG frequently resizes the PNG first, with nearest-neighbour resampling — many
    viewers do this without being asked. What arrives is not more detail, it is the same
@@ -325,7 +330,7 @@ The resolved `args.lossy == Mode::On` becomes `ColorOptions::lossy_intake`
 reads alongside `coverage::intake_scale` and a third, pixel-level signal,
 `coverage::ringing_score`, to decide whether the palette's soft-intake constants
 (`SOFT_NOISE_SIGMAS`, `SOFT_SAME_INK_DE00`) switch on (`crates/inkvec-trace/src/lib.rs:360-380`).
-`ringing_score` (`crates/inkvec-trace/src/coverage.rs:579-627`) reads *where* the Laplacian's
+`ringing_score` (`crates/inkvec-trace/src/coverage.rs:641-689`) reads *where* the Laplacian's
 energy sits — a band 3 to 7 px out from strong edges, where clean vector art is flat, times
 the sign-alternation rate there — and is "the only one of the three a re-encode cannot
 launder": a JPEG re-saved as PNG defeats `lossy_container`. Its doc comment gives clean brand
@@ -1396,7 +1401,7 @@ three rules "Not from the literature"; "See also" Richardt et al., EGSR 2014
   of inferring damage from pixels — reduced the same file to **80 paths over 654 faces**,
   with the face, wrench, hand and lettering intact: it removed noise, not artwork (commit
   `96c3b79`; the limitation is pinned by `ringing_does_not_widen_an_edge`,
-  `crates/inkvec-trace/src/coverage.rs:1264-1273`). A JPEG re-saved as PNG defeats the
+  `crates/inkvec-trace/src/coverage.rs:1389-1398`). A JPEG re-saved as PNG defeats the
   container check; `ringing_score`, which reads where the energy sits rather than how much
   of it there is, now opens the same guard for it (see `resolve_lossy` above).
 - **A mislabelled file was refused.** Before the format came from the bytes, a JPEG named

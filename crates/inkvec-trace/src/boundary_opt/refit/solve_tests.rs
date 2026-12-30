@@ -129,7 +129,7 @@ fn the_normal_equations_are_the_sums() {
             q * f64::sqrt(unit),
         );
     }
-    let (hess, grad) = normal(&rows, &prices, unit, &order, true);
+    let (hess, grad) = normal(&rows, &prices, unit, &order, true).expect("few unknowns");
     for i in 0..n as usize {
         assert!((grad[i] - plain.1[i]).abs() < 1e-12, "gradient {i}");
         for j in 0..=i {

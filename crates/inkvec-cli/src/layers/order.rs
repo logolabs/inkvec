@@ -250,16 +250,36 @@ fn tries(tree: &Tree, meets: &[Vec<usize>]) -> Vec<(usize, usize, usize, bool)> 
 /// Most moves do not pay, and one that does not leaves the order as it was. So a few are
 /// tried at once from the same order, and the first that pays is made and the rest tried
 /// again: what one after another would come to, on any number of threads.
+///
+/// The search ends with what it has found when it has looked at more than [`LOOKS`].
 pub(crate) fn settle(tree: &mut Tree, around: &Around, cost: Cost) -> bool {
+    settle_within(LOOKS, tree, around, cost)
+}
+
+fn settle_within(looks: usize, tree: &mut Tree, around: &Around, cost: Cost) -> bool {
     let most = around.most(tree);
     let tries = tries(tree, &around.meets);
     let mut ranks = tree.ranks();
     let mut moved = false;
-    for _ in 0..ROUNDS {
+    let mut looked = 0;
+    'rounds: for _ in 0..ROUNDS {
         let mut again = false;
         let mut done = 0;
         while done < tries.len() {
             let batch = &tries[done..tries.len().min(done + AT_ONCE)];
+            let beside = |&(list, a, b, _): &(usize, usize, usize, bool)| -> usize {
+                let units = &tree.lists[list];
+                let at = |f: usize| units.iter().position(|u| u[0] == f);
+                let (Some(i), Some(j)) = (at(a), at(b)) else {
+                    return 0;
+                };
+                let faces = units[i.min(j)..=i.max(j)].iter().flatten();
+                faces.map(|&f| around.near[f].len()).sum()
+            };
+            looked += batch.iter().map(beside).sum::<usize>();
+            if looked > looks {
+                break 'rounds;
+            }
             let paid = batch.par_iter().enumerate().find_map_first(|(k, &t)| {
                 let (list, a, b, raise) = t;
                 let at = |f: usize| tree.lists[list].iter().position(|u| u[0] == f);
@@ -297,6 +317,12 @@ pub(crate) fn settle(tree: &mut Tree, around: &Around, cost: Cost) -> bool {
     }
     moved
 }
+
+/// How much may be looked at before the search ends with what it has found: over all the moves
+/// tried, the faces near each face that is passed. The most that one of the gate's icons takes is
+/// 400,000 (`noto-emoji/emoji_u1f6c0_1f3ff` as a JPEG); a logo of 7,000 specks took 200 million, and
+/// most of a minute.
+const LOOKS: usize = 8_000_000;
 
 /// How many moves are tried at once.
 const AT_ONCE: usize = 32;
@@ -395,6 +421,27 @@ mod tests {
         // Nothing goes under the ground.
         grounded.ground[1] = true;
         assert!(!settle(&mut grounded, &around, &cost));
+    }
+
+    #[test]
+    fn a_heap_of_faces_is_given_up_on() {
+        // Every one of 60 touches every other: 3,540 moves, 20 faces to look at for each.
+        let (n, looks) = (60, 100_000);
+        let others = |f: usize| (0..n).filter(|&g| g != f).collect::<Vec<_>>();
+        let near: Vec<Vec<usize>> = (0..n).map(others).collect();
+        let around = Around {
+            meets: near.clone(),
+            near,
+        };
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        let cost = |_: usize, _: &[usize]| {
+            calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            1.0
+        };
+        let mut tree = flat(&(0..n).collect::<Vec<_>>());
+        assert!(!settle_within(looks, &mut tree, &around, &cost));
+        let calls = calls.into_inner();
+        assert!(calls <= 3 * looks / (n - 1), "{calls} faces were completed");
     }
 
     #[test]

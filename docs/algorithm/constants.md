@@ -80,6 +80,7 @@ stage's own reference document — this table only summarizes. Paths are relativ
 | `Z10` | 0.12566 | `inkvec-trace/src/coverage.rs:412-415` | divides the 10th percentile to give a Gaussian sigma | derived (`Phi^-1(0.55)`, the half-normal's 10% point) |
 | `MAD_TO_SIGMA` | 0.6745 (test-only) | `inkvec-trace/src/coverage.rs:308-310` | the old median-to-sigma conversion, kept for the regression test | derived (standard statistical constant) |
 | `NOISE_FLOOR` | 0.5/255 | `inkvec-trace/src/coverage.rs:312-317` | minimum `estimate_noise` can return | derived (half an 8-bit quantisation step; callers divide by it; test `coverage.rs:1242-1249`) |
+| `LOUD`, `TILE`, `LOUD_TILES` | 1.5/255, 32, 4 | `inkvec-trace/src/coverage.rs` | the noise that is listened for, the tiles it is looked for in, and the fewest of them that say so | measured (3,806 clean renders: none with four such tiles and more than 3.5 % of all, a tenth being the limit; noise of 4 levels: all) |
 | short-input noise | 1/255 | `inkvec-trace/src/coverage.rs:365-367` | what `estimate_noise` returns under 3x3 or for a short buffer | none |
 | `confidence_penalty` floor | `saturation.max(0.05)` | `inkvec-trace/src/coverage.rs:536` | prevents unbounded penalty near-zero saturation | none |
 | `confidence_penalty` cap | 8.0 | `inkvec-trace/src/coverage.rs:536` | ceiling on sigma inflation from low saturation | none |
@@ -519,6 +520,7 @@ half-integer lattice points (`inkvec-trace/src/symmetry.rs:19-21,176-186,220,243
 | `FAINT_SEAM` | 0.12 (RGB) | `inkvec-cli/src/seams.rs:87` | a seam over a ground this near its two colours is left alone | derived |
 | `LAYER_SIGMA_SRGB` | 3/255 | `inkvec-cli/src/alpha/layers.rs:22` | colour uncertainty a `--layers` hypothesis is judged against | measured (smallest value that finds a known layer) |
 | `LAYER_MAX_DE00` | 1.0 dE00 | `inkvec-cli/src/alpha/layers.rs:32` | `--layers` reproduction guard: every covered face within this of its own colour | motivated (about one just-noticeable difference, the tolerance the merge after it already spends) |
+| `LOOKS` | 8,000,000 | `inkvec-cli/src/layers/order.rs` | most faces near a passed face that are looked at before the search for a paint order ends | measured (48 of the heaviest icons as JPEGs: at most 400,000; the specks of a noisy logo: 200 million) |
 | `CANVAS_TOL` | 0.25 px | `inkvec-cli/src/post.rs:186` | `--no-background` match of a fitted canvas `<rect>` | measured (a fitted canvas rect lands 0.01-0.02 px off; the path match uses `EMIT_DECIMALS`) |
 | margin viewBox precision | 2 decimals | `inkvec-cli/src/post.rs:393` | `--margin` growth | none |
 | gate margin on coordinates | 3% relative at the one-sided 95% upper bound (dE00 1%, turning 2%; the rest in the table there) | `bench/gate_axes.py` `AXES` | regression gate on parameter count vs. artist | measured (project's compactness regression budget) |
@@ -617,6 +619,7 @@ All in `inkvec-trace/src/boundary_opt/refit/`, but `LEAST` in `refit.rs`.
 | name | value | file | controls | basis |
 |---|---|---|---|---|
 | `MAX_STEPS` | 12 | `solve.rs` | most Levenberg–Marquardt steps per part | motivated (most parts settle in 2 to 8) |
+| `MAX_WORK` | 200,000,000 | `solve.rs` | most multiplications a step's equations may take before a part is left as it is | measured (246 icons at 128 and 512 px and as JPEGs: at most 19 million; the specks of a noisy logo: 700 million) |
 | `TOL` (solve) | 2e-3 | `solve.rs` | relative decrease below which a part is done | motivated |
 | `SETTLED` | 0.75/255 | `solve.rs` | residual below which a part is left alone | derived (rounding to 0.01 px moves a black and white edge's pixels by 0.74 levels) |
 | `PRICE` | 8.5 nats | `solve.rs` | what a full corner, and a change of a leg by its own length, costs | derived (the fit's `λ` at the default precision); the leg's unit length measured (123 icons at 128 px: 0.5, 1 and 2 give 0.764, 0.759 and 0.768 of the error) |

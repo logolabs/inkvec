@@ -77,6 +77,13 @@ impl Skyline {
         }
     }
 
+    /// The multiplications [`Skyline::cholesky_solve`] takes at most to factor a matrix whose row `i`
+    /// stores columns `first[i]..=i`: known before the matrix is made.
+    pub(crate) fn work(first: &[usize]) -> u64 {
+        let wide = |(i, &f): (usize, &usize)| (i.saturating_sub(f)) as u64;
+        first.iter().enumerate().map(wide).map(|w| w * w / 2).sum()
+    }
+
     /// Order of the matrix.
     pub(crate) fn n(&self) -> usize {
         self.first.len()
@@ -354,5 +361,12 @@ mod tests {
         for v in x {
             assert!((v - 1.0).abs() < 1e-12, "{v}");
         }
+    }
+
+    #[test]
+    fn work_is_what_the_factorisation_multiplies() {
+        // A full matrix takes 0 + 1 + 4 + 9 halved row by row; a diagonal one nothing.
+        assert_eq!(Skyline::work(&[0, 0, 0, 0]), 2 + 4);
+        assert_eq!(Skyline::work(&[0, 1, 2, 3]), 0);
     }
 }

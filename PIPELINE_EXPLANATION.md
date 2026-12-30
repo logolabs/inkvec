@@ -831,7 +831,7 @@ Colors are integrated premultiplied ($C \cdot \alpha \cdot w$) and un-premultipl
 #### 6. Gibbs Ringing Detection on Degraded Inputs
 The standard noise estimator (`coverage::estimate_noise`, `crates/inkvec-trace/src/coverage.rs:356`) evaluates median Laplacian across the image with a $\sqrt{20}$ filter gain:
 $$\sigma_{\text{pixel}} = \max\left(\frac{\text{MAD}}{0.6745 \cdot \sqrt{20}}, \text{NOISE\_FLOOR}\right)$$
-Where $\text{NOISE\_FLOOR} = 0.5 / 255.0$. On clean vector graphics, 90% of pixels are flat, so the median Laplacian is zero, blinding the estimator to high-frequency ringing. Inkvec implements `coverage::ringing_score` (`crates/inkvec-trace/src/coverage.rs:579-713`):
+Where $\text{NOISE\_FLOOR} = 0.5 / 255.0$. On clean vector graphics, 90% of pixels are flat, so the median Laplacian is zero, blinding the estimator to high-frequency ringing. Inkvec implements `coverage::ringing_score` (`crates/inkvec-trace/src/coverage.rs:641-775`):
 * Computes a chamfer 3-4 distance transform from all high-contrast edges ($\|\nabla Y\| > 24/255$).
 * Evaluates the 90th percentile $|\text{Laplacian}|$ within an annular ring 3–7 pixels away from the edge.
 * Multiplies by the **sign alternation rate** along the ring: Gibbs ringing from DCT quantization oscillates rapidly pixel-to-pixel, whereas true continuous gradients do not.
@@ -866,7 +866,7 @@ A sensor pixel $P$ intersecting a boundary between foreground color $F$ and back
 
 $$P = \alpha F + (1 - \alpha) B$$
 
-Where $\alpha \in [0, 1]$ is the scalar area fraction covered by $F$. To invert this without discarding color data, Inkvec projects $P$ onto the 3D color difference vector $(F - B)$ using least-squares across all three RGB channels (`crates/inkvec-trace/src/coverage.rs:433-465`):
+Where $\alpha \in [0, 1]$ is the scalar area fraction covered by $F$. To invert this without discarding color data, Inkvec projects $P$ onto the 3D color difference vector $(F - B)$ using least-squares across all three RGB channels (`crates/inkvec-trace/src/coverage.rs:495-527`):
 
 $$\alpha = \frac{(P - B) \cdot (F - B)}{\|F - B\|^2} = \frac{\sum_{c \in \{R, G, B\}} (P_c - B_c)(F_c - B_c)}{\sum_{c \in \{R, G, B\}} (F_c - B_c)^2}$$
 

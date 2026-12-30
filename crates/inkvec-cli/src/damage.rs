@@ -39,6 +39,8 @@
 
 use inkvec_trace::{color, coverage, Rgba};
 
+use crate::Args;
+
 /// Why the input looks compressed, or `None` when nothing says so: `lossy` is the resolved
 /// `--lossy` (`On` for a lossy container; `Auto` when the caller never resolved it, which
 /// reads as "not known"), and the ringing is measured on the image over white when `pixels`
@@ -51,7 +53,7 @@ use inkvec_trace::{color, coverage, Rgba};
 /// the gate on 186 of 246 icons, and on the gate's clean tiers on none (128ss, 512ss, 512ssop).
 pub(crate) fn compressed(img: &Rgba, lossy: inkvec_sr::Mode, pixels: bool) -> Option<&'static str> {
     if lossy == inkvec_sr::Mode::On {
-        return Some("lossy container");
+        return Some("lossy file or noise");
     }
     if !pixels {
         return None;
@@ -63,6 +65,21 @@ pub(crate) fn compressed(img: &Rgba, lossy: inkvec_sr::Mode, pixels: bool) -> Op
         color::SOFT_RINGING
     };
     (coverage::ringing_score(&rgb, img.width, img.height) > gate).then_some("ringing")
+}
+
+/// `args` with `--lossy auto` made a yes or a no: the container said yes
+/// ([`crate::resolve_lossy`]), or the pixels are noisy ([`coverage::noisy`]).
+///
+/// Before the pixels were asked, a noisy PNG was traced as a clean one, every speck a shape:
+/// `simple-icons/redsys` at 400 px with noise of 8 grey levels came back as 7,210 shapes in 434,786
+/// bytes, and is 7 in 2,829 now. The stages after that were at it for minutes.
+pub(crate) fn settled(args: Args, img: &Rgba) -> Args {
+    let lossy = match args.lossy {
+        inkvec_sr::Mode::Auto if coverage::noisy(img) => inkvec_sr::Mode::On,
+        inkvec_sr::Mode::Auto => inkvec_sr::Mode::Off,
+        told => told,
+    };
+    Args { lossy, ..args }
 }
 
 /// Why the input looks compressed or resampled, or `None`: [`compressed`], or edges wider
@@ -102,9 +119,55 @@ mod tests {
         for pixels in [true, false] {
             assert_eq!(
                 compressed(&img, inkvec_sr::Mode::On, pixels),
-                Some("lossy container")
+                Some("lossy file or noise")
             );
         }
-        assert_eq!(soft(&img, inkvec_sr::Mode::On), Some("lossy container"));
+        assert_eq!(soft(&img, inkvec_sr::Mode::On), Some("lossy file or noise"));
+    }
+
+    /// A dark disc on white, every value off by up to twenty grey levels.
+    fn grainy() -> Rgba {
+        let (n, mut seed) = (120usize, 11u32);
+        let mut data = Vec::new();
+        for i in 0..n * n {
+            let (x, y) = ((i % n) as f32 - 59.5, (i / n) as f32 - 59.5);
+            let ink = if x.hypot(y) < 40.0 { 0.15 } else { 0.95 };
+            for _ in 0..3 {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                data.push(ink + ((seed >> 16) as f32 / 65_535.0 - 0.5) * 40.0 / 255.0);
+            }
+            data.push(1.0);
+        }
+        Rgba {
+            width: n,
+            height: n,
+            data,
+        }
+    }
+
+    #[test]
+    fn noise_makes_auto_a_yes_and_off_stays_off() {
+        use inkvec_sr::Mode;
+        let of = |lossy, img: &Rgba| {
+            let args = Args {
+                lossy,
+                ..Args::default()
+            };
+            settled(args, img).lossy
+        };
+        assert_eq!(of(Mode::Auto, &grainy()), Mode::On);
+        assert_eq!(of(Mode::Auto, &clean(64, 64)), Mode::Off);
+        assert_eq!(of(Mode::Off, &grainy()), Mode::Off);
+        assert_eq!(of(Mode::On, &clean(64, 64)), Mode::On);
+    }
+
+    #[test]
+    fn a_noisy_disc_is_a_disc_and_not_its_specks() {
+        // 164 shapes when only the container was asked.
+        let traced = crate::trace_image(grainy(), &Args::default()).expect("a trace");
+        let shapes =
+            ["<path", "<circle", "<rect", "<ellipse"].map(|tag| traced.svg.matches(tag).count());
+        let shapes: usize = shapes.iter().sum();
+        assert!(shapes <= 3, "{shapes} shapes: {}", traced.svg);
     }
 }

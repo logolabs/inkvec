@@ -112,7 +112,7 @@ const FITS_PER_AREA: u64 = 8;
 /// nothing to paint. Flat logos miss by 0.02 to 0.07, shaded hair and skin by about 1.
 const NOISE_MISS: f64 = 0.1;
 /// Least length of a seam without its rim for that to speak for the whole, px.
-const RIMLESS: u32 = 8;
+pub(super) const RIMLESS: u32 = 8;
 
 /// One smooth area.
 struct Area<'a> {
@@ -243,15 +243,7 @@ fn missed_areas(m: &Agglomeration, mut areas: Vec<Vec<usize>>) -> Vec<Vec<usize>
 fn smooth_areas(m: &Agglomeration) -> Vec<Vec<usize>> {
     let (w, rgb) = (m.fitter.w, m.fitter.rgb);
     let steep = |p: usize, q: usize| m.fitter.beside_edge(p) || m.fitter.beside_edge(q);
-    // Whether `p` and the two pixels on its side of a neighbour `q` are of one component.
-    let thick = |p: usize, q: usize| {
-        let by = p as isize - q as isize;
-        let row = by.abs() == 1;
-        (1..=2).all(|k| {
-            let at = p.checked_add_signed(k * by);
-            at.is_some_and(|at| m.group.get(at) == Some(&m.group[p]) && (!row || at / w == p / w))
-        })
-    };
+    let thick = |p: usize, q: usize| thick(m, p, q);
     // Per pair of components, the lower first: the pixel pairs of their seam that are calm, and of
     // those between two sides that are no mere rim, how many are calm, and how many there are.
     let mut calm: HashMap<(u32, u32), [u32; 3]> = HashMap::new();
@@ -302,6 +294,17 @@ fn smooth_areas(m: &Agglomeration) -> Vec<Vec<usize>> {
         out.push(area);
     }
     out
+}
+
+/// Whether `p` and the two pixels on its side of a neighbour `q` are of one component.
+pub(super) fn thick(m: &Agglomeration, p: usize, q: usize) -> bool {
+    let w = m.fitter.w;
+    let by = p as isize - q as isize;
+    let row = by.abs() == 1;
+    (1..=2).all(|k| {
+        let at = p.checked_add_signed(k * by);
+        at.is_some_and(|at| m.group.get(at) == Some(&m.group[p]) && (!row || at / w == p / w))
+    })
 }
 
 /// The new paint of the components `comps`, or `None` where the old one is as cheap.
@@ -419,7 +422,7 @@ impl UnionFitter<'_> {
 
     /// How many shapes a region of this fill is charged as: itself and its layers, and where a codec
     /// may have shaded it, its gradient.
-    fn shapes(&self, fill: &FillModel) -> f64 {
+    pub(super) fn shapes(&self, fill: &FillModel) -> f64 {
         let shaded = self.damaged() && fill.is_gradient();
         1.0 + fill.glazes().len() as f64 + f64::from(u8::from(shaded))
     }
@@ -469,7 +472,7 @@ impl UnionFitter<'_> {
     }
 
     /// What it costs, nats, that `fill` is not the picture at pixel `p`.
-    fn misfit(&self, fill: &FillEval, p: usize) -> f64 {
+    pub(super) fn misfit(&self, fill: &FillEval, p: usize) -> f64 {
         let most = if self.spoilt.is_empty() {
             VERBATIM_SQUARE
         } else {
@@ -508,7 +511,7 @@ impl UnionFitter<'_> {
     /// Whether pixel `p` is beside a real edge: a colour step that is over within two pixels, or
     /// a few more where a codec blurred it. The flank of a highlight may be as steep, but it goes
     /// on the same way.
-    fn beside_edge(&self, p: usize) -> bool {
+    pub(super) fn beside_edge(&self, p: usize) -> bool {
         let blurred = self.spoilt.get(p) == Some(&true);
         beside_edge(self.rgb, (self.w, self.h), p, blurred)
     }

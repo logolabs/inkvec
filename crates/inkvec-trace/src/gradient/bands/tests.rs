@@ -205,6 +205,7 @@ fn the_merge_stops_at_the_cap_and_otherwise_is_unchanged() {
         spent: 0,
         deadline: None,
         stop: None,
+        draft: false,
     };
     let (unbounded, all) = spend(capped(u64::MAX));
     assert_eq!(all.stop, None, "the unbounded loop ends by itself");
@@ -699,4 +700,50 @@ fn a_faint_edge_in_a_jpeg_is_kept() {
     let (drawn, fills) = merged_at(&rgb, w, h, &[52.0 / 255.0, 70.0 / 255.0, 1.0], 2.5 / 255.0);
     let at = |y: usize| 255.0 * drawn[y * w + w / 2][0];
     assert!(at(46) - at(52) > 14.0, "{} {}: {fills:?}", at(46), at(52));
+}
+
+/// What `paint` says of a pixel, with a codec's ripple of a few levels on it.
+fn rippled((w, h): (usize, usize), paint: impl Fn(f32, f32) -> f32) -> Vec<[f32; 3]> {
+    let pixel = |p: usize| {
+        let (x, y) = ((p % w) as f32, (p / w) as f32);
+        let ripple = 2.5 * (x * 0.8 + 2.0 * (y / 8.0).floor()).cos() * (y * 0.5).cos();
+        [(paint(x, y) + ripple).round().clamp(0.0, 255.0) / 255.0; 3]
+    };
+    (0..w * h).map(pixel).collect()
+}
+
+/// A band that fades into the shape beside it is one shape. Its strips were cut where the ripple
+/// had put them, by 14 levels here, and drawn as teeth across the cuff of
+/// `noto-emoji/emoji_u1f9be`.
+#[test]
+fn a_band_that_fades_in_a_jpeg_is_one_shape() {
+    let (w, h) = (60usize, 100usize);
+    let rgb = rippled((w, h), |x, y| {
+        let band = 212.0 - 60.0 * ((y - 35.0) / 40.0).clamp(0.0, 1.0);
+        let inside = ((x - 20.0).min(31.0 - x) / 2.0 + 0.5).clamp(0.0, 1.0);
+        150.0 + (band - 150.0) * inside
+    });
+    let inks = [150.0 / 255.0, 172.0 / 255.0, 212.0 / 255.0];
+    let (drawn, fills) = merged_at(&rgb, w, h, &inks, 2.5 / 255.0);
+    let at = |y: usize| 255.0 * drawn[y * w + 25][0];
+    let worst = (6..80)
+        .map(|y| (at(y) - at(y + 1)).abs())
+        .fold(0.0, f32::max);
+    assert!(worst < 5.0, "{worst}: {fills:?}");
+}
+
+/// A faint shape is none of the shading around it: each of its pixels takes its edge for noise, all
+/// of them together do not (the drops on the snow of `noto-emoji/emoji_u1f3c2_1f3fd`).
+#[test]
+fn a_faint_drop_in_a_jpeg_stays() {
+    let (w, h) = (80usize, 80usize);
+    let rgb = rippled((w, h), |x, y| {
+        let from = ((x - 40.0).powi(2) + (y - 40.0).powi(2)).sqrt();
+        let snow = 215.0 + 0.3 * x;
+        snow + (235.0 - snow) * (8.5 - from).clamp(0.0, 1.0)
+    });
+    let (drawn, fills) = merged_at(&rgb, w, h, &[227.0 / 255.0, 235.0 / 255.0], 5.0 / 255.0);
+    let at = |x: usize| 255.0 * drawn[40 * w + x][0];
+    let rise = at(40) - 0.5 * (at(26) + at(54));
+    assert!(rise > 6.0, "{rise}: {fills:?}");
 }

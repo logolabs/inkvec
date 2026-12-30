@@ -9,7 +9,7 @@
 //! fresh label, one [`FillFit`] per label, and each label's palette entry.
 //!
 //! The algorithm is greedy agglomerative clustering of connected components under an
-//! MDL cost; see [`merge_gradient_bands`] for the steps and [`merge_bands_with`] for how
+//! MDL cost; see [`merge_gradient_bands`] for the steps and [`merge_bands_budgeted`] for how
 //! they map onto the code.
 
 use super::*;
@@ -19,6 +19,7 @@ mod colours;
 mod ink;
 mod linear;
 pub(crate) mod recut;
+mod seams;
 mod share;
 
 // ---------------------------------------------------------------------------------------
@@ -144,6 +145,9 @@ struct MergeBudget {
     deadline: Option<inkvec_core::clock::Instant>,
     /// Set once either bound has stopped the loop.
     stop: Option<MergeStop>,
+    /// This trace only shows what a codec did to the picture (`CodecNoise::draft`), so its
+    /// borders are not looked at again ([`seams`]).
+    draft: bool,
 }
 
 impl MergeBudget {
@@ -157,6 +161,7 @@ impl MergeBudget {
             spent: 0,
             deadline,
             stop: None,
+            draft: false,
         }
     }
 
@@ -316,12 +321,24 @@ pub fn merge_gradient_bands_with_ink(
     lambda: f64,
     deadline: Option<inkvec_core::clock::Instant>,
 ) -> (Vec<FillFit>, Vec<usize>) {
-    merge_gradient_bands_guarded(labels, rgb, w, h, pal, sigma_noise, lambda, deadline, None)
+    merge_gradient_bands_guarded(
+        labels,
+        rgb,
+        w,
+        h,
+        pal,
+        sigma_noise,
+        lambda,
+        deadline,
+        None,
+        false,
+    )
 }
 
 /// [`merge_gradient_bands_with_ink`], with a veto on which palette entries may ever share a
 /// fill: two regions whose labels `same_class` rejects are never adjacent for merging. With
-/// `None` the two functions are the same function.
+/// `None` the two functions are the same function. A `draft` only shows what
+/// a codec did to the picture, and is spared the last look at its borders.
 #[allow(clippy::too_many_arguments)]
 pub fn merge_gradient_bands_guarded(
     labels: &mut [u16],
@@ -333,8 +350,11 @@ pub fn merge_gradient_bands_guarded(
     lambda: f64,
     deadline: Option<inkvec_core::clock::Instant>,
     same_class: Option<&(dyn Fn(u16, u16) -> bool + Sync)>,
+    draft: bool,
 ) -> (Vec<FillFit>, Vec<usize>) {
-    merge_bands_with(
+    let mut budget = MergeBudget::new(w, h, deadline);
+    budget.draft = draft;
+    let (fills, ink, _) = merge_bands_budgeted(
         labels,
         rgb,
         w,
@@ -342,26 +362,15 @@ pub fn merge_gradient_bands_guarded(
         pal,
         sigma_noise,
         lambda,
-        deadline,
         same_class,
         regions::enabled(),
-    )
+        budget,
+    );
+    (fills, ink)
 }
 
-/// [`merge_gradient_bands_guarded`] with region recovery (see [`super::regions`]) switched
-/// by the caller rather than by `INKVEC_GRAD_REGIONS`.
-///
-/// `inner_blends` turns region recovery on: seams judged smooth ([`regions::is_smooth`])
-/// let blends across them count as evidence for the union, and flat pairs one ramp step
-/// apart are tried as unions too. `deadline` stops the agglomeration early (every merge
-/// accepted so far stands); `same_class` vetoes pairs of palette labels.
-///
-/// The four steps of [`merge_gradient_bands`], as named stages:
-///
-/// 1. [`label_components`] and [`component_adjacency`]: the components and their seams;
-/// 2. the evidence mask and one fit per component, both held by a [`UnionFitter`];
-/// 3. [`Agglomeration::run`]: the greedy merge, one accepted union per round;
-/// 4. [`Agglomeration::write_back`]: fresh labels and one fill per label.
+/// [`merge_bands_budgeted`] with the usual budget.
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn merge_bands_with(
     labels: &mut [u16],
@@ -390,8 +399,21 @@ pub(crate) fn merge_bands_with(
     (fills, ink)
 }
 
-/// [`merge_bands_with`] under an explicit [`MergeBudget`], so the tests can set the cap;
-/// also returns the budget as the loop left it (what it spent, and why it stopped).
+/// [`merge_gradient_bands_guarded`] with region recovery (see [`super::regions`]) switched
+/// by the caller rather than by `INKVEC_GRAD_REGIONS`.
+///
+/// `inner_blends` turns region recovery on: seams judged smooth ([`regions::is_smooth`])
+/// let blends across them count as evidence for the union, and flat pairs one ramp step
+/// apart are tried as unions too. `budget` stops the agglomeration early (every merge
+/// accepted so far stands), and comes back as the loop left it: what it spent, and why it
+/// stopped. `same_class` vetoes pairs of palette labels.
+///
+/// The four steps of [`merge_gradient_bands`], as named stages:
+///
+/// 1. [`label_components`] and [`component_adjacency`]: the components and their seams;
+/// 2. the evidence mask and one fit per component, both held by a [`UnionFitter`];
+/// 3. [`Agglomeration::run`]: the greedy merge, one accepted union per round;
+/// 4. [`Agglomeration::write_back`]: fresh labels and one fill per label.
 #[allow(clippy::too_many_arguments)]
 fn merge_bands_budgeted(
     labels: &mut [u16],
@@ -491,6 +513,7 @@ fn merge_bands_budgeted(
     }
     // 5. Cut the smooth areas again where whole bands could not make their gradients.
     recut::recut(&mut merge);
+    seams::settle(&mut merge);
     share::share(&mut merge, same_class);
     colours::settle(&mut merge);
 
@@ -848,7 +871,7 @@ struct Agglomeration<'a> {
     cache: HashMap<(u32, u32), (FillFit, bool)>,
     /// The common-pixel gain of each cached union, when it has been priced.
     gains: HashMap<(u32, u32), f64>,
-    /// Region recovery on (see [`merge_bands_with`]).
+    /// Region recovery on (see [`merge_bands_budgeted`]).
     inner_blends: bool,
     /// `INKVEC_MERGEDBG`: print the merge decisions on large pairs.
     mergedbg: bool,

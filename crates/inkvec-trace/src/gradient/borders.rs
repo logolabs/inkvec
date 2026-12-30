@@ -116,9 +116,7 @@ pub(crate) fn shorten(
         codec: None,
         first: Vec::new(),
     };
-    let bell: [f64; RADIUS + 1] = std::array::from_fn(|d| {
-        inkvec_core::math::DetMath::det_exp(-0.5 * (d as f64 / REACH).powi(2))
-    });
+    let bell = bell();
     let run = |of: &Picture, labels: &mut [u16]| {
         let mut asked = Asked {
             open: vec![true; w * h],
@@ -136,6 +134,60 @@ pub(crate) fn shorten(
     of.codec = codec;
     of.first = labels.to_vec();
     rounds + run(&of, labels)
+}
+
+/// The pixels `all` of the labels `ids`, given to whichever of their two `fills` leaves the border
+/// between them short, as in [`shorten`]'s first run. Whether any changed.
+pub(super) fn trade(
+    group: &mut [u32],
+    ids: [u32; 2],
+    all: &[usize],
+    rgb: &[[f32; 3]],
+    (w, h): (usize, usize),
+    fills: [&FillModel; 2],
+    sigma: f64,
+) -> bool {
+    let of = Picture {
+        rgb,
+        w,
+        h,
+        fills: fills.iter().map(|f| f.eval()).collect(),
+        faint: FAINT_CODED,
+        even: sigma.max(LEAST_NOISE).powi(2),
+        codec: None,
+        first: Vec::new(),
+    };
+    let mut labels = vec![u16::MAX; w * h];
+    for &p in all {
+        labels[p] = u16::from(group[p] == ids[1]);
+    }
+    let mut asked = Asked {
+        open: vec![false; w * h],
+        wants: vec![None; w * h],
+    };
+    for &p in all {
+        asked.open[p] = sides(p, w, h).any(|q| labels[q] != labels[p]);
+    }
+    let bell = bell();
+    let rounds = (0..ROUNDS).take_while(|_| of.round(&mut labels, &bell, &mut asked));
+    if rounds.count() == 0 {
+        return false;
+    }
+    for &p in all {
+        group[p] = ids[usize::from(labels[p])];
+    }
+    true
+}
+
+/// What a border of so many pairs of neighbours costs, nats: one in no particular direction parts
+/// 4/π of them a pixel of its length.
+pub(super) fn price(pairs: usize) -> f64 {
+    PRICE * std::f64::consts::FRAC_PI_4 * pairs as f64
+}
+
+/// The Gaussian a border's length is measured by, by distance.
+fn bell() -> [f64; RADIUS + 1] {
+    std::array::from_fn(|d| inkvec_core::math::DetMath::det_exp(-0.5 * (d as f64 / REACH).powi(2)))
 }
 
 /// What [`Picture::better`] said of each pixel. It reads the labels up to [`RADIUS`] px away, so
@@ -296,8 +348,7 @@ impl Picture<'_> {
             else {
                 continue;
             };
-            // A border in no particular direction parts 4/π pairs a pixel of its length.
-            let border = PRICE * std::f64::consts::FRAC_PI_4 * pairs as f64;
+            let border = price(pairs);
             let more = px.iter().try_fold(0.0, |sum, &p| {
                 let (a, b) = (self.paint(own, p)?, self.paint(k, p)?);
                 within(self.faint, a, b).then(|| sum + self.worse(p, a, b, None))

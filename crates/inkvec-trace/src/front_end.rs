@@ -483,21 +483,7 @@ impl<'a> LabelStages<'a> {
     /// and every label gets its fitted fill. Returns `(fills_by_label, label_ink)`, both
     /// empty when `opts.gradients` is off.
     pub(crate) fn merge_bands(&self, labels: &mut [u16]) -> (Vec<gradient::FillFit>, Vec<usize>) {
-        let (img, opts) = (self.img, self.opts);
-        if opts.gradients {
-            gradient::merge_gradient_bands_with_ink(
-                labels,
-                self.rgb,
-                img.width,
-                img.height,
-                self.pal,
-                self.sigma_noise,
-                gradient::bic_lambda(img.width * img.height),
-                opts.deadline,
-            )
-        } else {
-            (Vec::new(), Vec::new())
-        }
+        self.merge_bands_guarded(labels, None)
     }
 
     /// [`Self::merge_bands`] with a veto on which palette entries may share a fill
@@ -519,6 +505,7 @@ impl<'a> LabelStages<'a> {
                 gradient::bic_lambda(img.width * img.height),
                 opts.deadline,
                 same_class,
+                opts.codec_noise.as_deref().is_some_and(|c| c.draft),
             )
         } else {
             (Vec::new(), Vec::new())

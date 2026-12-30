@@ -652,3 +652,51 @@ fn a_contour_along_a_diagonal_is_not_shading() {
         assert!(fills.iter().all(|f| !f.is_gradient()), "{long}: {fills:?}");
     }
 }
+
+/// A strip of hair on white as a JPEG shows it: its edges spread over four pixels, and brightness
+/// that wavers beside them. `shade` is its colour, by row.
+fn hair_in_a_jpeg((w, h): (usize, usize), shade: impl Fn(f32, f32) -> f32) -> Vec<[f32; 3]> {
+    let pixel = |p: usize| {
+        let (x, y) = ((p % w) as f32, (p / w) as f32);
+        let bent = 6.0 * (y / 14.0).sin();
+        let from_edge = (x - 14.0 - bent).min(w as f32 - 15.0 + bent - x);
+        let from_edge = from_edge.min(y - 8.0).min(h as f32 - 9.0 - y);
+        let ripple = 5.0 * (-(from_edge / 5.0).powi(2)).exp() * ((x * 0.8).cos() + (y * 0.8).cos());
+        let t = ((from_edge + 2.0) / 4.0).clamp(0.0, 1.0);
+        let inside = t * t * (3.0 - 2.0 * t);
+        let v = 255.0 + (shade(x, y) - 255.0) * inside + ripple;
+        [v.round().clamp(0.0, 255.0) / 255.0; 3]
+    };
+    (0..w * h).map(pixel).collect()
+}
+
+/// Hair that is lit from above has one gradient, not a light piece and a dark one with a line
+/// between them that the picture has not (the ponytails of
+/// `noto-emoji/emoji_u1f469_1f3fe_200d_1faef_200d_1f469_1f3fd`).
+#[test]
+fn a_shading_in_a_jpeg_is_one_shape() {
+    let (w, h) = (72usize, 110usize);
+    let rgb = hair_in_a_jpeg((w, h), |_, y| {
+        55.0 + 18.0 * (1.0 - (y - 8.0) / 20.0).clamp(0.0, 1.0)
+    });
+    let (drawn, fills) = merged_at(&rgb, w, h, &[55.0 / 255.0, 73.0 / 255.0, 1.0], 2.5 / 255.0);
+    let step = |p: usize| 255.0 * (drawn[p][0] - drawn[p + w][0]).abs();
+    let hair = |p: &usize| (24..48).contains(&(p % w)) && (14..h - 14).contains(&(p / w));
+    let worst = (0..w * h).filter(hair).map(step).fold(0.0, f32::max);
+    assert!(worst < 3.0, "{worst}: {fills:?}");
+}
+
+/// And where the picture has an edge, however faint, the two sides stay two: one gradient for a head
+/// of hair and the ponytail behind it cost less than both, and had no line between them.
+#[test]
+fn a_faint_edge_in_a_jpeg_is_kept() {
+    let (w, h) = (72usize, 110usize);
+    let edge = |y: f32| ((y - 48.0) / 3.0).clamp(0.0, 1.0);
+    let rgb = hair_in_a_jpeg((w, h), |_, y| {
+        let above = 50.0 + 24.0 * ((y - 20.0) / 28.0).clamp(0.0, 1.0);
+        above + (52.0 - above) * edge(y)
+    });
+    let (drawn, fills) = merged_at(&rgb, w, h, &[52.0 / 255.0, 70.0 / 255.0, 1.0], 2.5 / 255.0);
+    let at = |y: usize| 255.0 * drawn[y * w + w / 2][0];
+    assert!(at(46) - at(52) > 14.0, "{} {}: {fills:?}", at(46), at(52));
+}

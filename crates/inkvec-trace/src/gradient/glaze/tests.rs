@@ -36,6 +36,7 @@ fn seen<'a>(rgb: &'a [[f32; 3]], px: &'a [usize], least_ramp: f64) -> Seen<'a> {
         rim: &[],
         rim_weight: 0.0,
         least_ramp,
+        thorough: super::THOROUGH,
     }
 }
 

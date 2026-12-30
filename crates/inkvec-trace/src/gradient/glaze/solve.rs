@@ -24,6 +24,7 @@ use super::super::{FillModel, Interp};
 use super::Glaze;
 use inkvec_core::math::DetMath;
 use rayon::prelude::*;
+use std::ops::Range;
 
 /// Parameters of a layer: centre 2, `L` 3, the ramp's start, colour 3.
 const GLAZE: usize = 9;
@@ -42,7 +43,7 @@ const MAX_STEPS: usize = 20;
 const MIN_GAIN: f64 = 2e-3;
 /// Layers for which every start is solved for along with the rest. After that only the one
 /// that does best by itself is: the systems grow, and it is nearly always the same one.
-const THOROUGH: usize = 2;
+pub(crate) const THOROUGH: usize = 2;
 /// Stops a gradient for several shapes starts with: [`super::super::MAX_MID_STOPS`] and the ends.
 const MOST_STOPS: usize = 4;
 /// Share of its radius a highlight's solid core is first taken for: over a missed patch, and
@@ -143,6 +144,19 @@ impl Solver {
         }
     }
 
+    /// The one colour channel the parameter `i` has a say in, if it is a colour.
+    fn channel(&self, i: usize) -> Option<usize> {
+        let n = self.base();
+        let place = match self.kind {
+            Kind::Given | Kind::Flat => 0,
+            _ => self.kind.place() + self.mids,
+        };
+        if i >= n {
+            return ((i - n) % GLAZE).checked_sub(6);
+        }
+        i.checked_sub(place).map(|c| c % 3)
+    }
+
     /// The colour at a point. With `jac`, its derivatives too: three numbers per parameter.
     fn color(&self, x: f64, y: f64, under: [f64; 3], mut jac: Option<&mut [[f64; 3]]>) -> [f64; 3] {
         let n = self.base();
@@ -206,8 +220,10 @@ impl Solver {
             let to = [q[6] - c[0], q[7] - c[1], q[8] - c[2]];
             if let Some(j) = jac.as_deref_mut() {
                 let (done, own) = j.split_at_mut(n + i * GLAZE);
-                for d in done {
-                    *d = d.map(|v| v * (1.0 - a));
+                if a != 0.0 {
+                    for d in done {
+                        *d = d.map(|v| v * (1.0 - a));
+                    }
                 }
                 let on = u > 0.0 && u < 1.0;
                 let st = if on { rise / (1.0 - from) } else { 0.0 };
@@ -330,6 +346,7 @@ impl Solver {
         let mut rows = vec![0.0_f32; (n + 1) * m];
         let mut weights = vec![0.0_f32; m];
         let mut row = vec![0.0_f32; m];
+        let channel: Vec<Option<usize>> = (0..n).map(|i| self.channel(i)).collect();
         for _ in 0..MAX_STEPS {
             for (i, (&(x, y), c)) in pts.xy.iter().zip(&pts.c).enumerate() {
                 let drawn = self.color(x, y, pts.under(i), Some(&mut jac));
@@ -344,15 +361,20 @@ impl Solver {
                 }
             }
             let (mut h, mut g) = (vec![0.0; n * n], vec![0.0; n]);
+            let on: Vec<Range<usize>> = rows.chunks_exact(m).map(support).collect();
             for i in 0..n {
                 let own = &rows[i * m..(i + 1) * m];
                 for ((o, d), w) in row.iter_mut().zip(own).zip(&weights) {
                     *o = d * w;
                 }
                 for j in 0..=i {
-                    h[i * n + j] = dot(&row, &rows[j * m..(j + 1) * m]);
+                    let apart = matches!((channel[i], channel[j]), (Some(a), Some(b)) if a != b);
+                    let both = on[i].start.max(on[j].start)..on[i].end.min(on[j].end);
+                    if !apart && !both.is_empty() {
+                        h[i * n + j] = dot(&row[both.clone()], &rows[j * m..(j + 1) * m][both]);
+                    }
                 }
-                g[i] = dot(&row, &rows[n * m..]);
+                g[i] = dot(&row[on[i].clone()], &rows[n * m..][on[i].clone()]);
             }
             for i in (self.base()..n).step_by(GLAZE) {
                 bounds[i + 5].1 = self.latest(&self.p[i..i + GLAZE]);
@@ -492,6 +514,19 @@ impl Solver {
             glazes,
         }
     }
+}
+
+/// Where `row` is not zero, in whole blocks of the eight that [`dot`] takes at once: what is left
+/// out adds nothing to any of its sums, so they come out the same to the last bit.
+fn support(row: &[f32]) -> Range<usize> {
+    let zero = |block: &&[f32]| block.iter().all(|v| *v == 0.0);
+    let first = 8 * row.chunks(8).take_while(zero).count();
+    let last = 8 * row.chunks(8).rev().take_while(zero).count();
+    let blocks = 8 * row.len().div_ceil(8);
+    first.min(row.len())
+        ..(blocks - last.min(blocks))
+            .min(row.len())
+            .max(first.min(row.len()))
 }
 
 /// `a · b`, eight sums side by side so that the compiler can keep them in one register.
@@ -796,6 +831,8 @@ pub(crate) struct Seen<'a> {
     pub(crate) rim_weight: f64,
     /// The least width of a layer's ramp, px: what is narrower is an edge.
     pub(crate) least_ramp: f64,
+    /// Layers for which every start is solved for along with the rest.
+    pub(crate) thorough: usize,
 }
 
 /// A base with layers over it for the pixels `seen`. The base starts as whichever of `starts`
@@ -836,7 +873,7 @@ pub(crate) fn solve(
     // One more is not worth looking for where the layers alone would cost as much.
     let pays = |n: usize, best: f64| n <= MAX_GLAZES && layer * (n as f64) < best;
     while pays(s.highlight.len() + 1, best.0) && !late() {
-        let Some(next) = s.with_one_more(&lattice, &pts, seen.rgb, cores) else {
+        let Some(next) = s.with_one_more(&lattice, &pts, seen.rgb, cores, seen.thorough) else {
             break;
         };
         s = next;
@@ -984,6 +1021,7 @@ impl Solver {
         pts: &Points,
         rgb: &[[f32; 3]],
         cores: &[Core],
+        thorough: usize,
     ) -> Option<Solver> {
         let [on_it, around] = lattice.patch(self, rgb)?;
         let mut tries = vec![(true, on_it), (false, around)];
@@ -1012,7 +1050,7 @@ impl Solver {
                 (one.descend(&over), one)
             })
             .collect();
-        if self.highlight.len() >= THOROUGH {
+        if self.highlight.len() >= thorough {
             tries.clear();
         }
         let (_, one) = alone.into_iter().min_by(|a, b| a.0.total_cmp(&b.0))?;

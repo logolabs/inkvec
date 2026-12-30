@@ -487,7 +487,7 @@ def compare_time(rows: dict, margin: float) -> tuple[dict | None, list[str]]:
     for family in sorted(set(fam.values())):
         c, v = judge([k for k in pairs if fam[k] == family], FAMILY_TIME * margin)
         if not v.passed:
-            slow.append(f"{family} {c.rel * 100:+.0f}%")
+            slow.append(f"{family} {c.rel * 100:+.0f}%, upper bound {c.p95 * 100:+.0f}%")
     return judge(list(pairs), margin), slow
 
 

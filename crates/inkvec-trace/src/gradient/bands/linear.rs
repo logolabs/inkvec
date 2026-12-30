@@ -31,6 +31,8 @@ impl Agglomeration<'_> {
         let cheaper: Vec<(usize, FillFit)> = (0..this.members.len())
             .into_par_iter()
             .filter(|&c| this.alive[c] && this.fits[c].model.is_gradient())
+            // Even a perfect fit could not win against one this good.
+            .filter(|&c| this.fits[c].cost - this.fitter.lambda * PARAMS_RADIAL > LINEAR_LIGHT)
             .filter_map(|c| {
                 let (px, id) = ([&this.members[c][..], &[]], c as u32);
                 let fit = this

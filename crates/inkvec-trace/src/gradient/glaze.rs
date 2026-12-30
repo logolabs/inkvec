@@ -2,7 +2,7 @@
 
 mod solve;
 
-pub(crate) use solve::{solve, Core, Over, Seen};
+pub(crate) use solve::{solve, Core, Over, Seen, THOROUGH};
 
 use super::eval::radial_t_rot;
 use crate::color::to_hex;

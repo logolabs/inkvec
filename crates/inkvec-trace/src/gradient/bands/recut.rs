@@ -37,6 +37,10 @@
 //! as it is ([`VERBATIM`]). A fill whose colour changes as fast as an edge does
 //! is an edge that was missed, and is refused ([`FillModel::has_edge`]).
 //!
+//! On a picture that was a JPEG the paint is fitted again until it settles ([`again`]), a gradient
+//! must be worth a shape more than a flat colour, whose rim a codec shades, and a line left out
+//! where the picture has an edge costs what one drawn where it has none does.
+//!
 //! Inspired by: S. Chakraborty et al. (2025), Image Vectorization via Gradient
 //! Reconstruction, Computer Graphics Forum 44(2), doi:10.1111/cgf.70055, whose regions are
 //! also bounded by colour jumps first and given gradients second; one gradient each there.
@@ -51,6 +55,8 @@ use super::*;
 use crate::gradient::eval::FillEval;
 use crate::gradient::glaze;
 use rayon::prelude::*;
+
+mod again;
 
 /// Least colour step of a real edge, in the channel that steps most.
 const WALL_STEP: f32 = 4.0 / 255.0;
@@ -102,6 +108,11 @@ const RIM_WEIGHT: f64 = 0.1;
 const MIN_LOST: usize = 6;
 /// Fits an area is charged for: those of the bases, and what the layers cost beside them.
 const FITS_PER_AREA: u64 = 8;
+/// What a codec leaves on every pixel of a flat colour, nats: an area that misses by less has
+/// nothing to paint. Flat logos miss by 0.02 to 0.07, shaded hair and skin by about 1.
+const NOISE_MISS: f64 = 0.1;
+/// Least length of a seam without its rim for that to speak for the whole, px.
+const RIMLESS: u32 = 8;
 
 /// One smooth area.
 struct Area<'a> {
@@ -123,12 +134,21 @@ struct Area<'a> {
     deadline: Option<inkvec_core::clock::Instant>,
 }
 
-/// A fill and the pixels it was found on.
+/// A fill and the pixels it is for.
 #[derive(Clone)]
 struct Paint {
     model: FillModel,
     /// Ascending.
     at: Vec<usize>,
+    /// The evidence it was found on, ascending; empty if that is not known.
+    on: Vec<usize>,
+}
+
+impl Paint {
+    fn new(model: FillModel, at: Vec<usize>) -> Self {
+        let on = Vec::new();
+        Self { model, at, on }
+    }
 }
 
 /// A region of the new paint.
@@ -174,7 +194,8 @@ pub(super) fn recut(m: &mut Agglomeration) {
     }
 }
 
-/// The areas whose fills miss by more than one more shape would cost. Most do not, and this
+/// The areas whose fills miss by more than one more shape would cost, with the false lines between
+/// them where a codec blurs what they miss. Most do not, and this
 /// reads their pixels once, where [`Area`] marks up the whole image.
 fn missed_areas(m: &Agglomeration, mut areas: Vec<Vec<usize>>) -> Vec<Vec<usize>> {
     let f = &m.fitter;
@@ -192,7 +213,12 @@ fn missed_areas(m: &Agglomeration, mut areas: Vec<Vec<usize>>) -> Vec<Vec<usize>
                 let seen = m.members[c].iter().filter(|&&p| f.is_evidence(p, inside));
                 seen.map(|&p| f.misfit(&eval, p)).sum::<f64>()
             });
-            missed.sum::<f64>() >= m.shape_price()
+            let mut missed = missed.sum::<f64>();
+            if f.damaged() && area.len() > 1 {
+                let all = area.iter().flat_map(|&c| m.members[c].iter().copied());
+                missed += FALSE_LINE * false_lines(m, &m.evals(area), all, inside);
+            }
+            missed >= m.shape_price()
         })
         .collect();
     let mut keep = missed.iter();
@@ -209,24 +235,43 @@ fn missed_areas(m: &Agglomeration, mut areas: Vec<Vec<usize>>) -> Vec<Vec<usize>
 /// by the size of the steps alone no two strips belonged together. In a shape a few pixels thick
 /// every pixel is beside an edge, and equal steps are what tells a ramp
 /// ([`UnionFitter::steps_of_a_ramp`]).
+///
+/// A codec smears the outline of a shape, and the smear has a colour some highlight on it has, too:
+/// the highlight came with a rim all around the shape, and nine tenths of its seam with the rest
+/// were rim. So on a picture that was a JPEG a seam is also smooth if it is where both sides are
+/// three pixels thick, for [`RIMLESS`] pixels at least.
 fn smooth_areas(m: &Agglomeration) -> Vec<Vec<usize>> {
     let (w, rgb) = (m.fitter.w, m.fitter.rgb);
     let steep = |p: usize, q: usize| m.fitter.beside_edge(p) || m.fitter.beside_edge(q);
-    // Per pair of components, the lower first: the pixel pairs of their seam that are calm.
-    let mut calm: HashMap<(u32, u32), u32> = HashMap::new();
+    // Whether `p` and the two pixels on its side of a neighbour `q` are of one component.
+    let thick = |p: usize, q: usize| {
+        let by = p as isize - q as isize;
+        let row = by.abs() == 1;
+        (1..=2).all(|k| {
+            let at = p.checked_add_signed(k * by);
+            at.is_some_and(|at| m.group.get(at) == Some(&m.group[p]) && (!row || at / w == p / w))
+        })
+    };
+    // Per pair of components, the lower first: the pixel pairs of their seam that are calm, and of
+    // those between two sides that are no mere rim, how many are calm, and how many there are.
+    let mut calm: HashMap<(u32, u32), [u32; 3]> = HashMap::new();
     let counted = if m.inner_blends { m.group.len() } else { 0 };
     for p in 0..counted {
         let right = (p % w + 1 < w).then_some(p + 1);
         let below = (p + w < m.group.len()).then_some(p + w);
         for q in [right, below].into_iter().flatten() {
             let (a, b) = (m.group[p], m.group[q]);
-            if a != b
-                && (regions::smooth_step(rgb[p], rgb[q])
-                    || !steep(p, q)
-                    || m.fitter.steps_of_a_ramp(p, q))
-            {
-                *calm.entry((a.min(b), a.max(b))).or_insert(0) += 1;
+            if a == b {
+                continue;
             }
+            let is_calm = regions::smooth_step(rgb[p], rgb[q])
+                || !steep(p, q)
+                || m.fitter.steps_of_a_ramp(p, q);
+            let is_thick = m.fitter.damaged() && thick(p, q) && thick(q, p);
+            let seam = calm.entry((a.min(b), a.max(b))).or_default();
+            seam[0] += u32::from(is_calm);
+            seam[1] += u32::from(is_calm && is_thick);
+            seam[2] += u32::from(is_thick);
         }
     }
     let n = m.members.len();
@@ -244,8 +289,10 @@ fn smooth_areas(m: &Agglomeration) -> Vec<Vec<usize>> {
                 // A speck shares little with anything, and is rarely one of the artist's.
                 let speck = m.members[b as usize].len() < 2 * MIN_GRADIENT_PIXELS;
                 let pair = ((a as u32).min(b), (a as u32).max(b));
+                let [all, calm, thick] = calm.get(&pair).copied().unwrap_or_default();
                 let smooth = (speck || shared >= MIN_SHARED_BOUNDARY)
-                    && regions::mostly_calm(calm.get(&pair).copied().unwrap_or(0), shared);
+                    && (regions::mostly_calm(all, shared)
+                        || thick >= RIMLESS && regions::mostly_calm(calm, thick));
                 if smooth && !std::mem::replace(&mut seen[b as usize], true) {
                     area.push(b as usize);
                 }
@@ -262,24 +309,23 @@ fn repaint(m: &Agglomeration, comps: &[usize]) -> Option<Vec<Piece>> {
     let mut area = Area::of(m, comps);
     let flats = area.flats(m, comps);
     let (lambda, shape) = (m.fitter.lambda, m.shape_price());
-    let price = |fill: &FillModel| {
-        let shapes = 1.0 + fill.glazes().len() as f64;
-        lambda * fill.params() + shape * shapes
-    };
-    let old: HashMap<u32, FillEval> = comps
-        .iter()
-        .map(|&c| (c as u32, m.fits[c].model.eval()))
-        .collect();
+    let price = |fill: &FillModel| lambda * fill.params() + shape * m.fitter.shapes(fill);
+    let old = m.evals(comps);
     let missed: f64 = area
         .seen()
         .map(|p| m.fitter.misfit(&old[&m.group[p]], p))
         .sum();
-    if missed < shape {
+    let lines = FALSE_LINE * false_lines(m, &old, area.all.iter().copied(), |p| area.inside[p]);
+    let damaged = m.fitter.damaged();
+    let least = if damaged {
+        shape.max(NOISE_MISS * area.seen().count() as f64) - lines
+    } else {
+        shape
+    };
+    if missed < least {
         return None;
     }
-    let old_cost = missed
-        + comps.iter().map(|&c| price(&m.fits[c].model)).sum::<f64>()
-        + FALSE_LINE * area.false_lines(m, &old);
+    let old_cost = missed + comps.iter().map(|&c| price(&m.fits[c].model)).sum::<f64>() + lines;
 
     // Every part takes a fill, and none is cheaper than a flat colour that misses nothing.
     let most = (old_cost / price(&FillModel::Flat([0.0; 3]))).ceil() as usize;
@@ -290,7 +336,10 @@ fn repaint(m: &Agglomeration, comps: &[usize]) -> Option<Vec<Piece>> {
             .map(|p| m.fitter.misfit(&evals[to[p] as usize], p))
             .sum();
         drop(evals);
-        let cost = left + paints.iter().map(|p| price(&p.model)).sum::<f64>();
+        let mut cost = left + paints.iter().map(|p| price(&p.model)).sum::<f64>();
+        if damaged {
+            cost += FALSE_LINE * area.lost_edges(&m.group, &paints, &to);
+        }
         if m.mergedbg {
             eprintln!(
                 "  recut {} components, {} px: cost {old_cost:.0} -> {cost:.0} with {} fills, {} layers",
@@ -307,6 +356,39 @@ fn repaint(m: &Agglomeration, comps: &[usize]) -> Option<Vec<Piece>> {
     None
 }
 
+/// How much outline the fills `old` draw through smooth shading, px: the pairs of the pixels `all`
+/// that lie on two of them, where these differ by a visible step and the picture does not.
+fn false_lines(
+    m: &Agglomeration,
+    old: &HashMap<u32, FillEval>,
+    all: impl Iterator<Item = usize>,
+    inside: impl Fn(usize) -> bool,
+) -> f64 {
+    let f = &m.fitter;
+    let at = |fill: &FillEval, p: usize| fill.color_at((p % f.w) as f64, (p / f.w) as f64);
+    let mut lines = 0u32;
+    for p in all {
+        for q in around(p, f.w, f.h).filter(|&q| q > p && inside(q)) {
+            if m.group[p] == m.group[q] || !regions::smooth_step(f.rgb[p], f.rgb[q]) {
+                continue;
+            }
+            let (a, b) = (&old[&m.group[p]], &old[&m.group[q]]);
+            let (a, b) = (at(a, p), at(b, p));
+            // On a picture that was a JPEG a faint edge is worth keeping too: what is false is how
+            // much more the fills step than the picture does.
+            let own = |k: usize| {
+                if f.damaged() {
+                    f.rgb[p][k] - f.rgb[q][k]
+                } else {
+                    0.0
+                }
+            };
+            lines += u32::from((0..3).any(|k| (a[k] - b[k] - own(k)).abs() > FALSE_STEP));
+        }
+    }
+    f64::from(lines)
+}
+
 /// How far a fill is from a pixel.
 pub(super) struct Miss {
     /// Its term in the χ², what no one sees forgiven ([`FORGIVEN`]).
@@ -321,9 +403,27 @@ impl Agglomeration<'_> {
         let f = &self.fitter;
         f.lambda * REGION_PARAMS + SHAPE_PRICE * (f.w * f.h) as f64
     }
+
+    /// The fills of `comps`, by component.
+    fn evals(&self, comps: &[usize]) -> HashMap<u32, FillEval<'_>> {
+        let eval = |&c: &usize| (c as u32, self.fits[c].model.eval());
+        comps.iter().map(eval).collect()
+    }
 }
 
 impl UnionFitter<'_> {
+    /// Whether the picture was through a codec.
+    pub(super) fn damaged(&self) -> bool {
+        !self.spoilt.is_empty()
+    }
+
+    /// How many shapes a region of this fill is charged as: itself and its layers, and where a codec
+    /// may have shaded it, its gradient.
+    fn shapes(&self, fill: &FillModel) -> f64 {
+        let shaded = self.damaged() && fill.is_gradient();
+        1.0 + fill.glazes().len() as f64 + f64::from(u8::from(shaded))
+    }
+
     /// Whether pixel `p` is evidence for the fills of an area, `inside` being its pixels:
     /// interior to it, and no blend with a colour outside it.
     pub(super) fn is_evidence(&self, p: usize, inside: impl Fn(usize) -> bool) -> bool {
@@ -474,8 +574,8 @@ impl<'a> Area<'a> {
 
     /// One fill for `px` (ascending): a base with see-through layers over it. The base starts
     /// as the best gradient of them all, as the flat colour most of them have, and as the best
-    /// gradient of those that are not flat.
-    fn glaze(&self, px: &[usize], flats: &[Paint]) -> FillFit {
+    /// gradient of those that are not flat. `thorough`: [`glaze::Seen::thorough`].
+    fn glaze(&self, px: &[usize], flats: &[Paint], thorough: usize) -> FillFit {
         let place = |p: usize| ((p % self.fitter.w) as f64, (p / self.fitter.w) as f64);
         let mut cores: Vec<(usize, glaze::Core)> = Vec::new();
         let mut flat = vec![false; px.len()];
@@ -562,6 +662,7 @@ impl<'a> Area<'a> {
             rim_weight: RIM_WEIGHT,
             // Just past what is refused, for the rounding.
             least_ramp: narrowest.1 * 1.000_001,
+            thorough,
         };
         let least = layer + self.fitter.lambda * Glaze::LEAST_PARAMS;
         self.priced(glaze::solve(&seen, &starts, &cores, cost, least, late), px)
@@ -625,7 +726,13 @@ impl<'a> Area<'a> {
         let mut parts = self.parts(&open);
         parts.retain(|p| p.len() >= 2 * MIN_GRADIENT_PIXELS);
         if parts.len() >= most {
-            return None;
+            // Specks between the edges a codec blurred: what is a shape is found again below.
+            if !self.fitter.damaged() || most < 2 {
+                return None;
+            }
+            parts.sort_by_key(|p| std::cmp::Reverse(p.len()));
+            parts.truncate(most - 1);
+            parts.sort_by_key(|p| p[0]);
         }
         let paints: Vec<Paint> = parts
             .into_par_iter()
@@ -634,15 +741,20 @@ impl<'a> Area<'a> {
                 let fit = if seen.len() < MIN_GRADIENT_PIXELS {
                     self.fit(&at)
                 } else {
-                    self.glaze(&seen, flats)
+                    self.glaze(&seen, flats, glaze::THOROUGH)
                 };
                 Paint {
                     model: fit.model,
                     at,
+                    on: seen,
                 }
             })
             .collect();
-        let to = self.place(&paints)?;
+        let mut to = self.place(&paints)?;
+        let mut paints = paints;
+        if self.fitter.damaged() {
+            (paints, to) = self.settled(paints, to, flats);
+        }
         let lost = self.missing(m, old, &paints, &to);
         if lost.is_empty() {
             return Some(vec![(paints, to)]);
@@ -683,7 +795,6 @@ impl<'a> Area<'a> {
     /// The paint of every pixel: a part's own; beside an edge, whichever of the paints
     /// around fits it best, ring by ring.
     fn place(&self, paints: &[Paint]) -> Option<Vec<u32>> {
-        let (w, h) = (self.fitter.w, self.fitter.h);
         let evals: Vec<FillEval> = paints.iter().map(|p| p.model.eval()).collect();
         let mut to = vec![u32::MAX; self.inside.len()];
         for (k, paint) in paints.iter().enumerate() {
@@ -691,47 +802,71 @@ impl<'a> Area<'a> {
                 to[p] = k as u32;
             }
         }
-        let mut left: Vec<usize> = self
-            .all
-            .iter()
-            .copied()
-            .filter(|&p| to[p] == u32::MAX)
+        let all = self.all.iter().copied();
+        let whole = self.grow(&evals, &mut to, all.filter(|&p| self.inside[p]));
+        self.gather(&evals, &mut to, self.price);
+        whole.then_some(to)
+    }
+
+    /// Give those of the pixels `at` that have no paint yet the one within [`EDGE_REACH`] that
+    /// comes closest, from where there is one on inwards. Whether all have one then.
+    fn grow(&self, evals: &[FillEval], to: &mut [u32], at: impl Iterator<Item = usize>) -> bool {
+        let (w, h) = (self.fitter.w, self.fitter.h);
+        let open = |to: &[u32], p: usize| self.inside[p] && to[p] == u32::MAX;
+        let near = |p: usize| {
+            let (x, y) = (p % w, p / w);
+            let across = x.saturating_sub(EDGE_REACH)..(x + EDGE_REACH + 1).min(w);
+            let down = y.saturating_sub(EDGE_REACH)..(y + EDGE_REACH + 1).min(h);
+            down.flat_map(move |v| across.clone().map(move |u| v * w + u))
+        };
+        let at: Vec<usize> = at.filter(|&p| to[p] == u32::MAX).collect();
+        let mut left = at.len();
+        // Those with a paint in reach, ring by ring.
+        let mut ring: Vec<usize> = at
+            .into_iter()
+            .filter(|&p| near(p).any(|q| self.inside[q] && to[q] != u32::MAX))
             .collect();
-        loop {
-            let found: Vec<(usize, u32)> = left
+        while !ring.is_empty() {
+            let found: Vec<u32> = ring
                 .par_iter()
-                .filter_map(|&p| {
-                    let (x, y) = (p % w, p / w);
-                    let mut best: Option<(f64, u32)> = None;
-                    for v in y.saturating_sub(EDGE_REACH)..(y + EDGE_REACH + 1).min(h) {
-                        for u in x.saturating_sub(EDGE_REACH)..(x + EDGE_REACH + 1).min(w) {
-                            let k = to[v * w + u];
-                            if !self.inside[v * w + u]
-                                || k == u32::MAX
-                                || best.is_some_and(|b| b.1 == k)
-                            {
-                                continue;
-                            }
-                            let off = self.miss(&evals[k as usize], p).most;
-                            if best.is_none_or(|b| off < b.0 || (off == b.0 && k < b.1)) {
-                                best = Some((off, k));
-                            }
+                .with_min_len(256)
+                .map(|&p| {
+                    let mut around: Vec<u32> = Vec::with_capacity(4);
+                    for q in near(p) {
+                        if self.inside[q] && to[q] != u32::MAX && !around.contains(&to[q]) {
+                            around.push(to[q]);
                         }
                     }
-                    best.map(|b| (p, b.1))
+                    let off = |k: u32| self.miss(&evals[k as usize], p).most;
+                    let best = match around[..] {
+                        [only] => Some((0.0, only)),
+                        _ => (around.iter().map(|&k| (off(k), k)))
+                            .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1))),
+                    };
+                    best.map_or(u32::MAX, |b| b.1)
                 })
                 .collect();
-            if found.is_empty() {
-                break;
-            }
-            for (p, k) in found {
+            left -= ring.len();
+            for (&p, k) in ring.iter().zip(found) {
                 to[p] = k;
             }
-            left.retain(|&p| to[p] == u32::MAX);
+            let mut next: Vec<usize> = ring
+                .iter()
+                .flat_map(|&p| near(p))
+                .filter(|&q| open(to, q))
+                .collect();
+            next.sort_unstable();
+            next.dedup();
+            ring = next;
         }
-        // What came loose from its part goes to the paint around that fits it best, unless a
-        // shape of its own is cheaper.
-        let mut found: Vec<Vec<usize>> = vec![Vec::new(); paints.len()];
+        left == 0
+    }
+
+    /// Give what came loose from its part to the paint around that fits it best, unless a shape
+    /// of its own, for `price`, is cheaper.
+    fn gather(&self, evals: &[FillEval], to: &mut [u32], price: f64) {
+        let (w, h) = (self.fitter.w, self.fitter.h);
+        let mut found: Vec<Vec<usize>> = vec![Vec::new(); evals.len()];
         for &p in &self.all {
             if let Some(px) = found.get_mut(to[p] as usize) {
                 px.push(p);
@@ -754,7 +889,7 @@ impl<'a> Area<'a> {
                         .map(|&p| 0.5 * self.miss(&evals[j as usize], p).chi2)
                         .sum()
                 };
-                let own = off(k as u32) + self.price;
+                let own = off(k as u32) + price;
                 let best = near
                     .iter()
                     .map(|&j| (off(j), j))
@@ -764,7 +899,6 @@ impl<'a> Area<'a> {
                 }
             }
         }
-        left.is_empty().then_some(to)
     }
 
     /// Whether `p` is a blend of two of the paints around it: a pixel of an edge.
@@ -841,33 +975,11 @@ impl<'a> Area<'a> {
             let best = fits.into_iter().min_by(|a, b| a.cost.total_cmp(&b.cost));
             if let Some(fit) = best {
                 if fit.cost + self.price < 0.5 * was {
-                    out.push(Paint {
-                        model: fit.model,
-                        at,
-                    });
+                    out.push(Paint::new(fit.model, at));
                 }
             }
         }
         out
-    }
-
-    /// How much outline the fills `old` draw through smooth shading, px: the pixel pairs that lie on
-    /// two of them, where these differ by a visible step and the picture does not.
-    fn false_lines(&self, m: &Agglomeration, old: &HashMap<u32, FillEval>) -> f64 {
-        let f = self.fitter;
-        let at = |fill: &FillEval, p: usize| fill.color_at((p % f.w) as f64, (p / f.w) as f64);
-        let mut lines = 0u32;
-        for &p in &self.all {
-            for q in around(p, f.w, f.h).filter(|&q| q > p && self.inside[q]) {
-                if m.group[p] == m.group[q] || !regions::smooth_step(f.rgb[p], f.rgb[q]) {
-                    continue;
-                }
-                let (a, b) = (&old[&m.group[p]], &old[&m.group[q]]);
-                let (a, b) = (at(a, p), at(b, p));
-                lines += u32::from((0..3).any(|k| (a[k] - b[k]).abs() > FALSE_STEP));
-            }
-        }
-        f64::from(lines)
     }
 
     /// Whether most of the border of `at` (ascending) with the rest of the area is a step in the
@@ -1025,10 +1137,7 @@ impl<'a> Area<'a> {
                 && 10 * within(FLAT_MISFIT) >= 7 * off.len()
                 && 2 * within(1.02 * QUANT_HALF_STEP) >= off.len()
             {
-                flats.push(Paint {
-                    model: m.fits[c].model.clone(),
-                    at: Vec::new(),
-                });
+                flats.push(Paint::new(m.fits[c].model.clone(), Vec::new()));
             }
         }
         let evals: Vec<FillEval> = flats.iter().map(|f| f.model.eval()).collect();

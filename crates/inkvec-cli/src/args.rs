@@ -591,7 +591,8 @@ SUPER-RESOLUTION PRE-PASS:
     artist's to 6.8x. On CLEAN input it is three times worse than not using it,
     which is why `auto` measures before deciding.
 
-        --lossy <mode>      auto  on for a JPEG or lossy WebP, and for noise (default)
+        --lossy <mode>      auto  on for a JPEG or lossy WebP, and for noise, which
+                                  is averaged away first (default)
                             on    the source was compressed, whatever the file says
                             off   trust the pixels
         --sr <mode>         off   never (default)

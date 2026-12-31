@@ -91,6 +91,7 @@ mod fine;
 // Stages the colour entry points share; see the module docs.
 mod front_end;
 pub mod gradient;
+pub mod grain;
 #[cfg(feature = "research")]
 pub mod ink_ideas;
 mod load;

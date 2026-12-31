@@ -82,7 +82,7 @@ No name from an unmerged research branch is listed: only what the code in this t
 | `INKVEC_DIAG` | text | off | crates/inkvec-trace/src/diag.rs:55 | bench/degraded_eval.py, docs/TRAZOR_REVIEW.md, docs/algorithm/01-intake.md, docs/algorithm/04-regions.md, docs/algorithm/05-gradients.md, docs/algorithm/08-boundary-solve.md, docs/algorithm/14-fast-mode.md, docs/algorithm/constants.md | `1`/any: diagnostics as text on stderr, `json`: as JSON lines. |
 | `INKVEC_DPDBG` | flag | off | crates/inkvec-fit/src/multimodel.rs:135 | docs/algorithm/11-fitting.md | multimodel dynamic-program decisions. |
 | `INKVEC_DUMP_CONTOUR` | path | unset | crates/inkvec-trace/src/planar.rs:582 | docs/algorithm/07-subpixel.md, docs/algorithm/14-fast-mode.md | appends refined boundary points and sigmas. |
-| `INKVEC_DUMP_LABELS` | path | unset | crates/inkvec-trace/src/lib.rs:593 | docs/algorithm/04-regions.md | writes the label image as PPM. |
+| `INKVEC_DUMP_LABELS` | path | unset | crates/inkvec-trace/src/lib.rs:594 | docs/algorithm/04-regions.md | writes the label image as PPM. |
 | `INKVEC_DUMP_MAP` | path | unset | crates/inkvec-cli/src/pipeline.rs:645 | nothing | writes the planar map (neural label generation). |
 | `INKVEC_EDIT_DEBUG` | flag | off | crates/inkvec-cli/src/editable.rs:908, crates/inkvec-cli/src/editable/junctions.rs:196 | nothing | editability mirror pass, and the joins at junctions. |
 | `INKVEC_EDIT_PRICE` | text | the counted prices | crates/inkvec-cli/src/editable/price.rs:117 | nothing | `off` takes editability snaps as they come instead of by their price. |
@@ -96,13 +96,13 @@ No name from an unmerged research branch is listed: only what the code in this t
 | `INKVEC_HARMONIZE_TOL` | number | `HARMONIZE_TOL` | crates/inkvec-cli/src/harmonize.rs:97 | CHANGELOG.md, bench/perceptual_probe.py | shape-harmonize tolerance; bench/perceptual_probe.py sets 1000 to disable it. |
 | `INKVEC_JDBG` | flag | off | crates/inkvec-trace/src/planar/junctions.rs:63 | CHANGELOG.md, docs/algorithm/07-subpixel.md | junction end-tangent fits (was `JDBG`, renamed to the prefix). |
 | `INKVEC_MERGEDBG` | flag | off | crates/inkvec-trace/src/gradient/bands.rs:486 | docs/algorithm/05-gradients.md | band-merge trace. |
-| `INKVEC_NATIVE_ALPHA` | switch | on | crates/inkvec-cli/src/args.rs:264, crates/inkvec-cli/src/args.rs:839, crates/inkvec/tests/api.rs:211 | CHANGELOG.md, bindings/openapi.json, bindings/options.schema.json, crates/inkvec-py/README.md, crates/inkvec-py/python/inkvec/__init__.pyi, crates/inkvec-py/tests/test_inkvec.py, crates/inkvec-server/README.md, crates/inkvec/README.md, docs/BINDINGS.md, docs/algorithm/01-intake.md, packages/dotnet/README.md, packages/dotnet/src/LogoLabs.Inkvec/InkvecOptions.generated.cs, packages/go/README.md, packages/go/options_generated.go, packages/java/README.md, packages/java/src/main/java/com/logolabs/inkvec/InkvecOptions.java, packages/npm/README.md, packages/npm/src/options.generated.ts, packages/php/README.md, packages/swift/README.md, packages/swift/Sources/Inkvec/InkvecOptions.generated.swift, studio/core/src/options.rs | `0` makes the CLI default `--no-native-alpha` (CHANGELOG 0.1.4; docs/BINDINGS.md). |
+| `INKVEC_NATIVE_ALPHA` | switch | on | crates/inkvec-cli/src/args.rs:264, crates/inkvec-cli/src/args.rs:840, crates/inkvec/tests/api.rs:211 | CHANGELOG.md, bindings/openapi.json, bindings/options.schema.json, crates/inkvec-py/README.md, crates/inkvec-py/python/inkvec/__init__.pyi, crates/inkvec-py/tests/test_inkvec.py, crates/inkvec-server/README.md, crates/inkvec/README.md, docs/BINDINGS.md, docs/algorithm/01-intake.md, packages/dotnet/README.md, packages/dotnet/src/LogoLabs.Inkvec/InkvecOptions.generated.cs, packages/go/README.md, packages/go/options_generated.go, packages/java/README.md, packages/java/src/main/java/com/logolabs/inkvec/InkvecOptions.java, packages/npm/README.md, packages/npm/src/options.generated.ts, packages/php/README.md, packages/swift/README.md, packages/swift/Sources/Inkvec/InkvecOptions.generated.swift, studio/core/src/options.rs | `0` makes the CLI default `--no-native-alpha` (CHANGELOG 0.1.4; docs/BINDINGS.md). |
 | `INKVEC_NOISE_FOLD` | flag | off | crates/inkvec-trace/src/evidence.rs:955 | nothing | how the noise estimate treats folded evidence. |
-| `INKVEC_NO_ABSORB` | flag | off | crates/inkvec-trace/src/lib.rs:562, crates/inkvec-trace/src/native.rs:1045 | CHANGELOG.md, bench/ablate.py, docs/algorithm/04-regions.md, tools/quality_audit/REPORT-2026-09-26.md | skips blend-sliver absorption. bench/ablate.py. |
-| `INKVEC_NO_CARVE` | flag | off | crates/inkvec-trace/src/lib.rs:672, crates/inkvec-trace/src/lib.rs:949, crates/inkvec-trace/src/native.rs:1073 | CHANGELOG.md, bench/ablate.py, docs/BINDINGS.md, docs/algorithm/05-gradients.md, tools/quality_audit/REPORT-2026-09-26.md | skips residual carving. bench/ablate.py. |
+| `INKVEC_NO_ABSORB` | flag | off | crates/inkvec-trace/src/lib.rs:563, crates/inkvec-trace/src/native.rs:1045 | CHANGELOG.md, bench/ablate.py, docs/algorithm/04-regions.md, tools/quality_audit/REPORT-2026-09-26.md | skips blend-sliver absorption. bench/ablate.py. |
+| `INKVEC_NO_CARVE` | flag | off | crates/inkvec-trace/src/lib.rs:673, crates/inkvec-trace/src/lib.rs:950, crates/inkvec-trace/src/native.rs:1073 | CHANGELOG.md, bench/ablate.py, docs/BINDINGS.md, docs/algorithm/05-gradients.md, tools/quality_audit/REPORT-2026-09-26.md | skips residual carving. bench/ablate.py. |
 | `INKVEC_NO_TAPER` | flag | off | crates/inkvec-trace/src/planar/junctions.rs:491 | CHANGELOG.md, bench/ablate.py, docs/algorithm/07-subpixel.md, tools/quality_audit/REPORT-2026-09-26.md | skips taper junction placement. bench/ablate.py. |
 | `INKVEC_PAINT_ORDER` | switch | on | crates/inkvec-cli/src/emit/completion.rs | docs/algorithm/13-emit.md | `0` keeps the paint order the faces come in, instead of the one that completes them cheapest. |
-| `INKVEC_PALDBG` | flag | off | crates/inkvec-trace/src/color/mdl.rs:139, crates/inkvec-trace/src/color/reference_tests.rs:441, crates/inkvec-trace/src/lib.rs:402 (+2) | docs/algorithm/02-coverage.md, docs/algorithm/03-palette.md, tools/quality_audit/REPORT-2026-09-26.md | palette accept/reject trace. |
+| `INKVEC_PALDBG` | flag | off | crates/inkvec-trace/src/color/mdl.rs:139, crates/inkvec-trace/src/color/reference_tests.rs:441, crates/inkvec-trace/src/lib.rs:403 (+2) | docs/algorithm/02-coverage.md, docs/algorithm/03-palette.md, tools/quality_audit/REPORT-2026-09-26.md | palette accept/reject trace. |
 | `INKVEC_PIECES` | switch | on | crates/inkvec-trace/src/boundary_opt/refit/pieces.rs:484 | docs/algorithm/16-refit.md | `0` keeps the refitted drawing's pieces as they are (Quality only). |
 | `INKVEC_REFINEDBG` | flag | off | crates/inkvec-trace/src/centerline.rs:959 | nothing | centerline stroke refinement. |
 | `INKVEC_REFIT` | switch | on | crates/inkvec-trace/src/boundary_opt/refit.rs:62 | docs/algorithm/16-refit.md | `0` skips the refit of the finished drawing to the pixels (Quality only). |
@@ -136,12 +136,12 @@ No name from an unmerged research branch is listed: only what the code in this t
 | `INKVEC_FREE_CUBIC` | flag | off | crates/inkvec-fit/src/candidates.rs:85 | crates/inkvec-fit/Cargo.toml, docs/algorithm/11-fitting.md | free-tangent cubic candidate (does not pay; see candidates.rs). |
 | `INKVEC_G1` | flag | off | crates/inkvec-fit/src/multimodel.rs:270 | crates/inkvec-fit/Cargo.toml, docs/algorithm/11-fitting.md, docs/algorithm/13-emit.md, tools/quality_audit/REPORT-2026-09-26.md | `merge::snap_smooth_joins`. |
 | `INKVEC_G1DBG` | flag | off | crates/inkvec-fit/src/merge/snap.rs:250 | docs/algorithm/11-fitting.md | snap_smooth_joins trace. |
-| `INKVEC_INK_IDEA` | text | unset | crates/inkvec-trace/src/lib.rs:519 | crates/inkvec-trace/Cargo.toml | one of five ink-grouping rules (`ink_ideas`, already research-only). |
+| `INKVEC_INK_IDEA` | text | unset | crates/inkvec-trace/src/lib.rs:520 | crates/inkvec-trace/Cargo.toml | one of five ink-grouping rules (`ink_ideas`, already research-only). |
 | `INKVEC_INK_KAPPA` | number | `KAPPA_DEFAULT` | crates/inkvec-trace/src/ink_ideas.rs:407, crates/inkvec-trace/src/ink_ideas.rs:499 | nothing | ink_ideas rules 1-2. |
 | `INKVEC_INK_MAX_MERGES` | number | 400000 | crates/inkvec-trace/src/ink_ideas.rs:552 | nothing | ink_ideas rule 3. |
 | `INKVEC_INK_PLANE` | switch | on | crates/inkvec-trace/src/ink_ideas.rs:122 | nothing | ink_ideas plane residuals. |
 | `INKVEC_INK_TINT_MAX` | number | 3.0 | crates/inkvec-trace/src/ink_ideas.rs:224 | nothing | ink_ideas tint cap. |
-| `INKVEC_LOSSY_KEEP_NOISE` | flag | off | crates/inkvec-trace/src/lib.rs:439 | nothing | keep the pre-regularisation noise estimate. |
+| `INKVEC_LOSSY_KEEP_NOISE` | flag | off | crates/inkvec-trace/src/lib.rs:440 | nothing | keep the pre-regularisation noise estimate. |
 | `INKVEC_LOSSY_REGULARIZE` | flag | off | crates/inkvec-trace/src/lib.rs:1220 | crates/inkvec-trace/Cargo.toml, docs/algorithm/05-gradients.md | re-label a lossy intake (`regularize::labels`). |
 | `INKVEC_MERGE_COMMON_PIXELS` | flag | off | crates/inkvec-trace/src/gradient/bands.rs:490 | crates/inkvec-trace/Cargo.toml, docs/algorithm/05-gradients.md | band merge priced on common pixels. |
 | `INKVEC_MERGE_DE00` | number | unset | crates/inkvec-trace/src/color/mdl.rs:142, crates/inkvec-trace/src/color/reference_tests.rs:444 | crates/inkvec-trace/Cargo.toml, docs/algorithm/03-palette.md, tools/quality_audit/REPORT-2026-09-26.md | perceptual (dE00) ink merge radius. |
@@ -186,16 +186,16 @@ No name from an unmerged research branch is listed: only what the code in this t
 | `INKVEC_NO_ELLIPSE` | flag | off | was crates/inkvec-fit/src/candidates.rs:35 | nothing | ellipse candidate ablation, undocumented. |
 | `INKVEC_NO_FADES` | flag | off | was crates/inkvec-trace/src/native.rs:1649 | nothing | native fade-merge ablation, undocumented. |
 | `INKVEC_NO_INK_ESCAPE` | flag | off | was crates/inkvec-trace/src/color.rs:1059 | docs/algorithm/03-palette.md | palette MDL-escape ablation. |
-| `INKVEC_NO_MEASURED_SIGMA` | flag | off | was crates/inkvec-trace/src/lib.rs:550, crates/inkvec-trace/src/native.rs:1592 | nothing | ablation, undocumented. |
+| `INKVEC_NO_MEASURED_SIGMA` | flag | off | was crates/inkvec-trace/src/lib.rs:551, crates/inkvec-trace/src/native.rs:1592 | nothing | ablation, undocumented. |
 | `INKVEC_NO_PRIMITIVE` | flag | off | was crates/inkvec-cli/src/pipeline.rs:666 | nothing | primitive-path ablation (30.5 % of the ratio; the number is kept in the comment). |
 | `INKVEC_PARAMS_CUBIC` | number | 6.0 | was crates/inkvec-fit/src/cost.rs:56 | CHANGELOG.md | superseded by `--bezier-cost` (CHANGELOG 0.2.0 said the variable still worked). |
 | `INKVEC_RAMP_STEP` | number | 15.0 | was crates/inkvec-trace/src/gradient/regions.rs:16 | nothing | now `gradient::regions::RAMP_STEP_DE00`. |
-| `INKVEC_RINGING` | number | `SOFT_RINGING(_LARGE)` | was crates/inkvec-trace/src/lib.rs:439 | nothing | soft-intake ringing gate; constant. |
+| `INKVEC_RINGING` | number | `SOFT_RINGING(_LARGE)` | was crates/inkvec-trace/src/lib.rs:440 | nothing | soft-intake ringing gate; constant. |
 | `INKVEC_SAME_INK_DE00` | number | 1.5 / 5.0 (soft) | was crates/inkvec-trace/src/color.rs:1051 | docs/algorithm/02-coverage.md, docs/algorithm/03-palette.md | the soft-intake gate chooses. |
-| `INKVEC_SIGMA_CAP` | number | `MEASURED_SIGMA_CAP` | was crates/inkvec-trace/src/lib.rs:560 | nothing | measured-noise cap; constant. |
+| `INKVEC_SIGMA_CAP` | number | `MEASURED_SIGMA_CAP` | was crates/inkvec-trace/src/lib.rs:561 | nothing | measured-noise cap; constant. |
 | `INKVEC_SIGMA_FLAT` | number | unset | was crates/inkvec-trace/src/contour.rs:335 | nothing | flat-sigma experiment; the measurement is kept as a comment in contour.rs. |
 | `INKVEC_SIGMA_FLOOR` | number | 0.0 | was crates/inkvec-trace/src/contour.rs:356 | docs/algorithm/07-subpixel.md | now `contour::SIGMA_FLOOR`. |
-| `INKVEC_SIGMA_SCALE` | number | `MEASURED_SIGMA_SCALE` | was crates/inkvec-trace/src/lib.rs:550 | nothing | measured-noise scale; constant. |
+| `INKVEC_SIGMA_SCALE` | number | `MEASURED_SIGMA_SCALE` | was crates/inkvec-trace/src/lib.rs:551 | nothing | measured-noise scale; constant. |
 | `INKVEC_SMOOTH` | number | 0.0 | was crates/inkvec-fit/src/merge.rs:88 | nothing | now `merge::SMOOTH_SLACK`. |
 | `INKVEC_SMOOTH_FRACTION` | number | 0.5 | was crates/inkvec-trace/src/gradient/regions.rs:38 | nothing | now `SMOOTH_FRACTION`. |
 | `INKVEC_SMOOTH_STEP` | number | 3.0 | was crates/inkvec-trace/src/gradient/regions.rs:29 | nothing | now `SMOOTH_STEP`. |
@@ -231,4 +231,4 @@ No name from an unmerged research branch is listed: only what the code in this t
 | `INKVEC_REQUEST_TIMEOUT_SECS` | count | 60 | crates/inkvec-server/src/lib.rs:86 | crates/inkvec-server/README.md | inkvec-server. |
 | `INKVEC_RESTORE_ONNX` | path | beside the binary | crates/inkvec-restore/build.rs:25, crates/inkvec-restore/src/lib.rs:408 | .github/workflows/release.yml, CHANGELOG.md, PIPELINE_EXPLANATION.md, crates/inkvec-cli/Cargo.toml, crates/inkvec-restore/build.rs, studio/src-tauri/src/denoiser.rs | restorer weights (inkvec-restore, build.rs too); Studio sets it; release.yml. |
 | `INKVEC_RESTORE_WEIGHTS` | path | cache dir | crates/inkvec-restore/src/lib.rs:239 | nothing | restorer weights for the Burn path. |
-| `INKVEC_TOOLS_DIR` | path | beside the binary | crates/inkvec-cli/src/lib.rs:923 | docs/algorithm/01-intake.md | where the Python SR tools live (install layout). |
+| `INKVEC_TOOLS_DIR` | path | beside the binary | crates/inkvec-cli/src/lib.rs:935 | docs/algorithm/01-intake.md | where the Python SR tools live (install layout). |

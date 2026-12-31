@@ -225,7 +225,7 @@ lambda = ln(extent / precision)
 
 ### The `--no-gradients` fast path
 
-Quoted in full, from `ColorOptions::gradients`'s doc comment (`crates/inkvec-trace/src/lib.rs:158-163`):
+Quoted in full, from `ColorOptions::gradients`'s doc comment (`crates/inkvec-trace/src/lib.rs:159-164`):
 
 > Turning this off is a genuine fast path, not a cosmetic one. Gradient fitting is the dominant cost in the tracer: with every optional stage disabled a slow emoji still took 10.9s, and capping the palette — which is what feeds the per-region gradient search — took it to 6.3s. The CLI's `--no-gradients` used to replace the fitted model with a flat one *after* paying for the fit, so it changed the output and saved nothing.
 

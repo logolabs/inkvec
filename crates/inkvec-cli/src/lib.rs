@@ -364,12 +364,20 @@ pub fn intake(
         }
     }
 
+    // Noise goes first, but on a picture that is made smaller below only then: the reduction
+    // averages most of it away, and there is less left to go through.
+    let capped = args.max_dim > 0 && img.width.max(img.height) > args.max_dim;
+    let mut args = args.clone();
+    if !capped {
+        (args, img) = damage::settled(args, img);
+    }
+
     // The cap, intake normalisation and oversample correction run *before* the restore and
     // SR pre-passes, so that a probe trace either `auto` mode makes of an input it keeps is
     // bounded exactly like the real trace. They used to run after the pre-passes' early
     // returns, so `--restore auto` / `--sr auto` kept a probe traced at full resolution and
     // `--max-dim` (and `--intake-scale`) were silently ignored.
-    let (reduced, mut normalised, soft_reduced) = reduce_intake(img, args, replicated);
+    let (reduced, mut normalised, soft_reduced) = reduce_intake(img, &args, replicated);
     img = reduced;
 
     // Larger than the product wants to spend time on: trace a box-filtered
@@ -393,7 +401,10 @@ pub fn intake(
     }
 
     let asked = (args.precision, args.min_area, args.lambda_scale);
-    let args = price_in_raster_units(&img, args);
+    if capped {
+        (args, img) = damage::settled(args, img);
+    }
+    let args = price_in_raster_units(&img, &args);
 
     Intake {
         img,
@@ -563,7 +574,7 @@ pub fn trace_prepared(prepared: Intake) -> Result<Traced, Box<dyn std::error::Er
 /// whenever anything resampled the raster.
 fn trace_prepared_priced(prepared: Intake) -> Result<Traced, Box<dyn std::error::Error>> {
     let Intake {
-        mut img,
+        img,
         args,
         asked,
         replicated,
@@ -571,7 +582,8 @@ fn trace_prepared_priced(prepared: Intake) -> Result<Traced, Box<dyn std::error:
         stretch,
         display,
     } = prepared;
-    let args = &damage::settled(args, &img);
+    // `intake` has asked the pixels already; not every caller comes from there.
+    let (ref args, mut img) = damage::settled_if_open(args, img);
     let mut sr_note: Option<String> = None;
 
     // The restorer comes after the intake (see `intake`) and before SR, which resamples: it

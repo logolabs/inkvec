@@ -7,6 +7,10 @@ API in particular should be treated as unstable release to release).
 
 ## [Unreleased]
 
+### Fixed
+
+- **Fast mode traces noisy pictures instead of returning one flat rectangle.** The Fast palette takes its inks from pixels whose four neighbours share their colour bin; independent noise of about 9 grey levels or more per channel leaves none, so a plainly visible shape came out as the picture's mean colour with "nothing to trace". When almost nothing is flat and the picture measures as noisy, the noise is now averaged out before binning, without mixing colours across edges (sigma filter, Lee 1983). Clean pictures trace byte-identically.
+
 ## [0.3.6] - 2026-12-19
 
 ### Performance

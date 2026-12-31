@@ -70,6 +70,9 @@
 //!    2048 px, 4.4 % at 128 px) through the neighbourhood rule ([`Blends::blend_label`]);
 //!    ink shares counted per label run ([`ink_shares`]).
 //!
+//! Between 1 and 2, an opaque picture with next to no flat pixels that proves to be noisy
+//! is averaged and binned again ([`noise`]); passes 2 to 4 then read the averaged pixels.
+//!
 //! Below [`PARALLEL_MIN_PIXELS`] everything runs on the calling thread.
 //!
 //! # Exactness
@@ -77,8 +80,8 @@
 //! This module was rewritten for speed with its output held fixed: every ink to the bit
 //! and every label identical to the implementation shipped at 55ee4e0, which the tests keep
 //! as an oracle (`palette/reference.rs`) and compare on degenerate, 8-bit, native-alpha
-//! and resampled images. Each function that replaced an old one says in its comment why its
-//! result is the same. Measured at 2048 px before the rewrite: 42.6 ms, 99 % of it in the
+//! and resampled images. Noisy pictures ([`noise`]) are the one later exception. Each
+//! function that replaced an old one says in its comment why its result is the same. Measured at 2048 px before the rewrite: 42.6 ms, 99 % of it in the
 //! four-channel copy (6.9), the keys (4.3), the serial histogram (17.8), labelling (3.3) and
 //! an unread running share (9.8); the decisions themselves cost 0.16 ms.
 //!
@@ -98,6 +101,8 @@
 use crate::color::{rgb_to_oklab, Palette};
 use crate::native::{over_black, snap_alpha, Ink2, OPAQUE};
 
+/// A noisy picture's pixels with the noise averaged out, for binning.
+mod noise;
 /// The palette as it shipped before the exact speed-ups, kept verbatim as the tests' oracle.
 #[cfg(test)]
 mod reference;
@@ -1143,8 +1148,12 @@ const PARALLEL_MIN_PIXELS: usize = 1 << 16;
 /// with no flat pixel ([`thin_inks`]); snap each ink's opacity ([`snap_alpha`]); give every
 /// occupied bin its nearest ink once, marking it "is that ink" when within
 /// `merge_distance` (OKLab); then label each pixel from that table ([`label_rows`],
-/// [`Blends::blend_label`]). With no flat bin anywhere (pure noise, or a tiny image) the
+/// [`Blends::blend_label`]). With no flat bin anywhere (a tiny image, a fine pattern) the
 /// palette is one ink, the mean colour of the image.
+///
+/// An opaque picture so noisy that next to nothing is flat has its noise averaged out first
+/// and takes its inks and labels from the averaged pixels, when they show more than one
+/// ink ([`noise`]). Clean pictures pay one sum over the occupied bins for that test.
 ///
 /// Outputs: the [`Palette`] with `rgb` (sRGB 0..1), `colors` (OKLab of `rgb`), `alpha`
 /// (0..1) and `weight` (each ink's share of the labels, summing to 1), and `w · h` labels,
@@ -1166,7 +1175,6 @@ pub(crate) fn palette_and_labels(
     merge_distance: f32,
     max_colors: usize,
 ) -> (Palette, Vec<u16>) {
-    use rayon::prelude::*;
     let n = w * h;
     let grid = match alpha {
         Some(_) => Grid {
@@ -1182,8 +1190,73 @@ pub(crate) fn palette_and_labels(
     // histogram would only add its halo rows and merges, so it runs serially there too.
     let parallel = n >= PARALLEL_MIN_PIXELS && rayon::current_num_threads() > 1;
     let (keys, bins) = keys_and_histogram(rgb, alpha, w, h, grid, parallel);
+    if alpha.is_none() && noise::lacks_flat_evidence(&bins, n) {
+        if let Some(calm) = noise::averaged(rgb, w, h, parallel) {
+            let (keys, bins) = keys_and_histogram(&calm, None, w, h, grid, parallel);
+            let binned = Binned {
+                rgb: &calm,
+                alpha,
+                keys,
+                bins,
+                grid,
+                parallel,
+                w,
+                h,
+            };
+            let (pal, labels) = inks_and_labels(&binned, merge_distance, max_colors);
+            // One ink says no more than the mean: keep the untouched pixels' answer.
+            if pal.len() > 1 {
+                return (pal, labels);
+            }
+        }
+    }
+    let binned = Binned {
+        rgb,
+        alpha,
+        keys,
+        bins,
+        grid,
+        parallel,
+        w,
+        h,
+    };
+    inks_and_labels(&binned, merge_distance, max_colors)
+}
 
-    let found = found_inks(&bins, grid, merge_distance, max_colors);
+/// A binned image: what [`inks_and_labels`] reads.
+struct Binned<'a> {
+    /// The image over white, sRGB 0..1, read with `alpha` through [`pixel`].
+    rgb: &'a [[f32; 3]],
+    /// The source's opacity, when transparency is traced natively.
+    alpha: Option<&'a [f32]>,
+    /// Every pixel's bin key, row-major.
+    keys: Vec<u16>,
+    /// The statistics per occupied bin.
+    bins: Bins,
+    /// How the pixels were binned.
+    grid: Grid,
+    /// Whether the labels run in parallel row bands.
+    parallel: bool,
+    w: usize,
+    h: usize,
+}
+
+/// The inks of a binned image and one label per pixel: [`palette_and_labels`] after its
+/// histogram.
+fn inks_and_labels(binned: &Binned, merge_distance: f32, max_colors: usize) -> (Palette, Vec<u16>) {
+    use rayon::prelude::*;
+    let &Binned {
+        rgb,
+        alpha,
+        ref keys,
+        ref bins,
+        grid,
+        parallel,
+        w,
+        h,
+    } = binned;
+    let n = w * h;
+    let found = found_inks(bins, grid, merge_distance, max_colors);
     // Per bin id: taken by a flat ink.
     let mut used = vec![false; bins.len()];
     for i in &found {
@@ -1192,7 +1265,7 @@ pub(crate) fn palette_and_labels(
         }
     }
     let mut inks: Vec<[f32; 4]> = found.iter().map(|i| mean(i.sum, i.flat)).collect();
-    let thin = thin_inks(&bins, &used, &inks, n, merge_distance, max_colors);
+    let thin = thin_inks(bins, &used, &inks, n, merge_distance, max_colors);
     inks.extend(thin);
     if inks.is_empty() {
         // Nothing flat anywhere (noise, or a tiny image): one ink, the mean colour, summed
@@ -1230,7 +1303,7 @@ pub(crate) fn palette_and_labels(
     let blends = Blends {
         rgb,
         alpha,
-        keys: &keys,
+        keys,
         lut: &lut,
         slot: &bins.slot,
         bin_point: &bin_point,

@@ -32,7 +32,8 @@
 //! driven by `inkvec-cli`'s `fast::fit`, which calls [`fit_edges`].
 //!
 //! 1. **Palette and labels** -- `palette::palette_and_labels`: inks from flat bins, then
-//!    one ink per pixel, blends sent to the ink they are made of.
+//!    one ink per pixel, blends sent to the ink they are made of. A picture too noisy to
+//!    have flat bins is averaged first (`palette::noise`).
 //! 2. **Label clean-up**, on the label image's row runs (`faces::RunLabels`):
 //!    `absorb_slivers`, `absorb_rims`, `merge_same_inks`, then `despeckle` with the floor
 //!    from `front::speckle_floor`, then `write_faces` (one face per 4-connected component,

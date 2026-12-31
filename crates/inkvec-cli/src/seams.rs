@@ -20,6 +20,10 @@
 //! later, only as far as that face is thick enough to hide it with room to spare for its
 //! own anti-aliasing, and never into the lower face's own side of the edge.
 //!
+//! Under a face written as strokes ([`crate::ribbons`]) it reaches to the middle of the line,
+//! however wide the line is. An artist fills and strokes one path, so that is where the colour
+//! beside a line ends in their file ([`Faces::middle`]).
+//!
 //! Nor may it cost much. The CI gate prices every coordinate and every turn of the
 //! outline, so no span is split: a line or cubic moves its own points, a span pinned at
 //! both ends bows out instead (see [`bulge`]), and a straight span only gains a vertex
@@ -146,6 +150,9 @@ pub(crate) struct Faces<'a> {
     pub upper_ok: &'a [bool],
     /// The faces punched out of each face.
     pub holes: &'a [Vec<usize>],
+    /// How far inside its outline the middle of a face runs, px, where it is written as
+    /// strokes: half their width.
+    pub middle: &'a (dyn Fn(usize) -> Option<f64> + Sync),
     /// How far the ground under these two faces is from their mean colour (RGB, 0..1 per
     /// channel): four times the most a seam between them can show.
     pub contrast: &'a (dyn Fn(usize, usize) -> f32 + Sync),
@@ -989,12 +996,12 @@ pub(crate) struct Underlap<'a> {
     owners: HashMap<usize, Vec<usize>>,
     /// Per face, the rings that bound it ([`fine_ring`]), once it has to hide another.
     covers: Vec<OnceLock<Vec<Rows>>>,
-    /// How far to reach, px.
+    /// How far to reach under a face that is not strokes, px.
     delta: f64,
 }
 
 impl<'a> Underlap<'a> {
-    /// `faces`, reaching `delta` px.
+    /// `faces`, reaching `delta` px, or to the middle of a line.
     pub(crate) fn new(faces: &'a Faces<'a>, delta: f64) -> Self {
         let mut owners: HashMap<usize, Vec<usize>> = HashMap::new();
         for (i, face) in faces.order.iter().enumerate() {
@@ -1078,9 +1085,10 @@ impl<'a> Underlap<'a> {
                 let cover = self.cover(u);
                 let inside_u = |q: Point| cover.iter().any(|r| r.inside(q));
                 let inside_v = |q: Point| fine_v.inside(q) && !fine_v.near(q, 2.0 * FLAT_TOL);
+                let reach = (f.middle)(u).unwrap_or(delta);
                 let most = match f.holes.get(u).is_none_or(Vec::is_empty) {
-                    true => delta,
-                    false => delta.min(SHORT),
+                    true => reach,
+                    false => reach.min(SHORT),
                 };
                 let sgn = area.signum();
                 let moved = displace(&paths, looped, sgn, most, &inside_u, &inside_v);

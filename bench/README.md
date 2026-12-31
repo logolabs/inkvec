@@ -27,10 +27,13 @@ python tools/prepush.py --gate                                           # build
 ```
 
 Traces and scores the committed 246-icon screen set (under `bench/data`, so this runs from a bare
-checkout) under eight conditions: Quality and Fast, each at 128 px (`128ss`), 512 px (`512ss`),
-512 px flattened onto white (`512ssop`, an opaque logo) and `web`, the logo as it usually reaches a
+checkout) under ten conditions: Quality and Fast, each at 128 px (`128ss`), 512 px (`512ss`),
+512 px flattened onto white (`512ssop`, an opaque logo), `web`, the logo as it usually reaches a
 tracer: on white, resized to 400 px and saved as a JPEG at quality 80 with half-resolution colour
-(`bench/build_web_tier.py`; the files are committed, so every machine reads the same bytes).
+(`bench/build_web_tier.py`; the files are committed, so every machine reads the same bytes), and
+`noise`, the opaque logo with noise of 8 grey levels on every pixel (`512ssn8`), as a scan or a
+photograph has it. The noise is worked out from the icon's name (`svgeval.add_noise`), so it is the
+same on every machine too; the pictures are made on first use, into `bench/data/_noisy` (112 MB).
 
 ### What it measures
 
@@ -136,9 +139,11 @@ Seconds of CPU per icon, on the machine of 2026-12-25:
 |---|---|---|
 | Quality, 128 px / 512 px / 512 px opaque / JPEG | 0.36 / 1.34 / 1.26 / 1.00 | 0.15 / 0.24 / 0.26 / 0.20 |
 | Fast, the same | 0.01 / 0.03 / 0.04 / 0.04 | 0.14 / 0.24 / 0.24 / 0.23 |
+| noise, Quality / Fast (2026-12-31) | 1.98 / 0.14 | 0.36 / 0.78 |
 
-All eight conditions took 9 minutes on four cores, with `--time-ref` (so every icon traced by two
-builds) and 42 % of the SVGs new. Scoring one took 0.5 to 1.1 s before that day's rewrite.
+The eight conditions of that day took 9 minutes on four cores, with `--time-ref` (so every icon
+traced by two builds) and 42 % of the SVGs new. Scoring one took 0.5 to 1.1 s before that day's
+rewrite. The two noisy conditions add 4 minutes, less where the SVGs were scored before.
 
 What it does not do twice: an icon whose SVG was scored before, by the baseline or by an earlier run
 on this machine, takes the numbers it had then (`svgeval.SeenScores`; `--rescore` scores it anyway,

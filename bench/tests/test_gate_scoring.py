@@ -71,6 +71,23 @@ class OpaqueTierTests(unittest.TestCase):
         self.assertEqual(svgeval.base_tier("512ssop"), "512ss")
         self.assertEqual(svgeval.base_tier("128ss"), "128ss")
         self.assertEqual(svgeval.base_tier("op"), "op")
+        self.assertEqual(svgeval.base_tier("512ssn8"), "512ss")
+        self.assertEqual(svgeval.base_tier("n8"), "n8")
+
+    def test_noise_is_the_same_everywhere_and_as_strong_as_it_says(self):
+        import hashlib
+        grey = np.full((64, 64, 3), 128, np.uint8)
+        noisy = svgeval.add_noise(grey, 8, "lucide/x")
+        # The baselines hold for these very pixels: a numpy or a machine that makes others fails here.
+        self.assertEqual(hashlib.sha256(noisy.tobytes()).hexdigest()[:16], "cd2c03f65f3b6cbe")
+        self.assertAlmostEqual(noisy.std(), 8, delta=0.15)
+        self.assertAlmostEqual(noisy.mean(), 128, delta=0.25)
+        self.assertLess(abs(np.corrcoef(noisy[..., 0].ravel(), noisy[..., 1].ravel())[0, 1]), 0.05)
+        self.assertFalse(np.array_equal(noisy, svgeval.add_noise(grey, 8, "lucide/y")))
+        ends = svgeval.add_noise(np.stack([grey * 0, grey * 0 + 255]), 8, "x")
+        self.assertEqual((ends[0].min(), ends[1].max()), (0, 255))      # clipped, not wrapped
+        self.assertLess(ends[0].max(), 60)
+        self.assertGreater(ends[1].min(), 195)
 
     def test_flatten_onto_white(self):
         from PIL import Image
@@ -92,6 +109,23 @@ class OpaqueTierTests(unittest.TestCase):
             with patch.dict(svgeval.os.environ, {"INKVEC_TIER": "512ss"}):
                 svgeval.load_sets()
                 self.assertEqual(svgeval.tier(), "512ss")
+        finally:
+            svgeval.TIER, svgeval._TIER_RESOLVED = saved
+
+    def test_noisy_rasters_are_made_beside_the_cache(self):
+        from PIL import Image
+        items = svgeval.load_sets()["screen"][:3]
+        saved = (svgeval.TIER, svgeval._TIER_RESOLVED)
+        try:
+            with tempfile.TemporaryDirectory() as d, patch.dict(svgeval.os.environ), \
+                    patch.object(svgeval, "CACHE", Path(d) / "cache"):
+                svgeval.set_tier("128ssn8")
+                svgeval.derive(items, 2)
+                made = sorted((Path(d) / "_noisy" / "128ssn8").rglob("*.png"))
+                self.assertEqual(sorted(svgeval.item_paths(it)[0] for it in items), made)
+                self.assertFalse((Path(d) / "cache").exists())
+                with Image.open(made[0]) as im:
+                    self.assertEqual((im.mode, im.size), ("RGB", (128, 128)))
         finally:
             svgeval.TIER, svgeval._TIER_RESOLVED = saved
 

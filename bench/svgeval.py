@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -32,7 +33,7 @@ import subprocess
 import sys
 import time
 import zipfile
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -233,13 +234,16 @@ def set_tier(name: str) -> None:
 #: median 1.19 transparent vs 1.50 opaque; one background rect more), so the gate scores
 #: both. The flattened rasters are derived on first use, not committed.
 OPAQUE_SUFFIX = "op"
+#: A tier named `<base>n<level>` is that opaque picture with noise of `<level>` grey levels on it
+#: (`add_noise`), as a scan or a screenshot of a video has it. Derived on first use too.
+DERIVED = re.compile(rf"(?P<base>.+?)(?:{OPAQUE_SUFFIX}|n(?P<noise>\d+))")
 
 
 def base_tier(name: str) -> str:
-    """The committed raster tier a tier is read from: `512ssop` -> `512ss`, else itself."""
-    if name.endswith(OPAQUE_SUFFIX) and len(name) > len(OPAQUE_SUFFIX):
-        return name[: -len(OPAQUE_SUFFIX)]
-    return name
+    """The committed raster tier a tier is read from: `512ssop` and `512ssn8` -> `512ss`, else
+    itself."""
+    m = DERIVED.fullmatch(name)
+    return m["base"] if m else name
 
 
 def flatten_onto_white(src: Path, dst: Path) -> None:
@@ -248,14 +252,37 @@ def flatten_onto_white(src: Path, dst: Path) -> None:
     out = rgb * a + (1 - a), per channel, in straight (non-premultiplied) alpha with every
     value in [0, 1], then quantised as `floor(255 out + 0.5)`. This is the arithmetic the
     r2-eval research used for its `512ssop` numbers, kept identical so they are comparable.
-    The write is atomic: two pool workers may derive the same file at once.
     """
+    save_whole(on_white(src), dst)
+
+
+def on_white(src: Path) -> np.ndarray:
+    """The pixels `flatten_onto_white` saves."""
     from PIL import Image
     a = np.asarray(Image.open(src).convert("RGBA"), dtype=np.float32) / 255.0
-    rgb = a[..., :3] * a[..., 3:4] + (1.0 - a[..., 3:4])
+    return _rgb8(a[..., :3] * a[..., 3:4] + (1.0 - a[..., 3:4]))
+
+
+def add_noise(img: np.ndarray, level: float, seed: str) -> np.ndarray:
+    """An 8-bit picture with noise of `level` grey levels (one standard deviation) on it, each
+    channel of each pixel by itself.
+
+    A value is the sum of four bytes of SHAKE-128 of the seed, which is near enough a normal one,
+    and the rest is plain arithmetic on doubles: every machine and every version of numpy makes
+    the same picture, which a baseline needs."""
+    noise = hashlib.shake_128(seed.encode()).digest(4 * img.size)
+    total = np.frombuffer(noise, np.uint8).reshape(*img.shape, 4).sum(axis=-1, dtype=np.int64)
+    # Four even draws from 0..255: mean 510, variance 4 (256^2 - 1) / 12.
+    moved = img + (total - 510) * (level / math.sqrt((256 ** 2 - 1) / 3))
+    return np.floor(np.clip(moved, 0, 255) + 0.5).astype(np.uint8)
+
+
+def save_whole(img: np.ndarray, dst: Path, **how) -> None:
+    """Save a picture atomically: two pool workers may derive the same file at once."""
+    from PIL import Image
     dst.parent.mkdir(parents=True, exist_ok=True)
     tmp = dst.with_name(f"{dst.stem}.{os.getpid()}.tmp.png")
-    Image.fromarray(_rgb8(rgb), "RGB").save(tmp)
+    Image.fromarray(img, "RGB").save(tmp, **how)
     try:
         os.replace(tmp, dst)
     except OSError:
@@ -273,7 +300,9 @@ def item_paths(it: dict) -> tuple[Path, Path]:
 
     A committed raster wins, PNG or (a tier stored as JPEG files: `web`) JPEG. For an opaque
     tier (`<base>op`) with no committed raster, the base tier's raster is flattened onto white
-    into the cache (`CACHE/raster/<tier>/`) once, and that file is the input."""
+    into the cache (`CACHE/raster/<tier>/`) once, and that file is the input. A noisy one
+    (`<base>n<level>`) is made the same way beside the cache, which CI keeps from run to run:
+    noise does not compress, and the 246 of them take 112 MB."""
     t = tier()
     png = ROOT / "bench" / "data" / "corpus_raster" / it["corpus"] / t / f"{it['stem']}.png"
     jpg = png.with_suffix(".jpg")
@@ -283,10 +312,22 @@ def item_paths(it: dict) -> tuple[Path, Path]:
     if not png.exists() and base_tier(t) != t:
         src = ROOT / "bench" / "data" / "corpus_raster" / it["corpus"] / base_tier(t) / f"{it['stem']}.png"
         if src.exists():
-            png = CACHE / "raster" / t / it["corpus"] / cached_name(it["stem"], src)
-            if not png.exists():
+            level = DERIVED.fullmatch(t)["noise"]
+            into = CACHE.with_name("_noisy") if level else CACHE / "raster"
+            png = into / t / it["corpus"] / cached_name(it["stem"], src)
+            if not png.exists() and level:
+                noisy = add_noise(on_white(src), int(level), f"{it['corpus']}/{it['stem']}")
+                save_whole(noisy, png, compress_level=1)
+            elif not png.exists():
                 flatten_onto_white(src, png)
     return png, gt
+
+
+def derive(items: list[dict], workers: int) -> None:
+    """Make the rasters of a derived tier that are not there yet, several at a time."""
+    if base_tier(tier()) != tier():
+        with ThreadPoolExecutor(max(1, workers)) as ex:
+            list(ex.map(item_paths, items))
 
 
 # ----------------------------------------------------------------------------- cells

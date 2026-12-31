@@ -99,8 +99,10 @@ const REPO = 'https://github.com/logolabs/inkvec';
 const SOURCES = ['releases.jsonl', 'https://raw.githubusercontent.com/logolabs/inkvec/gate-history/history.jsonl'];
 const INPUTS = {'quality-512ssop': 'Quality, 512 px on white', 'quality-512ss': 'Quality, 512 px transparent',
   'quality-128ss': 'Quality, 128 px transparent', 'quality-web': 'Quality, small JPEG',
+  'quality-noise': 'Quality, 512 px with noise',
   'fast-512ssop': 'Fast, 512 px on white', 'fast-512ss': 'Fast, 512 px transparent',
-  'fast-128ss': 'Fast, 128 px transparent', 'fast-web': 'Fast, small JPEG'};
+  'fast-128ss': 'Fast, 128 px transparent', 'fast-web': 'Fast, small JPEG',
+  'fast-noise': 'Fast, 512 px with noise'};
 // A distance between counts is a mean |ln ratio|: as a share off the artist's count.
 const off = v => 100 * (Math.exp(v) - 1);
 const places = n => v => v.toLocaleString('en', {minimumFractionDigits: n, maximumFractionDigits: n});

@@ -59,10 +59,11 @@ the installer refuses to replace a pre-push hook it did not write (unless `--for
 ## The regression gate
 
 `bench/ci_gate.py` scores the committed 246-icon screen set (`bench/data`, kept in the
-repository so the gate runs from a bare checkout) under eight conditions: Quality and Fast
-mode, each at 128 px, 512 px with transparency, 512 px flattened onto white (an opaque logo)
-and `web` (the same logo resized to 400 px and saved as a quality-80 JPEG: the noise real
-inputs carry; `bench/build_web_tier.py`).
+repository so the gate runs from a bare checkout) under ten conditions: Quality and Fast
+mode, each at 128 px, 512 px with transparency, 512 px flattened onto white (an opaque logo),
+`web` (the same logo resized to 400 px and saved as a quality-80 JPEG: the damage real
+inputs carry; `bench/build_web_tier.py`) and `noise` (the opaque logo with noise on every pixel,
+as in a scan or a photograph).
 Each condition is compared icon by icon with the per-platform baseline
 `bench/gate/baselines/<os>-<arch>.json`. Everything that can block a change is a distance from
 the artist's own file, so a trace that writes more numbers, or turns more, *toward* what the artist
@@ -89,7 +90,7 @@ reported as "within-noise"; there is no "inconclusive" verdict. Details, what th
 and the literature are in `bench/README.md` and `bench/ci_gate.py`. What each commit of `main` and
 each release measured is drawn at <https://logolabs.github.io/inkvec/history/>.
 
-Run it against a release build (about 9 minutes for all eight conditions on four cores), or against
+Run it against a release build (about 13 minutes for all ten conditions on four cores), or against
 an earlier build of your own on a few conditions while iterating:
 
 ```

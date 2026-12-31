@@ -1,4 +1,4 @@
-"""The regression gate: score the 246-icon screen set under eight conditions, and fail when a
+"""The regression gate: score the 246-icon screen set under ten conditions, and fail when a
 change cannot show it is not worse than the recorded baseline.
 
     python bench/ci_gate.py --exe target/release/inkvec [--workers N]
@@ -6,6 +6,7 @@ change cannot show it is not worse than the recorded baseline.
     python bench/ci_gate.py --exe ... --against main/inkvec --sample 0.25     # while working
     python bench/ci_gate.py --exe ... --time-ref main/inkvec  # gate trace time against main
     python bench/ci_gate.py --exe ... --write-baseline        # record this build (a decision)
+    python bench/ci_gate.py --exe ... --write-baseline --conditions quality-noise  # only its rows
     python bench/ci_gate.py --exe ... --bypass-gate "Strong justification approved by user"
     python bench/ci_gate.py --exe ... --report-json out/gate.json --artifact-dir out/gate
 
@@ -13,17 +14,20 @@ Conditions
 ----------
 Each condition is a tracer mode and an intake tier of the same 246 icons (`CONDITIONS`):
 
-    quality-128ss   quality-512ss   quality-512ssop   quality-web
-    fast-128ss      fast-512ss      fast-512ssop      fast-web
+    quality-128ss   quality-512ss   quality-512ssop   quality-web   quality-noise
+    fast-128ss      fast-512ss      fast-512ssop      fast-web      fast-noise
 
 `128ss` / `512ss` are the committed 8x-supersampled rasters at 128 and 512 px; `512ssop` is
 the 512 px raster flattened onto white, an opaque logo on a white page (`svgeval.item_paths`
 derives it). `web` is a logo as it usually reaches a tracer: the 512 px raster on white,
 resized to 400 px (bicubic) and saved as a JPEG at quality 80 with 4:2:0 chroma, so blur,
 ringing, block artefacts and half-resolution colour (`build_web_tier.py`; the JPEG files are
-committed). Every condition is judged at 1024 px against the artist's file.
+committed). `noise` is the opaque logo with noise of 8 grey levels on every pixel (`512ssn8`,
+`svgeval.add_noise`), as in a scan, a photograph or a frame of a video saved as a PNG: it is made on
+first use, and the same on every machine. Every condition is judged at 1024 px against the
+artist's file.
 
-Why eight and not one. The gate used to score Quality at 128 px only, 98 % transparent; users
+Why ten and not one. The gate used to score Quality at 128 px only, 98 % transparent; users
 send 512-2048 px, mostly opaque. On the 0.2.4 boundary-solve rewrite the 128 px gate read
 -8.5 % dE00 where 512 px read -0.9 % (indistinguishable from zero), per-icon deltas at 128
 and 512 px were uncorrelated (Spearman +0.14), and material-icons went from -47 % at 128 px
@@ -32,7 +36,9 @@ stays as the continuity row; Fast mode had no fidelity gate at all. The rasters 
 exact renders, noiseless but for 8-bit rounding; the files users send have been resampled
 and compressed on the way, and a tracer tuned on exact renders alone can fit that noise
 (a ringing edge read as a thin band of its own colour, a JPEG block read as a corner). The
-`web` rows gate that case.
+`web` rows gate that case. The `noise` rows gate the other half of it. Until 2026-12-30 only a
+file's type said whether its pixels could be trusted, so every speck of a noisy PNG was drawn: a
+logo of one colour came back as 7,210 shapes or not at all, and no condition had such a picture.
 
 What blocks a change
 --------------------
@@ -64,7 +70,8 @@ beyond doubt, the slowest icons and the largest memory, and what the files are m
 the artist's (`gate_report.py`).
 
 An axis that the platform's baseline holds no value for (`unrecorded`: it was recorded before
-the axis existed) is not judged until the baseline is recorded again.
+the axis existed) is not judged until the baseline is recorded again, and neither is a condition
+that it does not hold.
 
 What is not measured twice
 --------------------------
@@ -114,7 +121,8 @@ run's numbers in exactly that format, so a Linux baseline is adopted by committi
 the CI job uploads. `--against EXE` scores that build instead of reading a baseline: the
 quick comparison while working, on any platform, and never a verdict to merge on.
 
-**Re-baselining is a decision.** `--write-baseline` records the current build. A baseline is
+**Re-baselining is a decision.** `--write-baseline` records the current build; with
+`--conditions` it records only those, and what the file holds of the others stays. A baseline is
 also tightened by itself, locally and never in CI, when a run passes every gated axis and
 is *demonstrably* better on at least one (the one-sided upper bound below zero: the
 "better" label), which is the Ladder's rule (Blum & Hardt 2015) of moving the recorded best
@@ -181,10 +189,12 @@ CONDITIONS = (
     Condition("quality-512ss", "512ss"),
     Condition("quality-512ssop", "512ssop"),
     Condition("quality-web", "web"),
+    Condition("quality-noise", "512ssn8"),
     Condition("fast-128ss", "128ss", ("--mode", "fast")),
     Condition("fast-512ss", "512ss", ("--mode", "fast")),
     Condition("fast-512ssop", "512ssop", ("--mode", "fast")),
     Condition("fast-web", "web", ("--mode", "fast")),
+    Condition("fast-noise", "512ssn8", ("--mode", "fast")),
 )
 BY_NAME = {c.name: c for c in CONDITIONS}
 
@@ -287,6 +297,7 @@ def score_condition(exe: Path, cond: Condition, items: list[dict], workers: int,
     (`svgeval.SeenScores`), takes the numbers it had then, unless `rescore`.
     """
     svgeval.set_tier(cond.tier)
+    svgeval.derive(items, workers)
     work = ROOT / "bench" / "data" / "_gate" / cond.name
     seen = svgeval.SeenScores(ROW_AXES, items)
     known = {} if rescore else seen.known
@@ -373,6 +384,16 @@ def baseline_document(exe: Path, results: dict) -> dict:
                               "summary": summarise(rows), "icons": pack_rows(rows)}
                        for name, rows in results.items()},
     }
+
+
+def joined(old: dict | None, new: dict) -> dict:
+    """The baseline with the conditions of `new` in it, and those of `old` that `new` was not run
+    on. The build that recorded a condition is named beside it where the two are not one."""
+    if old is None or set(new["conditions"]) >= set(old["conditions"]):
+        return new
+    mine = {name: {**c, "_provenance": new["_provenance"]} for name, c in new["conditions"].items()}
+    both = old["conditions"] | mine
+    return old | {"conditions": {name: both[name] for name in BY_NAME if name in both}}
 
 
 def dumps(doc: dict) -> str:
@@ -643,6 +664,9 @@ def judge(name: str, base_rows: dict | None, rows: dict, a: argparse.Namespace,
         if missing := unrecorded(base_rows):
             notes.append(f"{', '.join(missing)} not judged: this platform's baseline was recorded "
                          "before them (--write-baseline records them)")
+    else:
+        notes.append("not judged: this platform's baseline does not hold it (--write-baseline "
+                     f"--conditions {name} records it)")
     timed, slow = compare_time(rows, allowed)
     if timed is not None:
         verdicts[TIME_AXIS] = timed
@@ -760,7 +784,8 @@ def main() -> int:
     if a.write_baseline:
         if (code := finish(a, fails, len(items))) is not None:
             return code
-        write_json(bfile, doc)
+        whole = set(results) == set(BY_NAME)
+        write_json(bfile, doc if whole else joined(read_baseline(bfile), doc))
         print(f"wrote {bfile}")
         return 0
 
@@ -804,7 +829,7 @@ def main() -> int:
         msg = ("demonstrable gain on " + ", ".join(better) + ": the baseline is stale. "
                "Commit this run's numbers (the --artifact-dir file) so the gain cannot be given back.")
         if (in_ci() or a.no_tighten or a.baseline_file is not None or a.sample is not None
-                or set(results) != set(base_doc["conditions"])):
+                or not set(results) >= set(base_doc["conditions"])):
             print(f"\n::warning title=regression gate::{msg}" if in_ci() else f"\nnote: {msg}")
         else:
             write_json(bfile, doc)

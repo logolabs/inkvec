@@ -243,6 +243,29 @@ class GateFlowTests(unittest.TestCase):
                          (len(ci_gate.MARGINS) - 1) * len(ci_gate.CONDITIONS))
         self.assertNotIn("WORSE", out)
 
+    def test_recording_some_conditions_keeps_the_others(self):
+        run = Run(self.tmp)
+        self.assertEqual(run("--write-baseline")[0], 0)
+        path = self.baseline_path()
+        whole = json.loads(path.read_text(encoding="utf-8"))
+        old = dict(whole, conditions={n: c for n, c in whole["conditions"].items()
+                                      if not n.endswith("noise")})
+        path.write_text(json.dumps(old), encoding="utf-8")
+        # What the baseline does not hold is said to be so, and cannot fail.
+        run.scores["quality-noise"] = rows(3.0)
+        code, out = run("--no-tighten")
+        self.assertEqual(code, 0, out)
+        self.assertIn("quality-noise: not judged", out)
+        # Recorded alone, it leaves every other row as it was, and is judged from then on.
+        self.assertEqual(run("--write-baseline", "--conditions", "quality-noise")[0], 0)
+        new = json.loads(path.read_text(encoding="utf-8"))
+        self.assertIn("_provenance", new["conditions"].pop("quality-noise"))
+        self.assertEqual(new, old)
+        run.scores["quality-noise"] = rows(4.0)
+        code, out = run()
+        self.assertEqual(code, 1, out)
+        self.assertIn("quality-noise de00: worse", out)
+
     def test_regression_fails_and_bypass_needs_a_reason(self):
         run = Run(self.tmp)
         run("--write-baseline")

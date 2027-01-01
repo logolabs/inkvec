@@ -7,6 +7,17 @@ API in particular should be treated as unstable release to release).
 
 ## [Unreleased]
 
+## [0.4.0] - 2027-01-01
+
+A new engine for Quality mode, a redesigned Studio, and a Fabricate rebuilt from the cut up.
+
+- **About 80 % fewer visible flaws** than 0.3.6 on the benchmark's 246 icons. Every outline is now drawn from how much of each pixel a shape covers, and the finished drawing is fitted to the picture once more.
+- **JPEGs, shading and noise** come back as the artist drew them far more often: fewer invented colours, gradients in place of flat strips, and a Fast mode that keeps its colours on noisy pictures.
+- **Studio** gives the result the whole window, with a loupe that shows the pixels and the vector at the same spot.
+- **Fabricate** shows the finished piece at its real size, lays out copies on a mat, limits the number of colours to cut, and says in one line whether the job is ready.
+
+Known limits: Quality takes about 20 % longer than 0.3.6 on JPEGs, and more on shaded emoji. Very faint shading in a noisy picture can still come back in flat strips.
+
 ### Added
 
 - **Fabricate shows the piece you are making.** It opens on your trace, at its real size with its width and height drawn beside it, on white, kraft, denim, black or any colour. The sheets can be pulled apart in the order they go on and turned with the pointer, and each is shown on its mat.
@@ -37,6 +48,9 @@ API in particular should be treated as unstable release to release).
 - **Fabricate asks what you are making, and the rest follows.** Vinyl decal, iron-on, sticker, stencil, pen or laser, then the size, then the colours, in the order they are stacked. What is rarely touched is folded away. One line above Save says whether the job is ready; behind it each kind of trouble is listed once, with the sheets that have it and, where one change ends it, a button that makes it.
 - **Large pictures are traced faster** (Quality): about 17 % less waiting at 2048 px on four cores, with the same drawings. Centrelines are thinned from a list of the pixels still to look at instead of rescanning the picture, and the checks around them are shared between threads.
 - **8,000 lines of engine experiments are gone.** They sat behind a `research` build that no release was ever made with, with 33 environment variables of their own. Every drawing is the same as before, byte for byte. What each one measured, where it was worth knowing, is kept in `docs/algorithm`.
+- **`--bezier-cost` and `--corner-angle` now default to 3 and 3 degrees** (they were 6 and 10). They mean the same to a user, more curves and gentler corners, but the new core reads them against counted prices, where these values change nothing. `--tau` is read only with `INKVEC_AREAS=0`.
+- **The report has a line for the new core,** `areas`: what the outlines cost as drawn, and the least that any drawing of them could cost.
+- **For Rust users:** `ColorOptions` is no longer `Copy`, as it can carry what is known of a JPEG's errors, and it has two new fields, `exact_pixels` and `subpixel`. Both have defaults that change nothing.
 
 ### Fixed
 
@@ -88,12 +102,6 @@ API in particular should be treated as unstable release to release).
 - **A closed outline is weighed fairly against a whole shape.** The fitted curve of a ring begins wherever its cut was made, but its distance to the measured points was read as if both began at the same place, so most rings scored more than twice their true cost and a circle or rounded rectangle could win over a curve that described the ring better. The points are now read from where the curve begins. The choice changes on 6 of 1,184 images tried (2 at 128 px, 4 at 512 px), and all six come closer to the artist's drawing, by 8 to 71 %.
 - **A corner is sharpened the same way wherever its outline begins.** Where two straight pieces meet in a very short one, the short one is dropped and the two run on to their corner. If it came last in the outline, the outline began again at the wrong one of its corners, and of two short ones side by side both went. Either left a wedge open or folded it over, such as a diamond in the net of `twemoji/1f3f8`. Now only the shorter of two neighbours goes, and the outline begins where its last corner is.
 - **`--precision` goes the way it says.** In every release a smaller value gave fewer numbers instead of more. Now 0.05 follows the image twice as closely as the default 0.1, and 0.2 half as closely.
-
-### Changed
-
-- **`--bezier-cost` and `--corner-angle` now default to 3 and 3 degrees** (they were 6 and 10). They mean the same to a user, more curves and gentler corners, but the new core reads them against counted prices, where these values change nothing. `--tau` is read only with `INKVEC_AREAS=0`.
-- **The report has a line for the new core,** `areas`: what the outlines cost as drawn, and the least that any drawing of them could cost.
-- **For Rust users:** `ColorOptions` is no longer `Copy`, as it can carry what is known of a JPEG's errors, and it has two new fields, `exact_pixels` and `subpixel`. Both have defaults that change nothing.
 
 ### Performance
 

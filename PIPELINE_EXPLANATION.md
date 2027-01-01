@@ -1090,7 +1090,7 @@ Stage 09 implements an **order-first amodal recovery**:
 
 Stage 11 transforms the subpixel polyline of each edge into the minimal-cost sequence of vector primitives.
 
-> **Quality mode no longer finds its curves this way.** Since the release after 0.3.6 they are found from
+> **Quality mode no longer finds its curves this way.** Since 0.4.0 they are found from
 > areas, not points: a pixel says how much of it a shape covers, so an outline is held to those areas, its
 > joints may lie anywhere, and the price of a number follows from the pixels. That is
 > `crates/inkvec-invert`, described in

@@ -4147,7 +4147,7 @@ checksum = "a257582fdcde896fd96463bf2d40eefea0580021c0712a0e2b028b60b47a837a"
 
 [[package]]
 name = "inkvec"
-version = "0.3.6"
+version = "0.4.0"
 dependencies = [
  "image",
  "inkvec-cli",
@@ -4163,7 +4163,7 @@ dependencies = [
 
 [[package]]
 name = "inkvec-cli"
-version = "0.3.6"
+version = "0.4.0"
 dependencies = [
  "inkvec-core",
  "inkvec-fit",
@@ -4179,7 +4179,7 @@ dependencies = [
 
 [[package]]
 name = "inkvec-core"
-version = "0.3.6"
+version = "0.4.0"
 dependencies = [
  "libm",
  "robust",
@@ -4188,7 +4188,7 @@ dependencies = [
 
 [[package]]
 name = "inkvec-fab"
-version = "0.3.6"
+version = "0.4.0"
 dependencies = [
  "i_overlay",
  "inkvec-core",
@@ -4201,7 +4201,7 @@ dependencies = [
 
 [[package]]
 name = "inkvec-ffi"
-version = "0.3.6"
+version = "0.4.0"
 dependencies = [
  "inkvec",
  "serde_json",
@@ -4210,7 +4210,7 @@ dependencies = [
 
 [[package]]
 name = "inkvec-fit"
-version = "0.3.6"
+version = "0.4.0"
 dependencies = [
  "arrayvec",
  "inkvec-core",
@@ -4220,14 +4220,14 @@ dependencies = [
 
 [[package]]
 name = "inkvec-invert"
-version = "0.3.6"
+version = "0.4.0"
 dependencies = [
  "inkvec-core",
 ]
 
 [[package]]
 name = "inkvec-py"
-version = "0.3.6"
+version = "0.4.0"
 dependencies = [
  "inkvec",
  "pyo3",
@@ -4235,7 +4235,7 @@ dependencies = [
 
 [[package]]
 name = "inkvec-restore"
-version = "0.3.6"
+version = "0.4.0"
 dependencies = [
  "burn",
  "burn-onnx",
@@ -4249,7 +4249,7 @@ dependencies = [
 
 [[package]]
 name = "inkvec-server"
-version = "0.3.6"
+version = "0.4.0"
 dependencies = [
  "axum",
  "form_urlencoded",
@@ -4267,7 +4267,7 @@ dependencies = [
 
 [[package]]
 name = "inkvec-sr"
-version = "0.3.6"
+version = "0.4.0"
 dependencies = [
  "image",
  "inkvec-core",
@@ -4277,7 +4277,7 @@ dependencies = [
 
 [[package]]
 name = "inkvec-subpixel"
-version = "0.3.6"
+version = "0.4.0"
 dependencies = [
  "inkvec-core",
  "rayon",
@@ -4285,7 +4285,7 @@ dependencies = [
 
 [[package]]
 name = "inkvec-svgmin"
-version = "0.3.6"
+version = "0.4.0"
 dependencies = [
  "inkvec-core",
  "inkvec-fit",
@@ -4297,7 +4297,7 @@ dependencies = [
 
 [[package]]
 name = "inkvec-trace"
-version = "0.3.6"
+version = "0.4.0"
 dependencies = [
  "image",
  "inkvec-core",
@@ -4310,11 +4310,11 @@ dependencies = [
 
 [[package]]
 name = "inkvec-verified"
-version = "0.3.6"
+version = "0.4.0"
 
 [[package]]
 name = "inkvec-wasm"
-version = "0.3.6"
+version = "0.4.0"
 dependencies = [
  "console_error_panic_hook",
  "inkvec",

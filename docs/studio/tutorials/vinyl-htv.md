@@ -71,6 +71,9 @@ largest colour of the drawing starts at the bottom, which suits most logos. Use 
 the order, and the switch at the left of a colour to leave it out, for example the colour of the
 shirt itself.
 
+Have fewer rolls of vinyl than the drawing has colours? Lower **Colours to cut in**: the colours
+that matter least are cut with the one most like them, and nothing is left out.
+
 At the bottom of the stage, **Finished** shows the piece as it will look; give it the colour of the
 shirt with the dots above it. **Apart** pulls the sheets apart in the order they go on, and each
 sheet has its own picture, with how many pieces it is cut in.

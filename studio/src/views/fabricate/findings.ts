@@ -20,6 +20,7 @@ const TITLES: Record<string, string> = {
   empty: "Nothing to cut",
   thin: "Parts that are too thin",
   gaps: "Gaps that are too narrow",
+  slivers: "Colours too small for a sheet",
   specks: "Pieces that are easily lost",
   bitTooBig: "Places the bit cannot enter",
   unsupported: "Left out of the cut",
@@ -59,6 +60,7 @@ export function verdict(found: Finding[]): { level: FabCheck["level"]; text: str
 /** The change that ends a finding, with what its button says; null when it takes judgement. */
 export function remedy(f: Finding, plan: FabPlan, unit: Unit): { label: string; patch: Partial<FabOptions> } | null {
   if (f.code === "thin") return { label: "Remove them", patch: { removeThin: true } };
+  if (f.code === "slivers" && plan.cuttable > 0) return { label: `Cut in ${plan.cuttable} colour${plan.cuttable === 1 ? "" : "s"}`, patch: { maxColours: plan.cuttable } };
   if (f.code === "tooBig" && plan.largestMm) {
     // Down to what is shown, so the number typed for it fits too.
     const widthMm = Math.floor(plan.largestMm * 10) / 10;

@@ -18,7 +18,7 @@ vi.mock("../lib/ipc", async (original) => {
       fabAnalyze: async () => ({ sizePx: [10, 10], aspect: 1, items: 1, nodes: 3, unsupported: [], colours: inks.map((hex) => ({ hex, coverage: 0.5, background: false, gradient: false, translucent: false })) }),
       fabPrepare: async (_svg: string, o: FabOptions): Promise<FabPlan> => {
         asked.push(structuredClone(o));
-        return { layers: o.include.map(layer), previewSvg: SVG, problemsSvg: SVG, combinedSvg: SVG, dxf: "", sizeMm: [10, 10], designMm: [10, 10], matMm: null, largestMm: null, checks: [] } as FabPlan;
+        return { layers: o.include.map(layer), previewSvg: SVG, problemsSvg: SVG, combinedSvg: SVG, dxf: "", sizeMm: [10, 10], designMm: [10, 10], matMm: null, largestMm: null, joined: o.maxColours === 1 ? [[inks[1], inks[0]]] : [], cuttable: 2, checks: [] } as FabPlan;
       },
     },
   };
@@ -81,6 +81,23 @@ describe("the Fabricate tab", () => {
     await settle();
     expect(last()?.copies).toBe(2);
     expect(document.activeElement).toBe(more());
+  });
+
+  it("cuts in as few colours as asked, and says which went with which", async () => {
+    const { st, el } = await open();
+    st.set({ source: source(), svg: SVG });
+    await settle();
+    const at = (id: string) => el.querySelector<HTMLButtonElement>(`[data-ctl="${id}"]`);
+    expect(at("colours:more")?.disabled).toBe(true);
+    at("colours:less")?.click();
+    await settle();
+    expect(last().maxColours).toBe(1);
+    expect(el.querySelector(".fabink .with .sw")?.getAttribute("title")).toBe(inks[0]);
+    expect(at(`up:${inks[1]}`)).toBeNull();
+    // All of them again is no limit, so that a colour switched on later is not joined.
+    at("colours:more")?.click();
+    await settle();
+    expect(last().maxColours).toBe(0);
   });
 
   it("gives every control a name to be read aloud", async () => {

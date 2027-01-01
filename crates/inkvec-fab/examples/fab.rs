@@ -53,6 +53,10 @@ fn main() {
             .ok()
             .and_then(|v| v.parse().ok())
             .unwrap_or(1),
+        max_colours: std::env::var("FAB_COLOURS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0),
         mat_mm: std::env::var("FAB_MAT").ok().and_then(|v| {
             let (w, h) = v.split_once('x')?;
             Some([w.parse().ok()?, h.parse().ok()?])

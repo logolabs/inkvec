@@ -14,7 +14,7 @@
 use crate::geom::{self, Region, Shape};
 use crate::options::{Check, CutStyle, Level, Mode, Options};
 use crate::regions::{hex, ColourRegion};
-use crate::sheets::Sheet;
+use crate::sheets::{Joined, Sheet};
 use inkvec_core::math::DetMath;
 
 /// Cricut Design Space reports a file with more paths than this as too large. Cricut has
@@ -24,8 +24,8 @@ pub const DESIGN_SPACE_MAX_PATHS: usize = 5_000;
 /// Above this many segments in one sheet, cutter software becomes slow to edit.
 pub const COMFORTABLE_NODES: usize = 2_000;
 
-/// Findings about the colours chosen, before any layer is built.
-pub fn colour_checks(chosen: &[&ColourRegion], unsupported: &[String]) -> Vec<Check> {
+/// Findings about the colours that are cut, before any layer is built.
+pub fn colour_checks(chosen: &[ColourRegion], unsupported: &[String]) -> Vec<Check> {
     let mut out = Vec::new();
     for u in unsupported {
         out.push(Check::new(
@@ -91,6 +91,20 @@ fn narrow(o: &Options) -> Narrow {
     }
 }
 
+/// A finding for each colour that is a sheet of its own and has no part wide enough to cut.
+pub fn sliver_checks(joined: &Joined, o: &Options) -> Vec<Check> {
+    let of = |name: &String| Check {
+        sheet: Some(name.clone()),
+        why: format!(
+            "Every piece of them is narrower than {} mm or smaller than {:.1} mm².",
+            o.min_feature_mm,
+            o.speck_mm2()
+        ),
+        ..Check::new(Level::Warn, "slivers", String::new())
+    };
+    joined.slivers.iter().map(of).collect()
+}
+
 /// Findings about one sheet, each with its place. Parts and specks are judged on what is
 /// handled: of a layered sheet what is seen, since its bleed lies under the colours above and
 /// nobody weeds it; otherwise all of what is cut.
@@ -147,7 +161,7 @@ pub fn sheet_checks(s: &Sheet, o: &Options) -> Vec<Check> {
         ));
     }
     // Pieces too small to weed or to stay on the transfer tape.
-    let speck = 4.0 * w * w;
+    let speck = o.speck_mm2();
     let at: Region = judged
         .iter()
         .filter(|s| geom::shape_area(s) < speck)
@@ -212,7 +226,7 @@ mod tests {
             background: false,
             strokes: vec![],
         };
-        let checks2 = colour_checks(&[&cr1], &[]);
+        let checks2 = colour_checks(&[cr1], &[]);
         assert_eq!(checks2.len(), 2);
         assert_eq!(checks2[0].code, "gradient");
         assert_eq!(checks2[1].code, "translucent");

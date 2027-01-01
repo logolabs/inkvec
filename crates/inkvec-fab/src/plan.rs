@@ -15,7 +15,7 @@ use crate::marks::{self, Layout};
 use crate::options::{Check, CutStyle, Layer, Level, Mode, Options, Plan};
 use crate::preflight;
 use crate::regions::{hex, ColourRegion};
-use crate::sheets::{self, Design, Sheet};
+use crate::sheets::{self, Design, Joined, Sheet};
 use crate::write;
 use inkvec_core::math::DetMath;
 
@@ -72,10 +72,12 @@ impl Page {
 /// `unsupported` is what the loader could not read.
 pub fn plan(colours: &[ColourRegion], unsupported: &[String], o: &Options) -> Plan {
     let set = sheets::chosen(colours, o);
-    let mut checks = preflight::colour_checks(&set, unsupported);
-    let design = Design::new(&set, o);
+    let mut design = Design::new(&set, o);
+    let joined = design.join_colours(o);
+    let mut checks = preflight::colour_checks(&design.colours, unsupported);
+    checks.extend(preflight::sliver_checks(&joined, o));
     if o.mode == Mode::Lines {
-        return plan_lines(&design, checks, o);
+        return plan_lines(&design, joined, checks, o);
     }
     let mut sheets = sheets::build(&design, o, &mut checks);
     for_machine(&mut sheets, o, &mut checks);
@@ -167,6 +169,8 @@ pub fn plan(colours: &[ColourRegion], unsupported: &[String], o: &Options) -> Pl
         design_mm: design.size,
         mat_mm: layout.mat_mm,
         largest_mm: layout.largest_mm,
+        joined: joined.pairs,
+        cuttable: joined.cuttable,
         checks,
     }
 }
@@ -364,11 +368,9 @@ fn problems(checks: &[Check], sheet: Option<&str>, layout: &Layout, o: &Options)
 /// [`Mode::Lines`]: per colour, the line-shaped parts as single strokes along their
 /// centre and everything else round its outline, all in the pen's width, lines ordered to
 /// shorten pen-up travel. The preview draws each line at the width the drawing gave it.
-fn plan_lines(design: &Design, mut checks: Vec<Check>, o: &Options) -> Plan {
+fn plan_lines(design: &Design, joined: Joined, mut checks: Vec<Check>, o: &Options) -> Plan {
     let layout = Layout::new(design.size, design.size, false, o, &mut checks);
-    let last = layout
-        .places()
-        .fold([0.0f64; 2], |a, p| [a[0].max(p[0]), a[1].max(p[1])]);
+    let last = layout.spread();
     let all = [0.0, 0.0, last[0] + design.size[0], last[1] + design.size[1]];
     let shared = marks::shared(all, false, o, &mut checks);
     let page = Page(geom::bounds(&shared).map_or(all, |b| geom::join_bounds(all, b)));
@@ -461,6 +463,8 @@ fn plan_lines(design: &Design, mut checks: Vec<Check>, o: &Options) -> Plan {
         design_mm: design.size,
         mat_mm: layout.mat_mm,
         largest_mm: layout.largest_mm,
+        joined: joined.pairs,
+        cuttable: joined.cuttable,
         checks,
     }
 }

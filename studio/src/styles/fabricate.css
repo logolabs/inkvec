@@ -346,7 +346,7 @@
   align-items: end;
   gap: 8px;
 }
-.fabsize label {
+.fabsize > :is(label, div) {
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -414,6 +414,21 @@
   height: 32px;
 }
 
+.fabmost {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.fabmost .stepper {
+  width: 104px;
+}
+.fabink .with {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
 .fabinks {
   display: flex;
   flex-direction: column;

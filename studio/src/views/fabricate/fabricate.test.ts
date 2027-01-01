@@ -68,6 +68,7 @@ describe("what the preflight found", () => {
     expect(remedy(big, plan(66.58), "mm")).toEqual({ label: "Make it 66.5 mm wide", patch: { widthMm: 66.5 } });
     expect(remedy(big, plan(null), "mm")).toBeNull();
     expect(remedy(findings([check("warn", "thin")])[0], plan(null), "mm")?.patch).toEqual({ removeThin: true });
+    expect(remedy(findings([check("warn", "slivers")])[0], { ...plan(null), cuttable: 4 }, "mm")).toEqual({ label: "Cut in 4 colours", patch: { maxColours: 4 } });
     expect(remedy(findings([check("warn", "gaps")])[0], plan(null), "mm")).toBeNull();
   });
 });

@@ -67,6 +67,23 @@ pub enum CutStyle {
     Hairline,
 }
 
+impl Options {
+    /// Area under which a piece is easily lost: that of a square twice as wide as the
+    /// narrowest part that holds.
+    pub(crate) fn speck_mm2(&self) -> f64 {
+        4.0 * self.min_feature_mm * self.min_feature_mm
+    }
+
+    /// True when every colour is cut from a material of its own.
+    pub(crate) fn sheet_per_colour(&self) -> bool {
+        match self.mode {
+            Mode::Layered | Mode::Inlay | Mode::Lines => true,
+            Mode::Stencil => self.stencil_per_colour,
+            Mode::SingleColour | Mode::Sticker => false,
+        }
+    }
+}
+
 /// A fabrication request. Lengths in millimetres.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -85,6 +102,9 @@ pub struct Options {
     /// Layer order for [`Mode::Layered`], bottom first. Empty: by area, largest at the
     /// bottom, which is how the colours of a traced logo stack in nearly every case.
     pub order: Vec<String>,
+    /// Most colours to cut, where each is a sheet of its own; 0 for all of them. Those that
+    /// matter least are joined to the colour most like them.
+    pub max_colours: usize,
     /// How far a lower layer runs under the layers above it.
     pub bleed_mm: f64,
     /// Narrowest part that can be weeded and will stay stuck.
@@ -145,6 +165,7 @@ impl Default for Options {
             mat_mm: None,
             include: Vec::new(),
             order: Vec::new(),
+            max_colours: 0,
             bleed_mm: 0.8,
             min_feature_mm: 0.8,
             remove_thin: false,
@@ -305,6 +326,11 @@ pub struct Plan {
     pub mat_mm: Option<[f64; 2]>,
     /// The widest design that fits the mat with this many copies.
     pub largest_mm: Option<f64>,
+    /// The colours joined to another by [`Options::max_colours`], each with the one it is cut
+    /// with.
+    pub joined: Vec<[String; 2]>,
+    /// How many of the colours asked for have a piece that can be cut and kept.
+    pub cuttable: usize,
     /// The preflight.
     pub checks: Vec<Check>,
 }

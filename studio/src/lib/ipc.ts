@@ -401,6 +401,8 @@ export interface FabOptions {
   matMm: [number, number] | null;
   include: string[];
   order: string[];
+  /** Most colours to cut, where each is a sheet of its own; 0 for all of them. */
+  maxColours: number;
   bleedMm: number;
   minFeatureMm: number;
   removeThin: boolean;
@@ -496,6 +498,10 @@ export interface FabPlan {
   matMm: [number, number] | null;
   /** The widest design that fits the mat with this many copies. */
   largestMm: number | null;
+  /** The colours `maxColours` joined to another, each with the one it is cut with. */
+  joined: [string, string][];
+  /** How many of the colours asked for have a piece that can be cut and kept. */
+  cuttable: number;
   checks: FabCheck[];
 }
 

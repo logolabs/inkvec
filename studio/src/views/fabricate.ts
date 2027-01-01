@@ -66,6 +66,7 @@ export function createFabricate(store: Store): HTMLElement {
         f.options.include = inks;
         // Largest at the bottom: how a traced logo's colours stack in nearly every case.
         f.options.order = [...inks];
+        f.options.maxColours = 0;
         const kind = kindOf(f.preset, f.options.mode);
         // More than one colour is almost always meant to be cut as more than one.
         if (inks.length > 1 && f.options.mode === "singleColour") f.options.mode = kind.modes[0];

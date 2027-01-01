@@ -74,8 +74,8 @@ export function rememberedFormats(fallback: Formats): Formats {
 /** The choices as the interface shows them now. */
 export function currentInterface(st: State): InterfacePrefs {
   const options: Record<string, unknown> = { ...st.fab.options };
-  delete options.include;
-  delete options.order;
+  // These belong to the drawing, not to the person.
+  for (const own of ["include", "order", "maxColours"]) delete options[own];
   return {
     preset: st.preset,
     tab: st.tab,

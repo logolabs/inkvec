@@ -72,6 +72,17 @@ pub fn extent(set: &[&ColourRegion]) -> Option<[f64; 4]> {
         .reduce(geom::join_bounds)
 }
 
+/// What [`Design::join_colours`] did.
+#[derive(Default)]
+pub struct Joined {
+    /// Each colour that was joined, with the one it is now cut with.
+    pub pairs: Vec<[String; 2]>,
+    /// How many of the colours asked for have a piece that can be cut and kept.
+    pub cuttable: usize,
+    /// The colours left that have none.
+    pub slivers: Vec<String>,
+}
+
 /// The colours to cut, at the size asked for.
 pub struct Design {
     /// Bottom first.
@@ -113,6 +124,74 @@ impl Design {
             colours,
             size: [o.width_mm, (b[3] - b[1]) * s],
         }
+    }
+
+    /// Join colours until at most [`Options::max_colours`] are left, where each is a sheet of
+    /// its own.
+    ///
+    /// What a join costs is how far it moves the colour of what can be cut: the squared
+    /// CIEDE2000 between the two times `a·b / (a + b)` of their areas (Ward's criterion), an
+    /// area counting only in pieces the material holds, neither too narrow nor too small. A
+    /// colour that is nothing but slivers and specks so costs nothing and goes first, to the colour most like it. The larger of
+    /// two gives the joined one its colour and its place in the stack.
+    pub fn join_colours(&mut self, o: &Options) -> Joined {
+        let mut out = Joined::default();
+        if !o.sheet_per_colour() {
+            return out;
+        }
+        // A pen draws a line of any width.
+        let holds = |c: &ColourRegion| match o.mode {
+            Mode::Lines => geom::area(&c.region),
+            _ => geom::opening(&c.region, o.min_feature_mm)
+                .iter()
+                .map(geom::shape_area)
+                .filter(|a| *a >= o.speck_mm2())
+                .sum(),
+        };
+        let mut wide: Vec<f64> = self.colours.iter().map(holds).collect();
+        out.cuttable = wide.iter().filter(|w| **w > 0.0).count();
+        let most = if o.max_colours == 0 {
+            usize::MAX
+        } else {
+            o.max_colours
+        };
+        while self.colours.len() > most {
+            let cost = |i: usize, j: usize| {
+                let apart = delta_e(self.colours[i].rgb, self.colours[j].rgb);
+                let (a, b) = (wide[i], wide[j]);
+                let moved = if a.min(b) > 0.0 { a * b / (a + b) } else { 0.0 };
+                (moved * apart * apart, apart)
+            };
+            let pairs = (0..self.colours.len()).flat_map(|j| (0..j).map(move |i| (i, j)));
+            let Some((i, j)) = pairs.min_by(|&(a, b), &(c, d)| {
+                let (p, q) = (cost(a, b), cost(c, d));
+                p.0.total_cmp(&q.0).then(p.1.total_cmp(&q.1))
+            }) else {
+                break;
+            };
+            let size = |k: usize| (wide[k], self.colours[k].area_mm2);
+            let (into, from) = if size(i) >= size(j) { (i, j) } else { (j, i) };
+            let gone = self.colours.remove(from);
+            let weight = wide.remove(from);
+            let into = into - usize::from(from < into);
+            wide[into] += weight;
+            let to = &mut self.colours[into];
+            to.region = geom::union(&to.region, &gone.region);
+            to.area_mm2 += gone.area_mm2;
+            to.strokes.extend(gone.strokes);
+            let (from, to) = (hex(gone.rgb), hex(to.rgb));
+            for pair in &mut out.pairs {
+                if pair[1] == from {
+                    pair[1].clone_from(&to);
+                }
+            }
+            out.pairs.push([from, to]);
+        }
+        out.slivers = (self.colours.iter().zip(&wide))
+            .filter(|(_, w)| **w <= 0.0)
+            .map(|(c, _)| hex(c.rgb))
+            .collect();
+        out
     }
 
     /// All of it, joined.
@@ -293,6 +372,48 @@ mod tests {
 
     fn design(cs: &[ColourRegion], o: &Options) -> Design {
         Design::new(&chosen(cs, o), o)
+    }
+
+    #[test]
+    fn joining_takes_slivers_first_then_what_is_most_alike() {
+        let mut slivers = geom::rect(40.0, 0.0, 40.2, 20.0);
+        slivers.extend(geom::rect(45.0, 0.0, 45.1, 0.1));
+        let set = [
+            colour([240, 110, 40], geom::rect(0.0, 0.0, 30.0, 20.0)),
+            colour([30, 30, 30], geom::rect(30.0, 0.0, 40.0, 20.0)),
+            colour([40, 30, 20], geom::rect(50.0, 0.0, 53.0, 3.0)),
+            // Far from every other colour, and nowhere wide enough to cut.
+            colour([40, 200, 90], slivers),
+        ];
+        let all: Vec<&ColourRegion> = set.iter().collect();
+        let join = |max_colours| {
+            let o = Options {
+                mode: Mode::Layered,
+                width_mm: 53.0,
+                max_colours,
+                ..Options::default()
+            };
+            let mut d = Design::new(&all, &o);
+            let area = geom::area(&d.outline());
+            let j = d.join_colours(&o);
+            assert!(
+                (geom::area(&d.outline()) - area).abs() < 0.01,
+                "nothing is left out"
+            );
+            (d.colours.iter().map(|c| hex(c.rgb)).collect::<Vec<_>>(), j)
+        };
+        let (kept, j) = join(0);
+        assert_eq!((kept.len(), j.pairs.len(), j.cuttable), (4, 0, 3));
+        assert_eq!(j.slivers, ["#28c85a"]);
+        let (kept, j) = join(3);
+        assert_eq!(kept, ["#f06e28", "#1e1e1e", "#281e14"]);
+        assert!(j.slivers.is_empty() && j.pairs[0][0] == "#28c85a");
+        // The two near blacks, and the orange stays itself however few are asked for.
+        let (kept, _) = join(2);
+        assert_eq!(kept, ["#f06e28", "#1e1e1e"]);
+        let (kept, j) = join(1);
+        assert_eq!(kept, ["#f06e28"]);
+        assert!(j.pairs.iter().all(|p| p[1] == "#f06e28"), "{:?}", j.pairs);
     }
 
     #[test]

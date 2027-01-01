@@ -11,6 +11,7 @@ API in particular should be treated as unstable release to release).
 
 - **Fabricate shows the piece you are making.** It opens on your trace, at its real size with its width and height drawn beside it, on white, kraft, denim, black or any colour. The sheets can be pulled apart in the order they go on and turned with the pointer, and each is shown on its mat.
 - **Fabricate: copies on a mat.** Ask for twelve stickers and a 12 inch mat, and they are laid out in rows on it. If they do not fit, it says how large they may be.
+- **Fabricate: cut in as many colours as you have vinyl.** Ask for four, and the colours that matter least are cut with the one most like them, first those that are nothing but slivers. The fox from a badly saved JPEG came to ten sheets, half of them specks of damage. One click makes it six, and asked for four it is the four the artist used.
 - **Fabricate: one stencil per colour,** all in the same frame with crosses to line them up, so a logo in three colours can be painted in three. One stencil for all of them is still a choice.
 - **Fabricate: a G-code file per sheet,** since each sheet is its own material and its own job, with the length of its cuts.
 - **Studio: a loupe that shows what you gained.** Point at the drawing and a lens follows, the source's pixels on its left half and the vector at the same spot on its right, about six times closer than the view. A new picture's first drawing is swept in from the left, once (not with reduced motion).

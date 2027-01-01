@@ -355,6 +355,7 @@ export function defaultFabOptions(): FabOptions {
     matMm: null,
     include: [],
     order: [],
+    maxColours: 0,
     bleedMm: 0.8,
     minFeatureMm: 0.8,
     removeThin: false,

@@ -71,7 +71,12 @@ cuts to within a quarter inch of its mat's edge, so its 12 × 12 in mat has 11.5
 
 Each colour of the drawing, with its share of the design and a switch to cut it or leave it out.
 Notes mark the *page* (the background, left out at first), a *gradient* and a *see-through*
-colour. **Stacked**, the list is the stack as you will see it, top sheet at the top, and the arrows
+colour. **Colours to cut in** is how many materials you will use. Lower it and the colours that matter
+least are cut with the one most like them, which the list shows: first those that are nothing but
+slivers, as damage in a JPEG leaves behind, then near twins, such as two blacks. Nothing is left
+out, and no gap opens where they were.
+
+**Stacked**, the list is the stack as you will see it, top sheet at the top, and the arrows
 move a colour up or down. The largest colour starts at the bottom, which is how a traced logo's
 colours stack in nearly every case.
 
@@ -136,6 +141,7 @@ much; press a sheet to see it there. Where one change ends the trouble, there is
 | **Parts that are too thin** | Make the design larger, or **Remove them**. |
 | **Gaps that are too narrow** | The waste in them lifts the design when weeding. Make the design larger, or weed those spots by hand. |
 | **Pieces that are easily lost** | Make the design larger, or accept losing them. |
+| **Colours too small for a sheet** | **Cut in *N* colours** joins each to the colour most like it. |
 | **Gradients become one colour**, **See-through colours become solid** | Choose a material close to the average, or leave the colour out. |
 | **Left out of the cut** | The file holds something with no cut line, such as an image. Convert it to shapes first, or trace it. |
 | **A great many pieces** | More than 5,000 cut paths in a sheet: Cricut Design Space is reported to refuse such files. Remove the thin parts, or raise the smallest width. |

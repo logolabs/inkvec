@@ -117,6 +117,11 @@ export function kindOf(id: string | null, mode: FabMode): Kind {
   return named ?? KINDS.find((k) => k.modes.includes(mode)) ?? KINDS[0];
 }
 
+/** Whether every colour is cut from a material of its own. */
+export function sheetPerColour(o: FabOptions): boolean {
+  return o.mode === "stencil" ? o.stencilPerColour : o.mode !== "singleColour" && o.mode !== "sticker";
+}
+
 /** The settings of `kind` for a drawing of `inks` colours. */
 export function settingsOf(kind: Kind, inks: number): Partial<FabOptions> {
   // With one colour there is nothing to stack or to lay beside it.

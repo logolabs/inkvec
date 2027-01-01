@@ -10,7 +10,7 @@ import { copyText, revealAction, saveFiles, WEB } from "../../lib/platform";
 import { count, duration, percent, type State, type Store } from "../../lib/state";
 import { toast } from "../../components/overlays";
 import { findings, remedy, verdict } from "./findings";
-import { changedFrom, KINDS, kindOf, MATS, matOf, MODES, settingsOf, type Kind } from "./kinds";
+import { changedFrom, KINDS, kindOf, MATS, matOf, MODES, settingsOf, sheetPerColour, type Kind } from "./kinds";
 import { hasDrawnProblems } from "./stage";
 import { distance, inUnit, len, MM_PER_IN, size2 } from "./units";
 
@@ -189,17 +189,12 @@ export class Rail {
         h("label", null, h("span.muted", null, "Width"), this.field("width", o.widthMm, (mm) => mm > 0 && this.act.change({ widthMm: mm }))),
         h("span.muted", { "aria-hidden": "true" }, "×"),
         h("label", null, h("span.muted", null, "Height"), this.field("height", o.widthMm * ratio, (mm) => mm > 0 && this.act.change({ widthMm: mm / ratio }))),
+        // Not a label: a click on one presses the first button in it.
         h(
-          "label",
+          "div",
           null,
           h("span.muted", null, "Copies"),
-          h(
-            "span.stepper",
-            null,
-            h("button", { "aria-label": "One copy fewer", "data-ctl": "copies:less", disabled: o.copies <= 1, onclick: () => this.act.change({ copies: o.copies - 1 }) }, icon("minus", 12)),
-            this.number("copies", o.copies, (n) => n >= 1 && this.act.change({ copies: Math.min(500, Math.round(n)) })),
-            h("button", { "aria-label": "One copy more", "data-ctl": "copies:more", onclick: () => this.act.change({ copies: o.copies + 1 }) }, icon("plus", 12)),
-          ),
+          this.stepper("copies", "Copies", "copy", o.copies, 500, (copies) => this.act.change({ copies })),
         ),
       ),
       h(
@@ -242,19 +237,30 @@ export class Rail {
     if (!a) return null;
     const o = f.options;
     const stacked = o.mode === "layered" && o.include.length > 1;
-    const on = o.order.filter((x) => o.include.includes(x));
+    const apart = sheetPerColour(o) && o.include.length > 1;
+    /** What each joined colour is cut with. */
+    const joined = new Map(apart ? f.plan?.joined : []);
+    const on = o.order.filter((x) => o.include.includes(x) && !joined.has(x));
     // Stacked, the list is the stack as it is seen, top sheet at the top; otherwise it is the
     // drawing's own order.
-    const listed = stacked ? [...[...on].reverse(), ...a.colours.map((c) => c.hex).filter((x) => !o.include.includes(x))] : a.colours.map((c) => c.hex);
+    const listed = stacked ? [...[...on].reverse(), ...a.colours.map((c) => c.hex).filter((x) => !on.includes(x))] : a.colours.map((c) => c.hex);
     const move = (hex: string, by: number) => {
       const [i, order] = [on.indexOf(hex), [...on]];
       [order[i], order[i + by]] = [order[i + by], order[i]];
-      this.act.change({ order });
+      this.act.change({ order: [...order, ...joined.keys()] });
     };
     return h(
       "div.card",
       null,
       h("div.cardhead", null, h("span.eyebrow", null, stacked ? "Colours, top sheet first" : "Colours"), h("span.muted.num", null, `${o.include.length} of ${a.colours.length}`)),
+      apart
+        ? h(
+            "div.fabmost",
+            { title: "Those that matter least are cut with the colour most like them" },
+            h("span", null, o.mode === "lines" ? "Pens" : "Colours to cut in"),
+            this.stepper("colours", "Colours to cut in", "colour", Math.min(o.maxColours || Infinity, o.include.length), o.include.length, (n) => this.act.change({ maxColours: n < o.include.length ? n : 0 })),
+          )
+        : null,
       h(
         "div.fabinks",
         null,
@@ -280,8 +286,9 @@ export class Rail {
             }),
             h("span.sw", { style: { background: hex } }),
             h("span.num", null, hex, notes.length ? h("span.muted", null, ` ${notes.join(", ")}`) : null),
+            joined.has(hex) ? h("span.with.muted", null, "cut with", h("span.sw", { title: joined.get(hex), style: { background: joined.get(hex) } })) : null,
             h("span.muted.num", null, percent(c.coverage, 1)),
-            stacked && cut
+            stacked && on.includes(hex)
               ? h(
                   "span.moves",
                   null,
@@ -538,6 +545,15 @@ export class Rail {
         setTimeout(() => (Number.isFinite(n) && n >= 0 && n !== value ? apply(n) : this.touch()));
       },
     }) as HTMLInputElement;
+  }
+
+  /** A whole number from 1 to `most`, typed or stepped; `one` is one of what it counts. */
+  private stepper(id: string, label: string, one: string, value: number, most: number, apply: (n: number) => void): HTMLElement {
+    const step = (by: -1 | 1, word: string, glyph: string) =>
+      h("button", { "aria-label": `One ${one} ${word}`, "data-ctl": `${id}:${by < 0 ? "less" : "more"}`, disabled: value + by < 1 || value + by > most, onclick: () => apply(value + by) }, icon(glyph, 12));
+    const typed = this.number(id, value, (n) => n >= 1 && apply(Math.min(most, Math.round(n))));
+    typed.setAttribute("aria-label", label);
+    return h("span.stepper", null, step(-1, "fewer", "minus"), typed, step(1, "more", "plus"));
   }
 
   /** A length in the chosen unit, with the unit after it; applies millimetres. */

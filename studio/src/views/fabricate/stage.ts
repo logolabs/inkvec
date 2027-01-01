@@ -1,6 +1,6 @@
 /**
  * The Fabricate stage: the finished piece at its real size on what it goes on, its sheets
- * pulled apart in space, or one sheet as it lies on the mat with every cut line drawn.
+ * pulled apart, or one sheet as it lies on the mat with every cut line drawn.
  *
  * Every document of a plan is in millimetres and shares one frame, whose origin is the first
  * copy's upper left corner. So everything here is placed by its own `viewBox` in one SVG, and
@@ -218,7 +218,7 @@ export class Stage {
     ]);
   }
 
-  /** The sheets one above the other in space, in the order they go on. */
+  /** The sheets one above the other, in the order they go on. */
   private apart(plan: FabPlan): HTMLElement {
     const n = plan.layers.length;
     const [w, hh] = plan.sizeMm;
@@ -239,10 +239,11 @@ export class Stage {
         return slab;
       }),
     );
-    stack.style.setProperty("--gap", `${gap}px`);
     /** Turned by hand; the size stays what it was at the angle it opened at. */
     const pose = () => {
-      stack.style.setProperty("--tilt", `${this.turn.tilt}deg`);
+      const tilt = (this.turn.tilt * Math.PI) / 180;
+      stack.style.setProperty("--flat", Math.cos(tilt).toFixed(4));
+      stack.style.setProperty("--rise", `${(gap * Math.sin(tilt)).toFixed(2)}px`);
       stack.style.setProperty("--spin", `${this.turn.spin}deg`);
     };
     pose();

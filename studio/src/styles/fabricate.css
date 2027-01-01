@@ -132,7 +132,6 @@
   inset: 0;
   display: grid;
   place-items: center;
-  perspective: 1800px;
   background: radial-gradient(70% 70% at 50% 45%, #f4f7f3, var(--mat));
   cursor: grab;
   touch-action: none;
@@ -140,18 +139,21 @@
 .apart:active {
   cursor: grabbing;
 }
+/* An exploded drawing: every sheet turned by --spin, seen from above so that --flat of its
+   depth is left, and lifted --rise above the one before it. All of it in the plane, since 3D
+   transforms lie flat where a webview draws without the graphics card. */
 .stack {
   position: relative;
-  transform-style: preserve-3d;
-  transform: rotateX(var(--tilt, 56deg)) rotateZ(var(--spin, -34deg));
+  --spin: -34deg;
+  --flat: 0.56;
 }
 .slab {
   position: absolute;
   inset: 0;
-  transform: translateZ(calc(var(--at) * var(--gap)));
+  --lie: scaleY(var(--flat)) rotate(var(--spin));
+  transform: translateY(calc(var(--at) * var(--rise) * -1)) var(--lie);
   border: 1px solid rgba(26, 24, 22, 0.16);
   border-radius: 6px;
-  background: rgba(255, 255, 255, 0.04);
 }
 .slab svg {
   width: 100%;
@@ -180,15 +182,15 @@
 }
 @keyframes pull-apart {
   from {
-    transform: translateZ(0);
+    transform: translateY(0) var(--lie);
   }
 }
 @keyframes breathe {
   from {
-    transform: translateZ(calc(var(--at) * 12px));
+    transform: translateY(calc(var(--at) * -10px)) var(--lie);
   }
   to {
-    transform: translateZ(calc(var(--at) * 78px));
+    transform: translateY(calc(var(--at) * -62px)) var(--lie);
   }
 }
 
@@ -590,14 +592,13 @@
 .fabdemo {
   display: grid;
   place-items: center;
-  perspective: 900px;
   cursor: default;
   background: radial-gradient(70% 70% at 50% 45%, #f4f7f3, var(--mat));
 }
 .fabdemo .stack {
   width: 185px;
   height: 185px;
-  --gap: 52px;
+  --rise: 43px;
 }
 
 @media (max-width: 760px) {

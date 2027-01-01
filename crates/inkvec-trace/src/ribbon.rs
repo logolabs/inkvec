@@ -83,6 +83,7 @@ pub use score::Score;
 
 use std::collections::HashMap;
 
+use crate::share;
 use inkvec_core::{Point, Polyline, Vec2};
 use inkvec_fit::curves::Segment;
 use inkvec_fit::primitives::{fit_primitive_or_arcs, PrimitiveFit};
@@ -516,6 +517,9 @@ fn has_stray_tip(b: &boundary::Boundary, mask: &FaceMask, lines: &[Centreline], 
     })
 }
 
+/// What asking one pixel for the nearest boundary takes, ns.
+const NEAREST_NS: u64 = 350;
+
 /// Interior pixels of the face (centres at least 1 px inside its measured boundary) that
 /// the strokes leave unpainted: farther than `h + 0.25` px from every centreline under
 /// `join`. At most every second pixel in each direction is tested on faces of over 20000
@@ -529,18 +533,26 @@ fn uncovered(
     style: Style,
 ) -> Result<usize, Decline> {
     let stride = if mask.area() > 20_000 { 2 } else { 1 };
-    let mut pts = Vec::new();
-    for y in (0..mask.h).step_by(stride) {
-        for x in (0..mask.w).step_by(stride) {
+    // Each pixel is asked on its own, so the rows are shared between threads; `collect` keeps
+    // the points in raster order.
+    let row = |y: usize| {
+        (0..mask.w).step_by(stride).filter_map(move |x| {
             if !mask.on[y * mask.w + x] {
-                continue;
+                return None;
             }
             let p = mask.point_of(y * mask.w + x);
-            if b.grid.nearest(p, 1.0).is_none() {
-                pts.push(p);
-            }
-        }
-    }
+            b.grid.nearest(p, 1.0).is_none().then_some(p)
+        })
+    };
+    let rows = 0..mask.h;
+    let pts: Vec<Point> = if share::worth(mask.area() / (stride * stride), NEAREST_NS) {
+        rows.into_par_iter()
+            .step_by(stride)
+            .flat_map_iter(row)
+            .collect()
+    } else {
+        rows.step_by(stride).flat_map(row).collect()
+    };
     // A pointed corner is painted farther from its vertex than the half-width.
     let reach = match style.join {
         Join::Miter => h * join::MITER_LIMIT,
@@ -978,6 +990,75 @@ mod tests {
             "{s:?} {e:?}"
         );
         assert!(r.score.worst < 0.3, "{:?}", r.score);
+    }
+
+    /// Pairing a face's points across it and testing its pixels against its strokes give what
+    /// one loop over the points, and one over the pixels, gives.
+    #[test]
+    fn pairing_and_coverage_in_parallel_equal_the_loops() {
+        for (n, h) in [(64, 4.0), (400, 38.0)] {
+            let s = n as f64 / 64.0;
+            let centre = [
+                Point::new(14.0 * s, 20.0 * s),
+                Point::new(47.0 * s, 41.0 * s),
+            ];
+            let (labels, rings) = stroke_face(&centre, h, n);
+            let bb = FaceMask::bounding_boxes(&labels, n, n, 2);
+            let mask = FaceMask::from_labels(&labels, n, 1, bb[1].expect("ink"));
+            let inside = |p: Point| {
+                let at = |v: f64| (v.round().max(0.0) as usize).min(n - 1);
+                labels[at(p.y) * n + at(p.x)] == 1
+            };
+            let b = boundary::Boundary::new(&rings, &inside, 2.0).expect("a ring");
+            let pairs: Vec<Option<f64>> = (0..b.len())
+                .map(|i| b.across(b.pts[i], b.pt_n[i], i, 3.0 * h).map(|x| x.0))
+                .collect();
+            assert!(pairs.iter().flatten().count() > b.len() / 2);
+            // A stroke half as wide as the face, so that pixels are left over.
+            let line = Centreline {
+                path: FittedPath {
+                    start: centre[0],
+                    segments: vec![Segment::Line(centre[1])],
+                    closed: false,
+                },
+                prim: None,
+            };
+            let lines = [line];
+            let stride = if mask.area() > 20_000 { 2 } else { 1 };
+            let mut pts = Vec::new();
+            for y in (0..mask.h).step_by(stride) {
+                for x in (0..mask.w).step_by(stride) {
+                    let p = mask.point_of(y * mask.w + x);
+                    if mask.on[y * mask.w + x] && b.grid.nearest(p, 1.0).is_none() {
+                        pts.push(p);
+                    }
+                }
+            }
+            let half = 0.5 * h;
+            let d =
+                refine::point_distances(&lines, &pts, half, half + 0.5, Style::from(Join::Round));
+            let left = d.iter().filter(|&&x| x > half + 0.25).count() * stride * stride;
+            assert!(left > 20, "{left} left over");
+            for threads in [1, 2, 16] {
+                let pool = rayon::ThreadPoolBuilder::new()
+                    .num_threads(threads)
+                    .build()
+                    .expect("a pool");
+                let both = || {
+                    (
+                        b.pair(3.0 * h),
+                        uncovered(&b, &mask, &lines, half, Style::from(Join::Round)),
+                    )
+                };
+                let (p, u) = pool.install(|| share::always(both));
+                assert_eq!(p, pairs, "{threads} threads");
+                assert_eq!(
+                    u,
+                    Err(Decline::Uncovered { pixels: left }),
+                    "{threads} threads"
+                );
+            }
+        }
     }
 
     #[test]

@@ -44,7 +44,7 @@ This document outlines Inkvec's known limitations, failure modes, performance tr
 ### 2.5 Occlusion & Hidden Layer Inpainting (Amodal Vectorization)
 - **Assumption:** Inkvec traces visible surface boundaries that project light onto the camera / sensor grid.
 - **Limitation:** Inkvec generates a 2D planar partition (DCEL) or recovers layer ordering strictly through boundary containment and alpha-channel heuristics (`--layers`).
-- **Failure Mode:** Inkvec **cannot guess or complete occluded geometry**. If a red circle sits partially behind a blue square, Inkvec vectorizes the visible circular crescent and the square; it does not hallucinate the hidden backside of the circle into a complete 360° disc.
+- **Failure Mode:** Inkvec completes a covered shape only where its visible outline says how it goes on, and continues it under the shape in front. On drawings with many overlapping shapes most covered shapes still come back cut: of 630 shapes at least 10% covered in 120 OpenMoji pictures it drew 75 whole, of 162 in product logos 46. What the picture does not show is not guessed.
 
 ---
 

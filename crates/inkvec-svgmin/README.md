@@ -60,8 +60,9 @@ noto-emoji, openmoji, twemoji), at the defaults:
 | lucide, material-icons | ~0–6% (little left in the geometry) | 1–9% | 0.0006 | 0.005 |
 | **all 40** | **23.9%** | **23.5%** | **0.0077** | **0.036** |
 
-For scale, the tracer's own colour error against these files averages 0.148, so the
-rewrite is twenty times below it — invisible. Individual files reach 56%; the heaviest
+For scale, the tracer's own colour error averages 0.028 on the 246 icons of the gate, more
+than three times as much, and around 1.0 is where a trained eye starts to see a difference:
+the rewrite is invisible. Individual files reach 56%; the heaviest
 goes from 213 KB to 95 KB.
 
 The two columns answer different questions, and both are worth reading. *Numbers* is the
@@ -75,7 +76,7 @@ would do.
 ### What each tier costs
 
 Three different bargains, on the same 40 files (`bench/svgmin_tiers.py`). dE00 is against
-the artist's own file, rendered at 1024 px; the tracer's own error on these files is 0.148,
+the artist's own file, rendered at 1024 px; the tracer's own error on the gate's 246 icons is 0.028,
 and around 1.0 is where a trained eye starts to see a difference.
 
 | tier | | bytes saved | mean dE00 | worst dE00 |

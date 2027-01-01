@@ -16,7 +16,7 @@ bargain:
 
 dE00 is the mean colour error of the rendered result against the rendered original at
 1024 px, which is the same basis every other number in this crate is quoted on. For scale,
-the tracer's own error against these files is 0.148, and around 1.0 is where a trained eye
+the tracer's own error on the gate's 246 icons is 0.028, and around 1.0 is where a trained eye
 starts to see a difference.
 """
 from __future__ import annotations

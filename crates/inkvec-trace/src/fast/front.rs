@@ -130,7 +130,7 @@ fn trace(
                 "lossy intake: {halos} halo components and {specks} halo specks given back"
             );
         }
-        runs.merge_same_inks(&inks, lossy.then_some(crate::color::SOFT_SAME_INK_DE00));
+        runs.merge_same_inks(&inks, lossy.then_some(opts.colour_step));
     }
     sw.mark("slivers");
     inkvec_core::progress::begin("despeckle");

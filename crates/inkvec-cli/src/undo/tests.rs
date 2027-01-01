@@ -212,6 +212,8 @@ fn the_codec_repeats_what_a_real_one_did() {
     let of = |n: usize| n as f64 / (3 * SIDE * SIDE) as f64;
     assert!(of(far[0]) > 0.9 && of(far[3]) < 0.01, "{far:?}");
     // What the file does not say, or says of another picture, is not guessed.
+    // Saved at the quality that the limits for a codec's colours were measured at.
+    assert_eq!(codec.colour_step(), 1.0);
     assert_eq!(Codec::read(&SAVED[..200]), None);
     assert_eq!(Codec::read(b"\x89PNG\r\n\x1a\n"), None);
 }

@@ -170,6 +170,7 @@ pub(crate) fn color_options(args: &Args, width: usize, height: usize) -> ColorOp
         lossy_intake: args.lossy == inkvec_sr::Mode::On,
         restored: args.restored,
         undone: args.undone,
+        colour_step: args.codec.as_ref().map_or(1.0, |c| c.colour_step()),
         codec_noise: args.codec_noise.clone(),
         exact_pixels: args.exact_pixels,
         subpixel: args.subpixel_net.then_some(inkvec_subpixel::scores),

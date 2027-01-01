@@ -212,6 +212,9 @@ pub struct ColorOptions {
     /// them: colours are still looked for as on a lossy intake, but the edges are true enough
     /// for the boundary solve and what follows it.
     pub undone: bool,
+    /// How coarsely the codec that the intake went through rounded its colours, in units of the
+    /// steps at quality 80, where the limits for a codec's colours were measured. 1 if unknown.
+    pub colour_step: f32,
     /// Where they were, how far off its colours may still be.
     pub codec_noise: Option<std::sync::Arc<CodecNoise>>,
     /// Whether each pixel is the average of what it covers. Then Quality also looks for shapes
@@ -254,6 +257,7 @@ impl Default for ColorOptions {
             lossy_intake: false,
             restored: false,
             undone: false,
+            colour_step: 1.0,
             codec_noise: None,
             exact_pixels: Exact::No,
             subpixel: None,
@@ -394,7 +398,15 @@ pub fn trace_color_full_with_alpha(
 
     despeckle(&mut labels, img.width, img.height, min_region);
     if let Some(known) = plateaus.as_ref().map(|p| p.colours.len()) {
-        fast::clean_lossy_labels(&mut labels, img, &rgb, &pal, known, source_alpha);
+        fast::clean_lossy_labels(
+            &mut labels,
+            img,
+            &rgb,
+            &pal,
+            known,
+            opts.colour_step,
+            source_alpha,
+        );
         // It moves borders pixel by pixel, and leaves crumbs of the codec's noise behind.
         let least = fine::crumb(img.width, img.height).max(min_region);
         despeckle(&mut labels, img.width, img.height, least);

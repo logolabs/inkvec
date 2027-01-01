@@ -171,6 +171,18 @@ impl Codec {
         (self.width, self.height)
     }
 
+    /// How coarsely colours are rounded, in units of the steps at quality 80: the mean step of
+    /// a block's mean colour and of its slowest wave each way. 1 for a picture without colours.
+    pub fn colour_step(&self) -> f32 {
+        /// The same at quality 80 (T.81 table K.2, as the IJG's library scales it).
+        const AT_80: f32 = 7.0;
+        let Some(colours) = self.channels.get(1..).filter(|c| !c.is_empty()) else {
+            return 1.0;
+        };
+        let steps = (colours.iter()).flat_map(|c| [c.table[0], c.table[1], c.table[N]]);
+        steps.sum::<f32>() / (3 * colours.len()) as f32 / AT_80
+    }
+
     /// The pixels that a block of brightness and of each of the two colours covers, across and
     /// down.
     pub fn blocks(&self) -> [(usize, usize); 3] {

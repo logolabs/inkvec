@@ -300,18 +300,35 @@ fn test_acute_corner_apex_recovery() {
             "foreground face must have at least one boundary ring"
         );
 
-        let cfg = inkvec_fit::FitConfig::default();
         let mut min_apex_dist = f64::INFINITY;
 
         for ring in fg_rings {
             for &(edge_idx, _) in ring {
+                // Drawn from its areas, as the program does. (The curve program, which places its
+                // joints on the points of the polygon, misses the 20° apex by 1.1 px: every point
+                // near it is right for its pixel, and none is at the apex.)
                 let edge = &trace.map.edges[edge_idx];
-                let poly = edge.as_polyline();
-                let fitted = inkvec_fit::multimodel::optimal_multimodel(&poly, &cfg);
+                let solved = &trace.solved[edge_idx];
+                let readings: Vec<_> = (solved.readings.iter())
+                    .map(|t| inkvec_invert::Reading {
+                        side: t.side,
+                        pixel: t.pixel,
+                        area: t.area,
+                        doubt: t.doubt,
+                    })
+                    .collect();
+                let cells =
+                    inkvec_invert::Cells::new(&solved.points, &edge.sigma, &readings, edge.closed);
+                let prices = inkvec_invert::Prices::at(canvas as f64);
+                let drawn = inkvec_invert::draw(cells, [[0.0; 2]; 2], &prices).expect("a drawing");
 
-                let mut vertices = vec![fitted.start];
-                for seg in &fitted.segments {
-                    vertices.push(seg.end());
+                let mut vertices = vec![drawn.drawing.start];
+                for seg in &drawn.drawing.segments {
+                    vertices.push(match *seg {
+                        inkvec_invert::Segment::Line(p)
+                        | inkvec_invert::Segment::Arc(_, p)
+                        | inkvec_invert::Segment::Cubic(_, _, p) => p,
+                    });
                 }
 
                 for v in vertices {

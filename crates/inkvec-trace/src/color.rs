@@ -117,22 +117,6 @@ pub(crate) fn linear_to_srgb(c: f32) -> f32 {
     }
 }
 
-/// Cluster in plain sRGB instead of OKLab. Not a shipping option: it is here so the
-/// question "what if grouping were done in RGB" can be answered with a measurement
-/// rather than an argument. Both transforms honour it, so they stay inverses.
-/// `INKVEC_PALETTE_RGB`, in a `research` build only; a constant `false` otherwise.
-#[inline]
-fn palette_rgb_space() -> bool {
-    #[cfg(feature = "research")]
-    {
-        // Asked once per pixel, so cached here rather than looked up each time.
-        static F: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        *F.get_or_init(|| inkvec_core::env::flag("INKVEC_PALETTE_RGB"))
-    }
-    #[cfg(not(feature = "research"))]
-    false
-}
-
 /// sRGB in `[0, 1]` to OKLab (Ottosson).
 ///
 /// Decode to linear RGB, multiply by Ottosson's `M1` to get cone-like `(l, m, s)`, take the
@@ -140,13 +124,6 @@ fn palette_rgb_space() -> bool {
 /// 1 for white; `a` and `b` stay within about ±0.4 for sRGB colours. The cube root is
 /// defined for negative input, so out-of-gamut values do not produce NaN.
 pub fn rgb_to_oklab(rgb: [f32; 3]) -> Oklab {
-    if palette_rgb_space() {
-        return Oklab {
-            l: rgb[0],
-            a: rgb[1],
-            b: rgb[2],
-        };
-    }
     let r = srgb_to_linear(rgb[0]);
     let g = srgb_to_linear(rgb[1]);
     let b = srgb_to_linear(rgb[2]);
@@ -173,9 +150,6 @@ pub fn rgb_to_oklab(rgb: [f32; 3]) -> Oklab {
 /// channel after encoding, so the round trip holds (to float rounding) only inside the
 /// gamut.
 pub fn oklab_to_rgb(c: Oklab) -> [f32; 3] {
-    if palette_rgb_space() {
-        return [c.l, c.a, c.b];
-    }
     let l_ = c.l + 0.396_337_78 * c.a + 0.215_803_76 * c.b;
     let m_ = c.l - 0.105_561_346 * c.a - 0.063_854_17 * c.b;
     let s_ = c.l - 0.089_484_18 * c.a - 1.291_485_5 * c.b;
@@ -268,6 +242,47 @@ pub const BLEND_INTERIOR_FRACTION: f32 = 0.25;
 /// the palm then grew a radial gradient to explain them. A candidate is discarded as
 /// coverage only when at least this fraction of its pixels straddle.
 pub const BLEND_STRADDLE_FRACTION: f32 = 0.5;
+
+/// A blend-coloured candidate without any interior that does not straddle is still coverage
+/// when fewer than this share of its pixels hold one colour.
+///
+/// Where a gap or a finger is thinner than a pixel, the neighbours of a blend are blends
+/// themselves, and none lies nearer either ink: between the fingers of a hand 128 px across,
+/// 46 % of the pixels of "skin at a third" straddled and the gaps were painted with it. But an
+/// ink is one colour, and wherever it fills a pixel it leaves that colour there, however thin
+/// it is, while coverage takes every value between the two. On half the corpus at 128 px, 470
+/// candidates got here. Of the 307 that the artist's file does not have, 179 are found out by
+/// this, and so are two of the 144 it has.
+pub(crate) const ONE_COLOUR: f32 = 0.1;
+
+/// The largest share of `pixels`, a colour and how many hold it each, that is within one 8-bit
+/// level of one of them in every coordinate (0..1).
+pub(crate) fn one_colour<const N: usize>(pixels: &mut [([f32; N], u32)]) -> f32 {
+    const LEVEL: f32 = 1.01 / 255.0;
+    let total: u64 = pixels.iter().map(|p| u64::from(p.1)).sum();
+    if total == 0 {
+        return 1.0;
+    }
+    // Ordered by the first coordinate, only a short run of them is that close.
+    pixels.sort_unstable_by(|a, b| {
+        let by = a.0.iter().zip(&b.0).map(|(p, q)| p.total_cmp(q));
+        by.fold(std::cmp::Ordering::Equal, std::cmp::Ordering::then)
+    });
+    let mut from = 0;
+    let mut most = 0u64;
+    for p in pixels.iter() {
+        while pixels[from].0[0] < p.0[0] - LEVEL {
+            from += 1;
+        }
+        let close = |q: &[f32; N]| p.0.iter().zip(q).all(|(a, b)| (a - b).abs() <= LEVEL);
+        let run = pixels[from..]
+            .iter()
+            .take_while(|q| q.0[0] <= p.0[0] + LEVEL);
+        most = most.max(run.filter(|q| close(&q.0)).map(|q| u64::from(q.1)).sum());
+    }
+    most as f32 / total as f32
+}
+
 /// How much further along the A–B axis a neighbour must sit, as a fraction of the axis,
 /// to count as being on the far side. Above quantisation noise for a pair of inks that
 /// differ by more than a few levels.
@@ -376,6 +391,7 @@ pub const PARAMS_PER_INK: f64 = 3.0;
 pub const SAME_INK_DE00: f32 = 1.5;
 pub(crate) mod distinct;
 mod mdl;
+pub(crate) mod plateaus;
 pub(crate) mod represent;
 pub(crate) mod snap;
 #[cfg(test)]
@@ -943,11 +959,22 @@ pub fn extract_palette_mdl(
     ev: PaletteEvidence,
 ) -> Palette {
     let ids = distinct::ColourIds::of_rgb(rgb);
-    extract_palette_mdl_ids(rgb, &ids, width, height, merge_distance, max_colors, ev)
+    extract_palette_mdl_ids(
+        rgb,
+        &ids,
+        width,
+        height,
+        merge_distance,
+        max_colors,
+        ev,
+        &[],
+    )
 }
 
 /// [`extract_palette_mdl`] with the image's colour ids already numbered
-/// ([`distinct::ColourIds::of_rgb`]), so the caller can share them with [`label_image_ids`].
+/// ([`distinct::ColourIds::of_rgb`]), so the caller can share them with [`label_image_ids`],
+/// and with the inks a lossy picture is `known` to hold, which come first as they are.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn extract_palette_mdl_ids(
     rgb: &[[f32; 3]],
     ids: &distinct::ColourIds,
@@ -956,9 +983,10 @@ pub(crate) fn extract_palette_mdl_ids(
     merge_distance: f32,
     max_colors: usize,
     ev: PaletteEvidence,
+    known: &[[f32; 3]],
 ) -> Palette {
     let view = mdl::ClassicView::new(rgb, ids, width, height);
-    mdl::extract(&view, merge_distance, max_colors, ev)
+    mdl::extract(&view, merge_distance, max_colors, ev, known)
 }
 
 /// The perceptual floor: is `c` within `same_ink_de00` (CIEDE2000) of the accepted ink

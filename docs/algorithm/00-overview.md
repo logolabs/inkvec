@@ -4,9 +4,9 @@
 > model-selection problem under one description-length objective.
 
 **Source:** the whole tree; this page indexes it.
-**Entry points:** `inkvec_trace::trace_color_full_with_alpha` (`crates/inkvec-trace/src/lib.rs:299`,
+**Entry points:** `inkvec_trace::trace_color_full_with_alpha` (`crates/inkvec-trace/src/lib.rs:301`,
 called via `trace_color_full` at `lib.rs:265`) for the raster-to-planar-map half;
-`inkvec_cli::trace_image` (`crates/inkvec-cli/src/lib.rs:198`) for the whole command, intake
+`inkvec_cli::trace_image` (`crates/inkvec-cli/src/lib.rs:199`) for the whole command, intake
 through SVG text.
 **Pipeline position:** none — this is the front door. Every numbered stage document assumes
 the reader has this one.
@@ -67,7 +67,7 @@ information (clamped so the ratio is never below `e`, i.e. `lambda >= 1`). For a
 canvas at 0.1px precision that is `ln(2560) ≈ 7.85` nats per coordinate pair — not the 1.0 a
 first guess suggests, and the difference is "roughly a factor of two in emitted segment
 count" per the doc comment. The fill-selection variant of the same idea is
-`gradient::bic_lambda(n) = 0.5 * ln(n)` (`crates/inkvec-trace/src/gradient.rs:325`), the
+`gradient::bic_lambda(n) = 0.5 * ln(n)` (`crates/inkvec-trace/src/gradient.rs:469`), the
 Bayesian information criterion value: a large region has to earn a gradient with
 proportionally more evidence than a small one does.
 
@@ -92,35 +92,35 @@ each timed by the `Stopwatch` (`crates/inkvec-trace/src/lib.rs:1228`, `mark` at 
 
 | mark | line | stage | what it decides |
 |---|---|---|---|
-| — | `crates/inkvec-cli/src/lib.rs:296` (`intake`) | **intake** | decode (format from the file's signature, EXIF orientation applied, an ICC profile converted to sRGB; `crates/inkvec-trace/src/load.rs`), undo a nearest-neighbour upscale by any factor of 2 or more (exact), reduce a resampled or blurred raster to its detail (soft intake, Quality), optional SR clean-up, resolution normalisation, alpha matting — doc `01-intake.md` |
-| `palette` | `crates/inkvec-trace/src/lib.rs:423` (`color::extract_palette_mdl_ids` :409) | palette | how many inks, and which colours, by MDL against measured pixel noise |
-| `labels` | `crates/inkvec-trace/src/lib.rs:542` (`color::label_image_ids` :427) | labels | which ink each pixel is assigned to |
-| `despeckle` | `crates/inkvec-trace/src/lib.rs:546` | despeckle | absorb regions below `min_region` into their most common neighbour |
-| `blend_absorb` | `crates/inkvec-trace/src/lib.rs:584` (`absorb_blend_slivers` :562 / `reassign_blend_pixels` :571) | blend absorption | anti-aliased pixels between two inks are not a third ink; stop them minting sliver faces |
-| `merge_bands` | `crates/inkvec-trace/src/lib.rs:613` (`gradient::merge_gradient_bands_with_ink` :600) | gradient bands | whether adjacent palette bands are really one gradient |
-| `carve` | `crates/inkvec-trace/src/lib.rs:683` (`gradient::carve_residual_features_with_detail_noise` :666) | carve | cut out a feature the palette quantised into its surroundings before a gradient is asked to explain it |
-| `split` | `crates/inkvec-trace/src/lib.rs:697` (`split_components` :696) | split | a face is a *connected* region, not "everywhere this colour appears"; a map with more components than `u16` face ids can number (`MAX_FACES`, 65,535) first has its smallest merged into a neighbour (`regions::cap_components`) |
-| `saddles` | `crates/inkvec-trace/src/lib.rs:1102` (`merge_saddle_faces` :1091) | saddle join | resolve the one ambiguity labels cannot: four pixels meeting diagonally at one corner |
-| `build_map` | `crates/inkvec-trace/src/lib.rs:1106` (`planar::build` :1105) | planar map | shared edges between exactly two faces, from the exact integer label grid, read off its row runs (`planar/cracks.rs`, `planar/runs.rs`) |
-| `symmetry_detect` | `crates/inkvec-trace/src/lib.rs:1121` | refinement setup | since 2026-09-30 this mark times only the setup of the refinement's inputs (each face's fill model and opacity); `symmetry::detect` itself runs inside the next mark |
-| `refine_subpix` | `crates/inkvec-trace/src/lib.rs:1156` (`symmetry::detect` beside `planar::measure_subpixel`, `lib.rs:1125-1129`; `Refined::apply`, `:1155`) | symmetry detect + sub-pixel | find mirror pairs on the label lattice, where the comparison is exact, and, at the same time, measure where each boundary point sits along its local normal (the 0.5-coverage level); both only read the lattice map, so they run side by side under `rayon::join`, and the measured points are written back afterwards |
-| `refine_junc` | `crates/inkvec-trace/src/lib.rs:1159` (`planar::refine_junctions` :1158) | junctions | settle shared endpoints |
-| `boundary_opt` | `crates/inkvec-trace/src/lib.rs:1167` (`boundary_opt::optimise_for` :1166) | boundary solve | move every boundary point at once so the *rendered* partition matches the image; not run when its band tables would pass a memory budget (`boundary_opt/band.rs`) |
-| `decode` | `crates/inkvec-trace/src/lib.rs:1189` (`decode::decode_faces` :1178) | decode | order-first colour/geometry fix for faces too thin to own a fully-covered pixel; off unless `INKVEC_DECODE` (*research build*) is set |
+| — | `crates/inkvec-cli/src/lib.rs:297` (`intake`) | **intake** | decode (format from the file's signature, EXIF orientation applied, an ICC profile converted to sRGB; `crates/inkvec-trace/src/load.rs`), undo a nearest-neighbour upscale by any factor of 2 or more (exact), reduce a resampled or blurred raster to its detail (soft intake, Quality), optional SR clean-up, resolution normalisation, alpha matting — doc `01-intake.md` |
+| `palette` | `crates/inkvec-trace/src/lib.rs:425` (`color::extract_palette_mdl_ids` :409) | palette | how many inks, and which colours, by MDL against measured pixel noise |
+| `labels` | `crates/inkvec-trace/src/lib.rs:550` (`color::label_image_ids` :427) | labels | which ink each pixel is assigned to |
+| `despeckle` | `crates/inkvec-trace/src/lib.rs:554` | despeckle | absorb regions below `min_region` into their most common neighbour |
+| `blend_absorb` | `crates/inkvec-trace/src/lib.rs:592` (`absorb_blend_slivers` :562 / `reassign_blend_pixels` :571) | blend absorption | anti-aliased pixels between two inks are not a third ink; stop them minting sliver faces |
+| `merge_bands` | `crates/inkvec-trace/src/lib.rs:621` (`gradient::merge_gradient_bands_with_ink` :600) | gradient bands | whether adjacent palette bands are really one gradient |
+| `carve` | `crates/inkvec-trace/src/lib.rs:691` (`gradient::carve_residual_features` :666) | carve | cut out a feature the palette quantised into its surroundings before a gradient is asked to explain it |
+| `split` | `crates/inkvec-trace/src/lib.rs:705` (`split_components` :696) | split | a face is a *connected* region, not "everywhere this colour appears"; a map with more components than `u16` face ids can number (`MAX_FACES`, 65,535) first has its smallest merged into a neighbour (`regions::cap_components`) |
+| `build_map` | `crates/inkvec-trace/src/lib.rs:1111` (`planar::build` :1105) | planar map | shared edges between exactly two faces, from the exact integer label grid, read off its row runs (`planar/cracks.rs`, `planar/runs.rs`) |
+| `symmetry_detect` | `crates/inkvec-trace/src/lib.rs:1126` | refinement setup | since 2026-09-30 this mark times only the setup of the refinement's inputs (each face's fill model and opacity); `symmetry::detect` itself runs inside the next mark |
+| `refine_subpix` | `crates/inkvec-trace/src/lib.rs:1164` (`symmetry::detect` beside `planar::measure_subpixel`, `lib.rs:1125-1129`; `Refined::apply`, `:1155`) | symmetry detect + sub-pixel | find mirror pairs on the label lattice, where the comparison is exact, and, at the same time, measure where each boundary point sits along its local normal (the 0.5-coverage level); both only read the lattice map, so they run side by side under `rayon::join`, and the measured points are written back afterwards |
+| `refine_junc` | `crates/inkvec-trace/src/lib.rs:1164` (`planar::refine_junctions` :1158) | junctions | settle shared endpoints |
+| `boundary_opt` | `crates/inkvec-trace/src/lib.rs:1172` (`boundary_opt::optimise_for` :1166) | boundary solve | move every boundary point at once so the *rendered* partition matches the image; not run when its band tables would pass a memory budget (`boundary_opt/band.rs`) |
 | `symmetry` | `crates/inkvec-trace/src/lib.rs:1199` (`symmetry::enforce` :1197) | symmetry enforce | put back the exactness every upstream tie-break quietly broke |
-| — | `crates/inkvec-cli/src/pipeline.rs:255` (`trace_total`) | — | end of the `inkvec_trace` half |
-| — | `crates/inkvec-cli/src/pipeline.rs:494` (`fit_dp`) | curve fit | one global DP per boundary over lines, cubics and arcs, MDL cost; a whole-boundary primitive is offered beside it and taken when it costs less (`inkvec_fit::choice`) |
-| — | `crates/inkvec-cli/src/pipeline.rs:503` (`repair`) | repair | close self-crossing rings the independent per-edge fits can produce |
+| — | `crates/inkvec-cli/src/pipeline.rs:260` (`trace_total`) | — | end of the `inkvec_trace` half |
+| — | `crates/inkvec-cli/src/pipeline.rs:529` (`fit_dp`) | curve fit | one global DP per boundary over lines, cubics and arcs, MDL cost; a whole-boundary primitive is offered beside it and taken when it costs less (`inkvec_fit::choice`) |
+| — | `crates/inkvec-cli/src/pipeline.rs:538` (`repair`) | repair | close self-crossing rings the independent per-edge fits can produce |
 | — | `crates/inkvec-cli/src/pipeline.rs:396` (`fills`) | fills | per-face fill model already chosen upstream; a gradient whose every stop lies within a just-noticeable difference of every other is painted flat (`pipeline/demote.rs`) |
-| — | `crates/inkvec-cli/src/pipeline.rs:445` (`emit`) | emit | fitted geometry to SVG text, each ring wound by nesting depth so no `fill-rule` is needed; layers vs. flat form costed against each other |
+| — | `crates/inkvec-cli/src/pipeline/refit.rs` (`refit`) | refit | move the finished drawing's numbers, all together, to where its exact rendering is closest to the pixels; kept part by part only where the error fell ([16-refit.md](16-refit.md)) |
+| — | `crates/inkvec-cli/src/pipeline/refit.rs` (`pieces`) | refit | give stretches of the drawing other pieces where the pixels are worth the numbers ([16-refit.md](16-refit.md#changing-the-pieces)) |
+| — | `crates/inkvec-cli/src/pipeline.rs:480` (`emit`) | emit | fitted geometry to SVG text, each ring wound by nesting depth so no `fill-rule` is needed; layers vs. flat form costed against each other |
 | — | `crates/inkvec-cli/src/post.rs` | post | viewBox retarget, background knock-out, margin, minify |
 
 Fast mode (`--mode fast`) takes another route through the same table. Its front end
 (`crates/inkvec-trace/src/fast/front.rs`) replaces the marks from `palette` to `split` with
 its own `palette`, `slivers`, `despeckle`, `split` and `ramps`; it shares `build_map`,
-`refine_subpix`, `refine_junc` and `symmetry`, and skips `decode` (`lib.rs:1152`) and
+`refine_subpix`, `refine_junc` and `symmetry`, and skips
 `boundary_opt`, which runs in Fast only when `--mode balanced` caps it by iterations
-(`boundary_opt.rs:605`). Under `fit_dp` it runs a Potrace-class fitter instead of the DP,
+(`boundary_opt.rs:608`). Under `fit_dp` it runs a Potrace-class fitter instead of the DP,
 and it skips `repair` and shape harmonization (`repair_fits` and `emit_options` in
 `crates/inkvec-cli/src/pipeline.rs`). [`14-fast-mode.md`](14-fast-mode.md) follows that
 route end to end.
@@ -139,12 +139,12 @@ verbatim because it is the whole design in one sentence:
 ```text
 bytes
   -> Rgba                    (crates/inkvec-trace/src/coverage.rs:176; straight RGBA f32, [0,1])
-  -> Palette                 (crates/inkvec-trace/src/color.rs:696; Oklab colours + rgb + weight + alpha)
+  -> Palette                 (crates/inkvec-trace/src/color.rs:697; Oklab colours + rgb + weight + alpha)
   -> Vec<u16> labels         (per-pixel face id, NOT a palette index — split_components makes that so)
   -> PlanarMap { edges: Vec<Edge>, n_labels, width, height }
        Edge { points: Vec<Point>, sigma: Vec<f64>, left: u16, right: u16,
               start_node, end_node, closed }   (crates/inkvec-trace/src/planar.rs:71)
-  -> FillFit { model: FillModel, chi2, params, cost }   (crates/inkvec-trace/src/gradient.rs:308)
+  -> FillFit { model: FillModel, chi2, params, cost }   (crates/inkvec-trace/src/gradient.rs:452)
        FillModel::Flat | Linear | Radial       (gradient.rs:129)
   -> Polyline (per edge, in content units)  -> FittedPath { start, segments: Vec<Segment>, closed }
        Segment::Line | Cubic | (Primitive fits carried alongside: PrimitiveFit)
@@ -164,7 +164,7 @@ edge to move.
 `Edge.sigma` is the per-point positional uncertainty from the coverage inversion, carried
 all the way to the curve fitter; `Edge.left` / `Edge.right` are face ids, `u16::MAX` when an
 edge has been merged into the interior of a layer and no longer belongs to any ring
-(`merge_map`, `crates/inkvec-cli/src/pipeline.rs:1110-1125`).
+(`merge_map`, `crates/inkvec-cli/src/pipeline.rs:1135-1150`).
 
 ## Reading order
 
@@ -174,7 +174,9 @@ per the pipeline table above) go module by module through `inkvec-trace` and `in
 `14-fast-mode.md` then covers Fast mode: which of those stages it replaces, which it shares,
 and how each of its own stages works. `15-strokes.md` covers the optional stroke stage
 (on by default in Quality mode, `--no-detect-strokes` to switch it off), which writes faces
-drawn as strokes as stroked paths.
+drawn as strokes as stroked paths. `16-refit.md` covers the last look at the pixels: the
+finished drawing moved, all at once, to where it renders closest to the image, and its pieces
+changed where that pays (Quality).
 `constants.md` collects every named constant across the tree in one table.
 
 ## `docs/DESIGN.md` against the code as it stands
@@ -190,7 +192,7 @@ disagreements are where the real design lives:
   separate crates. The tree that exists has none of them: rasterisation for the SR detector
   lives in `inkvec-sr::detect` (via `resvg`), SVG emission lives in `inkvec-cli::emit`, and
   there is no `inkvec-py` — Python involvement is limited to the packaged SR fallback in
-  `tools/` (`build_upscaler` and `sr_tools_dir`, `crates/inkvec-cli/src/lib.rs:892-933`). `inkvec-sr` itself is not in DESIGN.md's
+  `tools/` (`build_upscaler` and `sr_tools_dir`, `crates/inkvec-cli/src/lib.rs:907-948`). `inkvec-sr` itself is not in DESIGN.md's
   list at all; it was added afterwards as the super-resolution pre-pass.
 * **S0, image-formation-model estimation.** DESIGN.md §"S0" calls for estimating
   compositing gamma and the anti-aliasing kernel per image by fitting the edge-spread
@@ -216,22 +218,22 @@ disagreements are where the real design lives:
   circle, ellipse, rounded rectangle, a run of arcs — are a separate fit
   (`primitives::fit_primitive_or_arcs`), and `inkvec_fit::choice` keeps whichever of the two
   descriptions costs less under the shared MDL cost (`choice::choose`,
-  `crates/inkvec-fit/src/choice.rs:211-226`). That is model *selection between* two fits,
+  `crates/inkvec-fit/src/choice.rs:261-276`). That is model *selection between* two fits,
   not primitives as states inside one DP. `choice::describe` (called per boundary from
-  `fit_boundaries`, `crates/inkvec-cli/src/pipeline.rs:719`) also orders the work: for
+  `fit_boundaries`, `crates/inkvec-cli/src/pipeline.rs:792`) also orders the work: for
   the image frame it tries the rectangle first and skips the dynamic program when the
   rectangle is below a lower bound on any fitted path (`choice::cost_floor`); for every
   other boundary it runs the program and the primitive search side by side under
   `rayon::join`. Both are exact: the choice made is the one the full comparison makes. The
   cost of the gap has since been measured where the primitive fit lives
-  (`crates/inkvec-fit/src/primitives.rs:697-719`): over the 246-icon gate set a primitive is
+  (`crates/inkvec-fit/src/primitives.rs:700-722`): over the 246-icon gate set a primitive is
   offered on 606 of 6,898 boundaries and wins 595 of the offers (98.2%), with no population
   of near-misses for a unified DP to rescue; what the comparison cannot see is a boundary
   that is only *partly* a primitive, which is never offered one.
 * **S5, structured refinement with topology not frozen.** DESIGN.md §S5 explicitly reverses
   an earlier decision to freeze topology during polish, arguing for a structured move set
   searched to convergence. The code has gone the other way again: `repair_fits`
-  (`crates/inkvec-cli/src/pipeline.rs:851-919`) records that both `polish` (per-cubic control-point refinement against the coverage
+  (`crates/inkvec-cli/src/pipeline.rs:924-992`) records that both `polish` (per-cubic control-point refinement against the coverage
   field) and the "adjudication" re-scoring stage were *removed*, with a measured result —
   "removing them takes the objective from 0.5477 to 0.4960 and dE00 from 0.2503 to 0.2146...
   Polish alone made 197 of 246 better by not running." The stated reason is that
@@ -239,13 +241,16 @@ disagreements are where the real design lives:
   local per-cubic refinement afterwards partly undoes a better global answer. This is a
   genuine, measured reversal of DESIGN.md's S5, not an oversight — but DESIGN.md itself
   still describes the removed stages as the specified design.
+  Since then `boundary_opt::refit` ([16-refit.md](16-refit.md)) refines the fitted drawing
+  again, with topology frozen, but jointly and against the exact rendering, which is what
+  polish lacked.
 * **Symmetry as a first-class constraint.** DESIGN.md's region graph (§4) models symmetry as
   a constraint enforced *during* optimisation. The code detects symmetry once, early
   (`symmetry::detect` at `trace/lib.rs:1150-1154`, on the exact label lattice, before any
   geometry moves: it runs beside the sub-pixel refinement's measuring phase, which writes
   nothing to the map until detection has returned), and enforces it twice more downstream —
   once on the map (`symmetry::enforce`, `trace/lib.rs:1197`) and once on the fitted curves, by reflecting one boundary's fit onto
-  its mirror rather than re-solving both (`apply_mirrors`, `crates/inkvec-cli/src/pipeline.rs:946`). That is "detect once,
+  its mirror rather than re-solving both (`apply_mirrors`, `crates/inkvec-cli/src/pipeline.rs:1019`). That is "detect once,
   then copy," which is cheaper and exact by construction, but it is a different design from
   "enforced as a constraint during re-optimisation."
 * **§0 governing directive ("best algorithm at every stage, even substantially slower").**
@@ -273,6 +278,6 @@ disagreements are where the real design lives:
   `crates/inkvec-fit/examples/primitives_demo.rs`, `crates/inkvec-fit/tests/multimodel.rs`,
   `crates/inkvec-fit/tests/primitives.rs` — that exercise the line-then-cubic fit directly.
   The CLI pipeline instead calls `multimodel::optimal_multimodel`
-  (`crates/inkvec-cli/src/pipeline.rs:728`, and `optimal_multimodel_without_structural` at
+  (`crates/inkvec-cli/src/pipeline.rs:801`, and `optimal_multimodel_without_structural` at
   `:766` for the research baseline) directly. `fit_path` exists for
   examples and tests, not as part of the shipped trace.

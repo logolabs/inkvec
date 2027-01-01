@@ -105,7 +105,7 @@ Pixels within $\le 6/255$ display levels on all 3 channels snap exactly to 0.0 o
 Running a deep restorer over clean vector graphics introduces subtle tint shifts and boundary blurs. To prevent this, `--restore auto` traces a fast probe (`trace_once`), rasterizes it via `tiny_skia`/`resvg`, and evaluates `interior_residual` via `inkvec_restore::decide` (`crates/inkvec-restore/src/lib.rs:568-576`):
 * Vector graphics are piecewise-flat by construction.
 * Within any region where the vector model is constant, raster divergence reflects compression noise or blur.
-* If the measured residual $r \le \text{threshold}$ (default 0.5), the image is deemed clean, and the probe trace is retained directly with zero neural latency overhead (`crates/inkvec-cli/src/lib.rs:473-490`, `739-764`).
+* If the measured residual $r \le \text{threshold}$ (default 0.5), the image is deemed clean, and the probe trace is retained directly with zero neural latency overhead (`crates/inkvec-cli/src/lib.rs:485-502`, `739-764`).
 
 ---
 
@@ -764,7 +764,7 @@ Exact, Clean SVG Output
 
 ### Stage 01: Intake & Super-Resolution Pre-Pass
 
-* **Source:** `crates/inkvec-cli/src/lib.rs:296-380`, `crates/inkvec-restore`, `crates/inkvec-sr`, `tools/inkvec_sr`, `crates/inkvec-trace/src/lib.rs`
+* **Source:** `crates/inkvec-cli/src/lib.rs:297-389`, `crates/inkvec-restore`, `crates/inkvec-sr`, `tools/inkvec_sr`, `crates/inkvec-trace/src/lib.rs`
 * **Entry Point:** `inkvec_cli::trace_image`
 
 #### 1. Dual-Tier Neural Pre-Processing: In-Engine Restorer vs. External Super-Resolution
@@ -777,7 +777,7 @@ Before geometric contour extraction, degraded raster inputs undergo neural pre-p
   * **$1\times$ In-Place Restoration:** Preserves exact input spatial dimensions $(W \times H \to W \times H)$ with replicate padding to multiples of 16 (`MULTIPLE = 16`, `crates/inkvec-restore/src/planar.rs:14`). Suppresses severe JPEG DCT blocks ($Q \le 60$), lossy WebP compression ringing, and generative VAE latent diffusion decoder blur.
   * **Extreme Level Snapping (`SNAP_LEVELS = 6`):** The convolutional direct-output head saturates several quantization steps short of true limits (settling at `#040101` or `#fdffff`). `snap_extremes` (`crates/inkvec-restore/src/lib.rs:101, 118-132`) snaps pixels within $\le 6/255$ display levels of black or white to exactly 0.0 or 1.0, preventing flat backgrounds from splintering the downstream palette into extraneous inks.
   * **Damage Gating (`inkvec_restore::decide`):** Fast probe trace (`trace_once`) evaluates piecewise-flat interior residual divergence (`crates/inkvec-restore/src/lib.rs:568`). If residual $r \le 0.5$, the input is verified clean and the probe trace is retained directly with zero neural latency overhead.
-  * **Tracer Conditioning:** Restored rasters set `restored = true`, which automatically forces downstream tracer mode `--lossy on` (`lossy_args`, `crates/inkvec-cli/src/lib.rs:579-585`) to condition subsequent edge-width and ringing estimators.
+  * **Tracer Conditioning:** Restored rasters set `restored = true`, which automatically forces downstream tracer mode `--lossy on` (`lossy_args`, `crates/inkvec-cli/src/lib.rs:592-598`) to condition subsequent edge-width and ringing estimators.
 
 * **External Super-Resolution (`--sr`, MambaIRv2):**
   * **Architecture & Origin:** Foundation Attentive State-Space Model (ASSM) published by Guo et al. at CVPR 2025 (*MambaIRv2: Attentive State Space Restoration*, arXiv:2411.15269), building on MambaIR (Guo et al., ECCV 2024, *MambaIR: A Simple Baseline for Image Restoration with State-Space Model*, arXiv:2402.15648).
@@ -789,7 +789,7 @@ Before geometric contour extraction, degraded raster inputs undergo neural pre-p
 
 #### 2. Intake Pipeline Orchestration in `inkvec_cli::trace_image`
 
-The complete raster intake in `crates/inkvec-cli/src/lib.rs:296-380` (`intake`) and `:532-728` (`trace_prepared_priced`) executes along an ordered sequence that coordinates unblocking, continuous downsampling, parameter scaling, and dual-tier neural restoration prior to Stage 02 physical coverage inversion:
+The complete raster intake in `crates/inkvec-cli/src/lib.rs:297-389` (`intake`) and `:532-728` (`trace_prepared_priced`) executes along an ordered sequence that coordinates unblocking, continuous downsampling, parameter scaling, and dual-tier neural restoration prior to Stage 02 physical coverage inversion:
 
 1. **Nearest-Neighbor Unblocking, an exact lattice inverse (`pixel_grid`, lines 304–345):** Detects whether the raster is a nearest-neighbor upscale of a smaller one by any factor of 2 or more on each axis, whole or fractional (a 3.5x browser zoom is cells of 3 and 4 pixels; `crates/inkvec-cli/src/alpha/unblock.rs`). A lattice is returned only after repeating one pixel per cell rebuilds the input bit for bit, and `PixelGrid::reduce` then keeps one source pixel per cell, recovering the native raster exactly *before* neural pre-passes run; feeding blocky upscale edges to neural upscalers causes them to treat pixel staircases as intentional artwork.
 2. **Intake Normalization & Max-Dim Downsampling (lines 347–369):** Downsamples rasters exceeding `--max-dim` (default 2048) using continuous box downsampling (`downsample_to`, `crates/inkvec-trace/src/coverage/resample.rs:31`). **Crucial Invariant:** Normalization and dimensional capping execute *before* `--restore` and `--sr` pre-passes. This guarantees that probe traces evaluated by `inkvec_restore::decide` and `inkvec_sr::decide` are bounded at the true tracing resolution, preventing early-return bypasses from ignoring `--max-dim`.
@@ -831,7 +831,7 @@ Colors are integrated premultiplied ($C \cdot \alpha \cdot w$) and un-premultipl
 #### 6. Gibbs Ringing Detection on Degraded Inputs
 The standard noise estimator (`coverage::estimate_noise`, `crates/inkvec-trace/src/coverage.rs:356`) evaluates median Laplacian across the image with a $\sqrt{20}$ filter gain:
 $$\sigma_{\text{pixel}} = \max\left(\frac{\text{MAD}}{0.6745 \cdot \sqrt{20}}, \text{NOISE\_FLOOR}\right)$$
-Where $\text{NOISE\_FLOOR} = 0.5 / 255.0$. On clean vector graphics, 90% of pixels are flat, so the median Laplacian is zero, blinding the estimator to high-frequency ringing. Inkvec implements `coverage::ringing_score` (`crates/inkvec-trace/src/coverage.rs:579-713`):
+Where $\text{NOISE\_FLOOR} = 0.5 / 255.0$. On clean vector graphics, 90% of pixels are flat, so the median Laplacian is zero, blinding the estimator to high-frequency ringing. Inkvec implements `coverage::ringing_score` (`crates/inkvec-trace/src/coverage.rs:641-775`):
 * Computes a chamfer 3-4 distance transform from all high-contrast edges ($\|\nabla Y\| > 24/255$).
 * Evaluates the 90th percentile $|\text{Laplacian}|$ within an annular ring 3–7 pixels away from the edge.
 * Multiplies by the **sign alternation rate** along the ring: Gibbs ringing from DCT quantization oscillates rapidly pixel-to-pixel, whereas true continuous gradients do not.
@@ -866,7 +866,7 @@ A sensor pixel $P$ intersecting a boundary between foreground color $F$ and back
 
 $$P = \alpha F + (1 - \alpha) B$$
 
-Where $\alpha \in [0, 1]$ is the scalar area fraction covered by $F$. To invert this without discarding color data, Inkvec projects $P$ onto the 3D color difference vector $(F - B)$ using least-squares across all three RGB channels (`crates/inkvec-trace/src/coverage.rs:433-465`):
+Where $\alpha \in [0, 1]$ is the scalar area fraction covered by $F$. To invert this without discarding color data, Inkvec projects $P$ onto the 3D color difference vector $(F - B)$ using least-squares across all three RGB channels (`crates/inkvec-trace/src/coverage.rs:495-527`):
 
 $$\alpha = \frac{(P - B) \cdot (F - B)}{\|F - B\|^2} = \frac{\sum_{c \in \{R, G, B\}} (P_c - B_c)(F_c - B_c)}{\sum_{c \in \{R, G, B\}} (F_c - B_c)^2}$$
 
@@ -1089,6 +1089,15 @@ Stage 09 implements an **order-first amodal recovery**:
 * **Entry Point:** `inkvec_fit::optimal_multimodel`
 
 Stage 11 transforms the subpixel polyline of each edge into the minimal-cost sequence of vector primitives.
+
+> **Quality mode no longer finds its curves this way.** Since the release after 0.3.6 they are found from
+> areas, not points: a pixel says how much of it a shape covers, so an outline is held to those areas, its
+> joints may lie anywhere, and the price of a number follows from the pixels. That is
+> `crates/inkvec-invert`, described in
+> [docs/algorithm/17-areas-to-curves.md](docs/algorithm/17-areas-to-curves.md). What follows is the search
+> of Fast mode and of the outlines that the new core cannot take; `INKVEC_AREAS=0` uses it for everything.
+> Afterwards the finished drawing is moved to the pixels and its pieces may change
+> ([docs/algorithm/16-refit.md](docs/algorithm/16-refit.md)).
 
 #### 1. The Multi-Model Alphabet
 

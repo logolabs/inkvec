@@ -296,6 +296,29 @@ fn same_ink_table(inks: &[[f32; 4]], de00: f32) -> Vec<bool> {
         .collect()
 }
 
+/// [`same_ink_table`] for what a codec may have moved: within the soft floor
+/// ([`crate::color::SOFT_SAME_INK_DE00`]), or as bright and off in colour alone, by no more than
+/// the codec's steps allow.
+///
+/// A JPEG keeps brightness and rounds colours, so near an edge the brightness is right and the
+/// colour is not. How far off it is goes with the steps of the file's own table: `colour_step`
+/// is how coarse they are, in units of those at quality 80, where the floor and
+/// [`super::codec::CODEC_VARIANT_LEVELS`] were measured. Both reach as much further in colour.
+fn codec_ink_table(inks: &[[f32; 4]], colour_step: f32) -> Vec<bool> {
+    let n = inks.len();
+    let floor = crate::color::SOFT_SAME_INK_DE00;
+    let mut same = same_ink_table(inks, floor);
+    let further = same_ink_table(inks, floor * colour_step);
+    let reach = super::codec::CODEC_VARIANT_LEVELS.powi(2);
+    for (k, same) in same.iter_mut().enumerate() {
+        let (a, b) = (halos::ycc(inks[k / n]), halos::ycc(inks[k % n]));
+        let off = |i: usize| ((a[i] - b[i]) * 255.0).powi(2);
+        let colour = 0.25 * (off(1) + off(2)) / colour_step.powi(2);
+        *same |= further[k] && off(0) + colour <= reach;
+    }
+    same
+}
+
 impl RunLabels {
     /// Put anti-aliasing slivers back where they belong.
     ///
@@ -523,15 +546,15 @@ impl RunLabels {
     /// higher rank on a tie). Returns early, unchanged, when no two inks are the same or
     /// no such pair of components touches.
     ///
-    /// **Thin components on a lossy intake** (`thin_de00`, `None` otherwise). A JPEG splits
+    /// **Thin components on a lossy intake** (`colour_step`, how coarsely its codec rounded
+    /// colours ([`crate::ColorOptions::colour_step`]); `None` otherwise). A JPEG splits
     /// one ink into several a few dE00 apart wherever its blocks and its half-resolution
     /// chroma shift the colour (a black outline came back as #010101, #010009 and #080000
     /// on `openmoji/1F9D1`, `web` tier), and the variants tile the ink into fragments, none
     /// of which has an interior. A component with no pixel whose window of radius
     /// [`halos::HALO_REACH`] is all its own ([`RunLabels::deep_components`]) then counts an
-    /// ink within `thin_de00` (CIEDE2000; [`crate::color::SOFT_SAME_INK_DE00`], the soft
-    /// floor Quality's palette uses on such an intake) as its own; a component with an
-    /// interior keeps the clean threshold, so two flat inks a few dE00 apart stay two.
+    /// ink that is its own but for the codec ([`codec_ink_table`]) as its own; a component with
+    /// an interior keeps the clean threshold, so two flat inks a few dE00 apart stay two.
     /// With `None` the decisions are exactly the clean ones.
     ///
     /// **On runs.** The border lengths are summed over run contacts
@@ -544,15 +567,15 @@ impl RunLabels {
     ///
     /// Method from: Salembier & Serra (1995), <https://doi.org/10.1109/83.403422> -- a
     /// connected operator: flat zones are merged whole, never split.
-    pub(crate) fn merge_same_inks(&mut self, inks: &[[f32; 4]], thin_de00: Option<f32>) {
+    pub(crate) fn merge_same_inks(&mut self, inks: &[[f32; 4]], colour_step: Option<f32>) {
         let n_inks = inks.len();
         let same = same_ink_table(inks, crate::color::SAME_INK_DE00);
-        let thin_same = thin_de00.map(|de00| same_ink_table(inks, de00));
+        let thin_same = colour_step.map(|step| codec_ink_table(inks, step));
         if !same.contains(&true) && !thin_same.as_ref().is_some_and(|t| t.contains(&true)) {
             return;
         }
         self.components();
-        let deep = thin_de00.map(|_| self.deep_components(halos::HALO_REACH));
+        let deep = colour_step.map(|_| self.deep_components(halos::HALO_REACH));
         // Whether component `k`, of ink `a`, may take ink `b`.
         let same_for = |k: usize, a: usize, b: usize| -> bool {
             match (&thin_same, &deep) {
@@ -573,7 +596,7 @@ impl RunLabels {
                 && la < n_inks
                 && lb < n_inks
                 && (same[la * n_inks + lb]
-                    || (thin_de00.is_some()
+                    || (colour_step.is_some()
                         && (same_for(a as usize, la, lb) || same_for(b as usize, lb, la))))
             {
                 touching.push((a.min(b), a.max(b), len));

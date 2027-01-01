@@ -10,6 +10,7 @@
  * Export, which stays reachable at every window width.
  */
 
+import { isCompact } from "./layout";
 import { fill, h, icon } from "../lib/dom";
 import { appliesTo, bytes, count, de00, engineName, fastEngine, modKey, seconds, type Store } from "../lib/state";
 import type { Report, Settings } from "../lib/ipc";
@@ -19,7 +20,7 @@ import { paletteCard, wirePaletteHover, type PaletteActions } from "./palette";
 import { autoChose, hasAutoNews, type AutoChoseActions } from "./autochose";
 import { fetchBar, fetchLine, sentence } from "./denoiserfetch";
 import { controlRow } from "./controlrow";
-import { benchmarkNote, emptyResult, lostCard, reportCard, stageCard, structureCard } from "./report";
+import { benchmarkNote, lostCard, reportCard, stageCard, structureCard } from "./report";
 import { elapsedText, runningLabel } from "../lib/live";
 
 /** Everything the rail's controls ask the app to do; `main.ts` provides them. */
@@ -65,6 +66,8 @@ export function createRail(store: Store, act: RailActions): HTMLElement {
   const scroll = h("div.railscroll");
   const foot = h("div.railfoot");
   const rail = h("aside.rail", { "aria-label": "Controls" }, tabs, modes, scroll, foot);
+  // With nothing open there is nothing to report on or to tune for, and the welcome has the
+  // window (app.css, `.body:has(.firstrun)`).
 
   // Each half keeps its own place: switching to Tune and back must not lose where the
   // palette was scrolled to.
@@ -103,7 +106,7 @@ export function createRail(store: Store, act: RailActions): HTMLElement {
     const busy = foot.querySelector<HTMLElement>(".readout.busy");
     if (st.tracing && busy) {
       // The elapsed time is the live clock's to write (`lib/live.ts`).
-      busy.querySelector(".stage")!.textContent = runningLabel(st);
+      busy.querySelector(".running")!.textContent = runningLabel(st);
       return;
     }
     fill(foot, ...footer(store, act));
@@ -119,7 +122,7 @@ export function createRail(store: Store, act: RailActions): HTMLElement {
   };
 
   const renderAll = () => {
-    fill(tabs, ...railTabs(store, act));
+    fill(tabs, ...railTabs(store, act, tabs));
     renderModes();
     renderScroll();
     renderFoot();
@@ -150,7 +153,6 @@ export function createRail(store: Store, act: RailActions): HTMLElement {
       "simplifyTo",
       "auto",
       "facts",
-      "chooser",
       "wizard",
       "autoNoteHidden",
     ],
@@ -171,72 +173,35 @@ export function createRail(store: Store, act: RailActions): HTMLElement {
 
 // --------------------------------------------------------------------- the modes ---
 
+/** The engine's three ways of tracing, as its buttons say them. */
+const ENGINES = [
+  ["quality", "Quality", "Quality: the closest trace, edges placed to a fraction of a pixel"],
+  ["balanced", "Balanced", "Balanced: Fast with a few steps of Quality's edge placement and a finer fit; closer than Fast on small images, about twice its time"],
+  ["fast", "Fast", "Fast: each shape traced in one pass, many times quicker, a little less exact"],
+] as const;
+
 /**
- * The denoiser and editable structure, big, above both halves of the rail.
+ * The engine, the denoiser and editable structure, a row each, above both halves of the rail.
  *
  * The denoiser is the difference between tracing a JPEG's damage faithfully and tracing what
  * the picture was meant to be, and editable structure is the difference between an SVG to
- * look at and an SVG to open in a vector editor. Both used to be rows in the Tune tab's
- * groups, which is a fine place for a precision slider and a poor one for these. They are
- * here whichever half of the rail is showing, and set the same settings the groups did.
+ * look at and an SVG to open in a vector editor. They set the same settings the Tune half's
+ * groups did, and are here whichever half is showing.
  */
-/** The engine's caption beside its title: one line on what the selected engine does. */
-const ENGINE_STATE: Record<string, string> = {
-  quality: "closest fit",
-  balanced: "fast, then refined",
-  fast: "one pass",
-};
-
 function modesBlock(store: Store, act: RailActions): HTMLElement[] {
   const st = store.state;
   const help = (key: string) => st.caps?.controls.find((c) => c.key === key)?.help ?? "";
-  const engineMode = st.settings.mode ?? "quality";
+  const row = (title: string, key: string, control: HTMLElement, aside: HTMLElement | null = null) =>
+    h("div.mode", null, tip(h("span.modetitle", { tabindex: "0" }, title), help(key)), control, aside);
 
-  const engine = h(
-    "div.mode.mode-engine",
-    null,
-    h(
-      "div.modehead",
-      null,
-      tip(
-        h("span.modetitle", { tabindex: "0" }, "Engine"),
-        help("mode") ||
-          "Quality places every edge to a fraction of a pixel and fits the fewest curves that match the image: the closest trace, and the default. Balanced is Fast with a few steps of Quality's edge placement and a finer fit: closer than Fast on small images, for about twice its time; above 1024 px it is Fast. Fast traces each shape in a single pass, many times quicker, for previews, batches and very large images.",
-      ),
-      h("span.modestate", null, ENGINE_STATE[engineMode] ?? ENGINE_STATE.quality),
-    ),
+  const engine = row(
+    "Engine",
+    "mode",
     h(
       "div.seg.big",
       { role: "group", "aria-label": "Tracing Engine" },
-      h(
-        "button",
-        {
-          "aria-pressed": String(engineMode === "quality"),
-          "data-ctl": "mode:quality",
-          title: "Quality: the closest trace, edges placed to a fraction of a pixel",
-          onclick: () => act.changeSetting("mode", "quality"),
-        },
-        "Quality",
-      ),
-      h(
-        "button",
-        {
-          "aria-pressed": String(engineMode === "balanced"),
-          "data-ctl": "mode:balanced",
-          title: "Balanced: Fast with a few steps of Quality's edge placement and a finer fit; closer than Fast on small images, about twice its time",
-          onclick: () => act.changeSetting("mode", "balanced"),
-        },
-        "Balanced",
-      ),
-      h(
-        "button",
-        {
-          "aria-pressed": String(engineMode === "fast"),
-          "data-ctl": "mode:fast",
-          title: "Fast: each shape traced in one pass, many times quicker, a little less exact",
-          onclick: () => act.changeSetting("mode", "fast"),
-        },
-        "Fast",
+      ...ENGINES.map(([id, label, title]) =>
+        h("button", { "aria-pressed": String(st.settings.mode === id), "data-ctl": `mode:${id}`, title, onclick: () => act.changeSetting("mode", id) }, label),
       ),
     ),
   );
@@ -244,83 +209,84 @@ function modesBlock(store: Store, act: RailActions): HTMLElement[] {
   const den = st.caps?.denoiser;
   const mode = st.settings.cleanUpDamage;
   const supported = den?.supported ?? false;
-  // In a browser the denoiser downloads by itself (in the background, or as soon as it is
-  // turned on) and a trace waits for nothing: this says how far that has got, under the
-  // buttons that asked for it. The desktop's download is one the user starts.
-  const dl = WEB && supported && mode !== "off" && st.denoiserFetch?.phase !== "ready" ? st.denoiserFetch : undefined;
-  const fetching = dl !== undefined;
-  const missing = !fetching && supported && den !== undefined && !den.installed && mode !== "off";
-
-  const captions = { off: "pixels as they are", auto: "only if damaged", on: "always" } as const;
-  const denoiser = h(
-    "div.mode",
-    null,
-    h(
-      "div.modehead",
-      null,
-      tip(h("span.modetitle", { tabindex: "0" }, "Denoiser"), help("cleanUpDamage")),
-      fetching && dl?.phase === "failed"
-        ? h("button.reset", { "data-ctl": "denoiser-retry", onclick: act.retryDenoiser }, "Retry")
-        : missing
-        ? h("button.reset", { onclick: act.openDenoiser, title: "It runs on this computer; nothing is uploaded" }, "Download it")
-        : h(
-            "span.modestate",
-            // In a browser the denoiser needs a cross-origin isolated page; the Space's own
-            // tab is one, its embedding frame may not be.
-            null,
-            supported ? captions[mode] : WEB ? "needs its own tab" : "not in this build",
-          ),
-    ),
+  const denoiser = row(
+    "Denoiser",
+    "cleanUpDamage",
     h(
       "div.seg.big",
       { role: "group", "aria-label": "Denoiser" },
-      ...(["off", "auto", "on"] as const).map((id) =>
+      ...(
+        [
+          ["off", "Off", "Trace the pixels as they are"],
+          ["auto", "Auto", "Clean the picture up first, only if it is damaged"],
+          ["on", "On", "Always clean the picture up first"],
+        ] as const
+      ).map(([id, label, title]) =>
         h(
           "button",
           {
             "aria-pressed": String(mode === id),
             disabled: !supported,
             "data-ctl": `cleanUpDamage:${id}`,
+            title,
             onclick: () => act.changeSetting("cleanUpDamage", id),
           },
-          id === "off" ? "Off" : id === "auto" ? "Auto" : "On",
+          label,
         ),
       ),
     ),
-    fetching
-      ? h(
-          "div.fetchnote",
-          { "data-ctl": "denoiser-progress", role: "status" },
-          fetchBar(dl ?? null),
-          h("span.fetchline", null, dl?.phase === "failed" ? `${fetchLine(dl, true)}: ${dl.message ?? "the connection dropped"}.` : sentence(fetchLine(dl ?? null, true) ?? "")),
-          h("span.muted", null, dl?.phase === "failed" ? "The trace shown is without it." : "Shown without it until then; it traces again by itself."),
-        )
-      : null,
+    denoiserNote(store, act),
   );
 
   const editable = st.settings.editability;
-  const structure = h(
-    "div.mode",
-    null,
+  const structure = row(
+    "Editable",
+    "editability",
     h(
-      "div.modehead",
-      null,
-      tip(h("span.modetitle", { tabindex: "0" }, "Editable"), help("editability")),
-    ),
-    h(
-      "button.bigswitch",
+      "button.switch",
       {
         role: "switch",
         "aria-checked": String(editable),
         "aria-label": "Editable structure",
         "data-ctl": "editability:switch",
+        title: "Arrange the points the way an artist would, for editing by hand",
         onclick: () => act.changeSetting("editability", !editable),
       },
-      h("span.knob"),
-      h("span.state", null, editable ? "On" : "Off"),
     ),
   );
-  return [engine, h("div.railmodes-row", null, denoiser, structure)];
+  return [engine, denoiser, structure];
+}
+
+/** What stands between the Denoiser's buttons and a denoised trace, if anything does. */
+function denoiserNote(store: Store, act: RailActions): HTMLElement | null {
+  const st = store.state;
+  const den = st.caps?.denoiser;
+  if (!den) return null;
+  // In a browser the denoiser needs a cross-origin isolated page; the Space's own tab is
+  // one, its embedding frame may not be.
+  if (!den.supported) return h("span.fetchnote", null, WEB ? "Needs its own tab." : "Not in this build.");
+  if (st.settings.cleanUpDamage === "off") return null;
+  // In a browser the denoiser downloads by itself (in the background, or as soon as it is
+  // turned on) and a trace waits for nothing: this says how far that has got, under the
+  // buttons that asked for it. The desktop's download is one the user starts.
+  const dl = WEB && st.denoiserFetch?.phase !== "ready" ? st.denoiserFetch : undefined;
+  if (dl !== undefined) {
+    const failed = dl?.phase === "failed";
+    return h(
+      "div.fetchnote",
+      { "data-ctl": "denoiser-progress", role: "status" },
+      fetchBar(dl ?? null),
+      h("span.fetchline", null, failed ? `${fetchLine(dl, true)}: ${dl?.message ?? "the connection dropped"}.` : sentence(fetchLine(dl ?? null, true) ?? "")),
+      h("span.muted", null, failed ? "The trace shown is without it." : "Shown without it until then; it traces again by itself."),
+      failed ? h("button.reset", { "data-ctl": "denoiser-retry", onclick: act.retryDenoiser }, "Retry") : null,
+    );
+  }
+  if (den.installed) return null;
+  return h(
+    "div.fetchnote",
+    null,
+    h("button.reset", { onclick: act.openDenoiser, title: "It runs on this computer; nothing is uploaded" }, "Download it"),
+  );
 }
 
 // ---------------------------------------------------------------------- the tabs ---
@@ -345,14 +311,14 @@ function resultNote(store: Store): string {
 /**
  * The switch between the two halves, drawn as a tab strip rather than another segmented
  * control: on its own recessed bar with a rule under it, an underline on the tab that is
- * showing, and a line saying what that half is. Each tab also says something true about
+ * showing. Each tab also says something true about
  * itself — the colour difference of what came out, how many controls have moved — so it
  * is a summary as well as a switch.
  *
  * Styled through `.railseg`, not `.seg`: that class is shared with the viewer toolbar and
  * the app bar.
  */
-function railTabs(store: Store, act: RailActions): HTMLElement[] {
+function railTabs(store: Store, act: RailActions, strip: HTMLElement): HTMLElement[] {
   const st = store.state;
   const changed = changedCount(store, act);
   const tab = (id: "result" | "tune", label: string, note: string, hint: string) =>
@@ -362,7 +328,12 @@ function railTabs(store: Store, act: RailActions): HTMLElement[] {
         role: "tab",
         "aria-selected": String(st.railTab === id),
         title: hint,
-        onclick: () => store.set({ railTab: id }),
+        onclick: () => {
+          store.set({ railTab: id });
+          // On a phone the rail is below the drawing, so what the tab shows would open off
+          // the foot of the screen and the tap seem to do nothing.
+          if (isCompact()) strip.scrollIntoView({ block: "start", behavior: "smooth" });
+        },
       },
       h("span.tablabel", null, label),
       h("span.tabnote", { "data-note": id }, note),
@@ -373,11 +344,6 @@ function railTabs(store: Store, act: RailActions): HTMLElement[] {
       { role: "tablist", "aria-label": "What the rail shows" },
       tab("result", "Result", resultNote(store), "What this trace produced"),
       tab("tune", "Tune", changed ? `${changed} changed` : "", "The settings that make the next trace"),
-    ),
-    h(
-      "p.tabcaption",
-      null,
-      st.railTab === "result" ? "What this trace produced." : "The settings for the next trace.",
     ),
   ];
 }
@@ -558,18 +524,18 @@ function saveCurrentAsPreset(store: Store, act: RailActions): void {
 // ---------------------------------------------------------------------- result ---
 
 function resultPane(store: Store, act: RailActions): (HTMLElement | null)[] {
-  if (!store.state.source) return [emptyResult()];
+  if (!store.state.source) return [];
   return [autoCard(store, act), reportCard(store, act), structureCard(store, act), lostCard(store), paletteCard(store, act), benchmarkNote()];
 }
 
 /**
- * "Auto chose", once the chooser over the stage has gone: what the automatic trace noticed,
+ * "Auto chose": what the automatic trace noticed,
  * with the alternatives and the colour-group suggestions a click away. Only while it has
  * something to offer, and closable for the image.
  */
 function autoCard(store: Store, act: RailActions): HTMLElement | null {
   const st = store.state;
-  if (st.chooser || st.wizard || st.autoNoteHidden || !hasAutoNews(store)) return null;
+  if (st.wizard || st.autoNoteHidden || !hasAutoNews(store)) return null;
   const body = autoChose(store, act, true);
   if (!body) return null;
   return h(
@@ -649,11 +615,13 @@ function controlGroups(store: Store, act: RailActions): HTMLElement[] {
  * coordinates, the file it makes — land here beside the change since the last full trace,
  * wherever the rail is scrolled and whichever half of it is showing.
  */
-function footer(store: Store, act: RailActions): HTMLElement[] {
+function footer(store: Store, act: RailActions): (HTMLElement | null)[] {
   const st = store.state;
   const ready = Boolean(st.svg) && !st.tracing;
   return [
-    readout(store, act),
+    // In the Result half the report above says the same three figures; the readout is for
+    // Tune, where they are what a control moves, and for a trace to cancel.
+    st.railTab === "tune" || st.tracing ? readout(store, act) : null,
     h(
       "div.row",
       null,
@@ -684,7 +652,7 @@ function readout(store: Store, act: RailActions): HTMLElement {
       "div.readout.busy",
       null,
       h("span.pulse"),
-      h("span.stage", null, runningLabel(st)),
+      h("span.running", null, runningLabel(st)),
       h("span.muted.num.elapsed", { "data-live": "elapsed" }, elapsedText(st)),
       h("button.reset", { onclick: act.cancel, title: "Esc" }, "Cancel"),
     );

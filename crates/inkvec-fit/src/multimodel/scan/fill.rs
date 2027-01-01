@@ -44,8 +44,10 @@ impl Winner {
 }
 
 impl SpanScorer<'_> {
-    /// The program's table for the spans `lim` allows: at most `lim.max_span` points, and
-    /// none passing over a forced vertex ([`Limits::allows`]).
+    /// The program's table for the spans between two of `ends` that `lim` allows: at most
+    /// `lim.max_span` points, and none passing over a forced vertex ([`Limits::allows`]).
+    /// `ends` are indices of the polyline in ascending order, the first and the last among
+    /// them; points that are no end keep an infinite cost.
     ///
     /// Filled endpoint by endpoint ("pull"): every `F(i)` a span from `i` to `j` needs is
     /// final before `j` is scored, and the candidates for `j` are scored against the best
@@ -76,27 +78,29 @@ impl SpanScorer<'_> {
     pub(in crate::multimodel) fn fill(
         &self,
         lim: &Limits,
+        ends: &[usize],
         mut width: impl FnMut(usize) -> usize,
     ) -> Table {
         if !self.bounds {
-            return self.fill_push(lim);
+            return self.fill_push(lim, ends);
         }
-        let n = self.pts.len();
-        let mut tab = Table::new(n);
+        let mut tab = Table::new(self.pts.len());
         let mut live: Vec<Start> = Vec::new();
-        let mut j = 1;
+        // `ends[k]` is the endpoint to score next.
+        let mut k = 1;
         let mut checked = 0;
-        while j < n {
+        while k < ends.len() {
             // A boundary of a few thousand points is seconds of this loop, and a trace
             // somebody has moved past stops here rather than at the end of it.
-            if j >= checked + 64 {
-                checked = j;
+            if k >= checked + 64 {
+                checked = k;
                 inkvec_core::progress::checkpoint();
             }
-            self.admit(&tab, &mut live, j);
+            let (before, j) = (ends[k - 1], ends[k]);
+            self.admit(&tab, &mut live, before);
             live.retain(|st| lim.allows(st.i, j));
             if live.is_empty() {
-                j += 1;
+                k += 1;
                 continue;
             }
             let w = if live.len() >= DP_PAR_MIN_LIVE {
@@ -105,22 +109,21 @@ impl SpanScorer<'_> {
                 1
             };
             if w < 2 {
-                self.endpoint(&mut tab, &mut live, j);
+                self.endpoint(&mut tab, &mut live, before, j);
                 live.retain(|st| !st.stopped);
-                j += 1;
+                k += 1;
             } else {
-                let b = DP_BLOCK_ENDPOINTS.min(n - j);
-                self.block(&mut tab, &mut live, j, b, w, lim);
-                j += b;
+                let b = DP_BLOCK_ENDPOINTS.min(ends.len() - k);
+                self.block(&mut tab, &mut live, before, &ends[k..k + b], w, lim);
+                k += b;
             }
         }
         tab
     }
 
-    /// Add start `j − 1` to the candidates once its cost is final (and finite): leaving it
-    /// makes it a vertex, which pays its turn.
-    fn admit(&self, tab: &Table, live: &mut Vec<Start>, j: usize) {
-        let s = j - 1;
+    /// Add start `s` to the candidates once its cost is final (and finite): leaving it makes
+    /// it a vertex, which pays its turn.
+    fn admit(&self, tab: &Table, live: &mut Vec<Start>, s: usize) {
         if tab.best[s].is_finite() {
             let base = tab.best[s]
                 + if s > 0 {
@@ -131,24 +134,24 @@ impl SpanScorer<'_> {
             live.push(Start {
                 i: s,
                 base,
-                cut: CutOff::new(s),
+                cut: CutOff::new(),
                 stopped: false,
             });
         }
     }
 
-    /// The start among `live` that won `j − 1`, which most often wins `j` too; the latest
-    /// start when it is gone.
-    fn guess(tab: &Table, live: &[Start], j: usize) -> usize {
+    /// The start among `live` that won the endpoint `before`, which most often wins the next
+    /// one too; the latest start when it is gone.
+    fn guess(tab: &Table, live: &[Start], before: usize) -> usize {
         live.iter()
-            .position(|st| st.i == tab.from[j - 1])
+            .position(|st| st.i == tab.from[before])
             .unwrap_or(live.len() - 1)
     }
 
-    /// Endpoint `j` on this thread: the guess first, unbounded, then every other start
-    /// against the winner so far; the winner goes into the table.
-    fn endpoint(&self, tab: &mut Table, live: &mut [Start], j: usize) {
-        let guess = Self::guess(tab, live, j);
+    /// Endpoint `j`, the next after `before`, on this thread: the guess first, unbounded, then
+    /// every other start against the winner so far; the winner goes into the table.
+    fn endpoint(&self, tab: &mut Table, live: &mut [Start], before: usize, j: usize) {
+        let guess = Self::guess(tab, live, before);
         let mut win = {
             let st = &mut live[guess];
             let s = self.score(st, j, f64::INFINITY);
@@ -166,11 +169,11 @@ impl SpanScorer<'_> {
         self.step(tab, win.i, j, win.s);
     }
 
-    /// Endpoints `j0..j0 + b` on `w` threads.
+    /// The endpoints `ends`, the first of them the next after `before`, on `w` threads.
     ///
-    /// 1. The guess (the start that won `j0 − 1`) runs through the block unbounded: its
+    /// 1. The guess (the start that won `before`) runs through the block unbounded: its
     ///    span at each endpoint is a real candidate, so its cost bounds `F` there.
-    /// 2. Every other start of `live` (all before `j0`, so all final) runs through the
+    /// 2. Every other start of `live` (all before the block, so all final) runs through the
     ///    block as one task, each span scored against the guess's at that endpoint, and
     ///    keeps only the spans that beat it.
     /// 3. Endpoint by endpoint, on this thread: the winner among those, and among the
@@ -182,21 +185,21 @@ impl SpanScorer<'_> {
         &self,
         tab: &mut Table,
         live: &mut Vec<Start>,
-        j0: usize,
-        b: usize,
+        before: usize,
+        ends: &[usize],
         w: usize,
         lim: &Limits,
     ) {
         let reaches = |st: &Start, j: usize| !st.stopped && lim.allows(st.i, j);
-        let guess = Self::guess(tab, live, j0);
-        let mut first: Vec<Option<Winner>> = (0..b).map(|_| None).collect();
+        let guess = Self::guess(tab, live, before);
+        let mut first: Vec<Option<Winner>> = ends.iter().map(|_| None).collect();
         {
             let st = &mut live[guess];
-            for (k, slot) in first.iter_mut().enumerate() {
-                if !reaches(st, j0 + k) {
+            for (&j, slot) in ends.iter().zip(&mut first) {
+                if !reaches(st, j) {
                     break;
                 }
-                let s = self.score(st, j0 + k, f64::INFINITY);
+                let s = self.score(st, j, f64::INFINITY);
                 *slot = Some(Winner { i: st.i, s });
             }
         }
@@ -210,13 +213,13 @@ impl SpanScorer<'_> {
                         .filter(|(k, _)| *k != guess)
                         .map(|(_, st)| {
                             let mut out = Vec::new();
-                            for (k, first) in first.iter().enumerate() {
-                                if !reaches(st, j0 + k) {
+                            for (k, (&j, first)) in ends.iter().zip(&first).enumerate() {
+                                if !reaches(st, j) {
                                     break;
                                 }
                                 let bound =
                                     first.as_ref().map_or(f64::INFINITY, |f| f.bound_for(st.i));
-                                let s = self.score(st, j0 + k, bound);
+                                let s = self.score(st, j, bound);
                                 if first.as_ref().is_none_or(|f| f.beaten_by(st.i, &s)) {
                                     out.push((k, st.i, s));
                                 }
@@ -226,19 +229,20 @@ impl SpanScorer<'_> {
                         .collect()
                 })
             });
-        let mut by_end: Vec<Vec<(usize, SpanCandidate)>> = (0..b).map(|_| Vec::new()).collect();
+        let mut by_end: Vec<Vec<(usize, SpanCandidate)>> =
+            ends.iter().map(|_| Vec::new()).collect();
         for (k, i, s) in found.into_iter().flatten() {
             by_end[k].push((i, s));
         }
 
         let mut inner: Vec<Start> = Vec::new();
-        for (k, (first, ends)) in first.into_iter().zip(by_end).enumerate() {
-            let j = j0 + k;
+        for (k, (first, found)) in first.into_iter().zip(by_end).enumerate() {
+            let j = ends[k];
             if k > 0 {
-                self.admit(tab, &mut inner, j);
+                self.admit(tab, &mut inner, ends[k - 1]);
             }
             let mut win = first;
-            for (i, s) in ends {
+            for (i, s) in found {
                 if win.as_ref().is_none_or(|w| w.beaten_by(i, &s)) {
                     win = Some(Winner { i, s });
                 }
@@ -276,12 +280,11 @@ impl SpanScorer<'_> {
 
     /// The program's table filled start by start, every span scored in full: the program
     /// as it was before the bounds, kept for the debug dump (which prints every span in
-    /// this order), for the research free cubic, and as the tests' reference. The scan from
+    /// this order) and as the tests' reference. The scan from
     /// `i` ends at the span cap or at the first forced vertex after `i`, whichever is first.
-    pub(super) fn fill_push(&self, lim: &Limits) -> Table {
-        let n = self.pts.len();
-        let mut tab = Table::new(n);
-        for i in 0..n - 1 {
+    pub(super) fn fill_push(&self, lim: &Limits, ends: &[usize]) -> Table {
+        let mut tab = Table::new(self.pts.len());
+        for (at, &i) in ends.iter().enumerate() {
             inkvec_core::progress::checkpoint();
             if !tab.best[i].is_finite() {
                 continue;
@@ -292,11 +295,9 @@ impl SpanScorer<'_> {
                 } else {
                     0.0
                 };
-            let mut cut = CutOff::new(i);
-            let end = (i.saturating_add(lim.max_span).saturating_add(1))
-                .min(lim.wall_after(i).saturating_add(1))
-                .min(n);
-            for j in i + 1..end {
+            let mut cut = CutOff::new();
+            let last = i.saturating_add(lim.max_span).min(lim.wall_after(i));
+            for &j in ends[at + 1..].iter().take_while(|&&j| j <= last) {
                 let t = self.terms(i, j, Bound::NONE);
                 let over = t.over;
                 let s = self.resolve(i, j, base, f64::INFINITY, t);

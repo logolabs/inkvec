@@ -113,6 +113,84 @@ impl Predictions {
     }
 }
 
+/// How much of the samples' chi² about their mean colour a cubic surface in `x` and `y` explains,
+/// by least squares on the strided subsample and scaled back as [`Predictions::chi2`] is.
+///
+/// A ramp, straight or round, is close to such a surface over most of its length, and noise is
+/// not. So this tells in one pass over the samples where the search for a ramp, hundreds of
+/// passes, cannot end in one ([`least_shading`]).
+pub(super) fn shading(s: &Samples, sigma: f64) -> f64 {
+    const TERMS: usize = 10;
+    let n = s.len();
+    let ends =
+        |v: &[f64]| (v.iter()).fold((f64::MAX, f64::MIN), |(lo, hi), &v| (lo.min(v), hi.max(v)));
+    let ((x0, x1), (y0, y1)) = (ends(&s.x), ends(&s.y));
+    let scale = 2.0 / (x1 - x0).max(y1 - y0).max(2.0);
+    // The normal equations, the three channels on their right.
+    let mut a = [[0.0f64; TERMS + 3]; TERMS];
+    let mut used = 0.0;
+    for i in (0..n).step_by((n / fit_cap()).max(1)) {
+        let x = (s.x[i] - 0.5 * (x0 + x1)) * scale;
+        let y = (s.y[i] - 0.5 * (y0 + y1)) * scale;
+        let (xx, xy, yy) = (x * x, x * y, y * y);
+        let c = |k: usize| f64::from(s.srgb[i][k] - s.srgb[0][k]);
+        let row = [
+            1.0,
+            x,
+            y,
+            xx,
+            xy,
+            yy,
+            xx * x,
+            xx * y,
+            x * yy,
+            yy * y,
+            c(0),
+            c(1),
+            c(2),
+        ];
+        for (r, a) in a.iter_mut().enumerate() {
+            for q in r..TERMS + 3 {
+                a[q] += row[r] * row[q];
+            }
+        }
+        used += 1.0;
+    }
+    // Eliminated term by term, each one's share is what it explains beyond those before it. The
+    // first is the mean.
+    let mut explained = 0.0;
+    for i in 0..TERMS {
+        let pivot = a[i];
+        if pivot[i] <= 1e-9 * used {
+            continue;
+        }
+        if i > 0 {
+            explained += pivot[TERMS..].iter().map(|v| v * v).sum::<f64>() / pivot[i];
+        }
+        for (r, a) in a.iter_mut().enumerate().skip(i + 1) {
+            let f = pivot[r] / pivot[i];
+            for q in r..TERMS + 3 {
+                a[q] -= f * pivot[q];
+            }
+        }
+    }
+    explained / (sigma * sigma) * (n as f64 / used)
+}
+
+/// The least [`shading`] with which one of `n` samples' ramps can be accepted, if a ramp must have a
+/// contrast of `contrast` noise levels.
+///
+/// It must save the price of a radial gradient over a flat colour, and a tenth of the samples
+/// ([`super::MIN_RAMP_SUPPORT`]) must be a quarter of its contrast off the mean or more. A cubic
+/// surface could miss a part of either. But of the 7,031 ramps that won on the gate's icons (128 px,
+/// 512 px and JPEG) every one had more, and in the JPEGs 40 % of the time spent on searches
+/// that ended in a flat colour is saved.
+pub(super) fn least_shading(n: usize, contrast: f64, lambda: f64) -> f64 {
+    let price = 2.0 * lambda * (super::PARAMS_RADIAL - super::PARAMS_FLAT);
+    let seen = super::MIN_RAMP_SUPPORT * n as f64 * (0.25 * contrast).powi(2);
+    price.max(seen)
+}
+
 /// Fraction of the samples at which `model` predicts a colour at least a quarter of its
 /// own contrast away from the region's mean colour — how much of the region the ramp
 /// actually shades. Half for a linear ramp; near zero for a ramp that is flat except at
@@ -140,16 +218,20 @@ pub(super) fn visible_contrast(model: &FillModel, s: &Samples) -> f64 {
 // What the emitter will draw
 // ---------------------------------------------------------------------------------------
 
-/// Largest OKLab distance between any two stops of a gradient that the emitter still
-/// paints flat (`demote_imperceptible_gradient` in `inkvec-cli/src/pipeline/demote.rs`,
-/// whose `JND` this is: "a conservative multiple of a just-noticeable difference in
-/// OKLab"). The two must stay equal; the emitter can call [`imperceptible`] instead of
-/// keeping its own copy.
+/// Largest OKLab distance between any two stops of a gradient that is too faint to be worth
+/// fitting to one region. It must not be below the emitter's own limit, under which a gradient
+/// is painted flat (`LEAST_SEEN` in `inkvec-cli/src/pipeline/demote.rs`, half of this).
 pub const IMPERCEPTIBLE_STOP_OKLAB: f32 = 0.02;
+/// Two stops closer than this in every channel (sRGB) are as good as equal too. Greys
+/// [`IMPERCEPTIBLE_STOP_OKLAB`] apart differ by 5 to 7 levels, but by a single one next to
+/// black, which OKLab stretches: `#000000` and `#040404` are 0.11 apart in it, and 0.6 in
+/// CIEDE2000. The black head of `lucide/key-round` came back as such a gradient.
+const IMPERCEPTIBLE_STEP: f32 = 6.0 / 255.0;
 
-/// Whether the emitter would paint `model` flat: it is a gradient and every pair of its
-/// stops (the two ends and every interior one) lies closer than
-/// [`IMPERCEPTIBLE_STOP_OKLAB`] in OKLab. A flat fill is not.
+/// Whether the emitter would paint `model` flat, or as good as flat: it is a gradient and every
+/// pair of its stops (the two ends and every interior one) lies closer than
+/// [`IMPERCEPTIBLE_STOP_OKLAB`] in OKLab, or than [`IMPERCEPTIBLE_STEP`] in every channel. A
+/// flat fill is not.
 ///
 /// `fit_samples` refuses such a candidate, as it refuses one below the contrast floor,
 /// because model selection must price what is drawn: an imperceptible gradient is emitted
@@ -169,21 +251,24 @@ pub const IMPERCEPTIBLE_STOP_OKLAB: f32 = 0.02;
 /// its emitter. Complexity O(stops²), at most four stops.
 pub fn imperceptible(model: &FillModel) -> bool {
     let (c0, c1, mids) = match model {
-        FillModel::Flat(_) => return false,
+        FillModel::Flat(_) | FillModel::Glazed { .. } => return false,
         FillModel::Linear { c0, c1, mids, .. } | FillModel::Radial { c0, c1, mids, .. } => {
             (*c0, *c1, mids)
         }
     };
-    let stops: Vec<_> = [c0, c1]
+    let stops: Vec<[f32; 3]> = [c0, c1]
         .into_iter()
         .chain(mids.iter().map(|&(_, c)| c))
-        .map(crate::color::rgb_to_oklab)
         .collect();
-    !stops.iter().enumerate().any(|(i, a)| {
-        stops[i + 1..]
-            .iter()
-            .any(|b| a.dist(*b) >= IMPERCEPTIBLE_STOP_OKLAB)
-    })
+    let seen = |a: [f32; 3], b: [f32; 3]| {
+        let lab = crate::color::rgb_to_oklab;
+        lab(a).dist(lab(b)) >= IMPERCEPTIBLE_STOP_OKLAB
+            && (0..3).any(|k| (a[k] - b[k]).abs() >= IMPERCEPTIBLE_STEP)
+    };
+    !stops
+        .iter()
+        .enumerate()
+        .any(|(i, &a)| stops[i + 1..].iter().any(|&b| seen(a, b)))
 }
 
 #[cfg(test)]
@@ -368,6 +453,11 @@ mod tests {
         )));
         // A visible ramp.
         assert!(!imperceptible(&lin([0.1; 3], [0.9; 3], vec![])));
+        // Black with four levels of noise in the middle, and a dark ramp one can see.
+        let grey = |level: f32| [level / 255.0; 3];
+        let black = grey(0.0);
+        assert!(imperceptible(&lin(black, black, vec![(0.5, grey(4.0))])));
+        assert!(!imperceptible(&lin(black, grey(20.0), vec![])));
         assert!(!imperceptible(&FillModel::Flat([0.5; 3])));
     }
 }

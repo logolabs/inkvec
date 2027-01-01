@@ -56,7 +56,9 @@
 //! interior, so its two sides are not two independent boundaries: that is LOG-44, fitting a
 //! thin face as a centreline and a width. Until then the pixels such a ribbon's two sides
 //! share are in the data term like any other (see `band` for why they no longer are left
-//! out); the kink prior and the fold guard are what hold its two sides apart.
+//! out); the kink prior and the fold guard are what hold its two sides apart. A side that
+//! still comes back turning at every point, left and right in turn, is replaced by the line
+//! down its middle once the solve is done: see `teeth`.
 //!
 //! # Where this sits, and how it is solved
 //!
@@ -81,7 +83,7 @@
 //!
 //! Afterwards the fold guard ([`fold_guard_local`]) backs off, by halves and at most to
 //! where they started, only the boundaries that take part in a self-crossing the solve
-//! made, and keeps every other boundary's solution.
+//! made, and keeps every other boundary's solution. Then the teeth are taken out ([`teeth`]).
 //!
 //! The data term is accumulated in f64, and the mixture `Σ cov_f·c_f` is formed in f64 too:
 //! in f32 the energy is a staircase the line search cannot descend.
@@ -100,13 +102,19 @@ use std::collections::HashMap;
 
 use inkvec_core::Point;
 
+pub use reading::Reading;
+
 use crate::gradient::FillModel;
 use crate::planar::PlanarMap;
 
 mod band;
+mod doubt;
 mod folds;
 mod lbfgs;
 mod linesearch;
+mod reading;
+pub mod refit;
+mod teeth;
 
 /// How far one point may move in a single step, in pixels.
 const MAX_STEP: f64 = 0.35;
@@ -236,6 +244,21 @@ fn walkable(lo: f64, hi: f64) -> bool {
     lo > -GRID_LIMIT && hi < GRID_LIMIT && hi - lo < GRID_MAX_SPAN
 }
 
+/// `v.ceil()` for a coordinate ([`walkable`]), without the library call it is on x86-64
+/// before SSE4.1, which is what the binaries are built for.
+fn ceil(v: f64) -> f64 {
+    let whole = v as i64 as f64;
+    whole + if whole < v { 1.0 } else { 0.0 }
+}
+
+/// `v.round()` the same way: halves away from zero. The cast saturates far outside any image,
+/// where all that matters is that it stays outside.
+fn nearest(v: f64) -> f64 {
+    let whole = v as i64 as f64;
+    let rest = v - whole;
+    whole + f64::from(i8::from(rest >= 0.5) - i8::from(rest <= -0.5))
+}
+
 /// Gridline crossings of one segment, as parameters in `(0, 1)`, in order.
 ///
 /// Pixel borders are the half-integer lines `x = m + 0.5` and `y = m + 0.5`. For segment
@@ -251,7 +274,7 @@ fn crossings(a: Point, b: Point, va: u32, vb: u32, out: &mut Vec<(f64, Prov)>) {
     let (lo_x, hi_x) = if a.x < b.x { (a.x, b.x) } else { (b.x, a.x) };
     if dx.abs() > 1e-12 && walkable(lo_x, hi_x) {
         let (lo, hi) = (lo_x, hi_x);
-        let mut m = (lo - 0.5).ceil() + 0.5;
+        let mut m = ceil(lo - 0.5) + 0.5;
         while m < hi {
             let t = (m - a.x) / dx;
             if t > 1e-9 && t < 1.0 - 1e-9 {
@@ -270,7 +293,7 @@ fn crossings(a: Point, b: Point, va: u32, vb: u32, out: &mut Vec<(f64, Prov)>) {
     let (lo_y, hi_y) = if a.y < b.y { (a.y, b.y) } else { (b.y, a.y) };
     if dy.abs() > 1e-12 && walkable(lo_y, hi_y) {
         let (lo, hi) = (lo_y, hi_y);
-        let mut m = (lo - 0.5).ceil() + 0.5;
+        let mut m = ceil(lo - 0.5) + 0.5;
         while m < hi {
             let t = (m - a.y) / dy;
             if t > 1e-9 && t < 1.0 - 1e-9 {
@@ -285,6 +308,9 @@ fn crossings(a: Point, b: Point, va: u32, vb: u32, out: &mut Vec<(f64, Prov)>) {
             }
             m += 1.0;
         }
+    }
+    if out.len() < 2 {
+        return;
     }
     out.sort_by(|p, q| p.0.partial_cmp(&q.0).unwrap_or(std::cmp::Ordering::Equal));
 }
@@ -400,9 +426,10 @@ struct Problem<'a> {
     head: Vec<i32>,
     /// Per row, the first of the pieces lying left of the image.
     vhead: Vec<i32>,
-    /// The pixels `head` holds a piece in, ascending once `bucket_band` has run; it clears
-    /// only these.
+    /// The pixels `head` holds a piece in, ascending; `bucket_band` clears only these.
     touched: Vec<usize>,
+    /// The same while the pieces are being filed.
+    cells: band::Cells,
     /// The previous evaluation's piece buffer, reused.
     spare: Vec<Piece>,
     scratch: Scratch,
@@ -424,7 +451,40 @@ struct Problem<'a> {
     active: Option<lbfgs::Active>,
 }
 
-impl Problem<'_> {
+impl<'a> Problem<'a> {
+    /// The energy over `map`, before its band is set up ([`band::setup`]).
+    fn new(
+        map: &'a PlanarMap,
+        vars: &'a Vars,
+        rgb: &'a [[f32; 3]],
+        face: &'a [FillModel],
+        alpha: Option<(&'a [f32], &'a [f32])>,
+    ) -> Problem<'a> {
+        let (w, h) = (map.width, map.height);
+        Problem {
+            map,
+            vars,
+            rgb,
+            face,
+            w,
+            h,
+            pieces: Vec::with_capacity(4096),
+            head: vec![-1; w * h],
+            vhead: vec![-1; h],
+            touched: Vec::new(),
+            cells: band::Cells::new(w, h),
+            spare: Vec::new(),
+            scratch: Scratch::default(),
+            alpha,
+            w_kink: 1.0,
+            w_anchor: 0.0,
+            band: None,
+            bscratch: band::BandScratch::default(),
+            band_norm: (0.0, 0.0),
+            active: None,
+        }
+    }
+
     /// Kink and anchor terms, and their gradient when asked for.
     ///
     /// ```text
@@ -559,6 +619,8 @@ pub struct Report {
     /// `Σ σ_v·|p_v − p⁰_v| / Σ |p_v − p⁰_v|` it kept (1 when it backed nothing off; see
     /// `fold_guard_local`).
     pub scale: f64,
+    /// What the solved boundary leaves unexplained around each point, for [`settle`].
+    seen: Option<doubt::Seen>,
 }
 
 /// Solve the boundary against the image, in place. `None` when nothing was gained.
@@ -608,7 +670,63 @@ pub(crate) fn optimise_for(
         return None;
     }
     let (budget, cap) = (opts.boundary_ms, opts.boundary_iters);
-    optimise_alpha_capped(map, rgb, face, budget, alpha, cap)
+    solve(map, rgb, face, budget, alpha, cap, !opts.fast)
+}
+
+/// A picture and what fills its faces: every pixel's colour, every face's paint, and the alpha of
+/// both, if there is any.
+pub(crate) type Picture<'a> = (
+    &'a [[f32; 3]],
+    &'a [FillModel],
+    Option<(&'a [f32], &'a [f32])>,
+);
+
+/// Quality's last word on the solved boundary, once no stage moves its points any more: take
+/// back the overhang a polygon with the right areas has at every bend, and replace each point's
+/// sigma by how far off it may really be ([`doubt`]). A symmetry is confirmed against the
+/// solve's own sigmas, so this comes after `symmetry::enforce`.
+///
+/// Returns every edge as the solve left it, before the overhang is taken back, and what the
+/// picture has beyond that in each pixel, for `inkvec_invert` to draw from. Nothing when the solve
+/// did not run.
+pub(crate) fn settle(
+    map: &mut PlanarMap,
+    solved: Option<&mut Report>,
+    (rgb, face, alpha): Picture,
+    codec: Option<&crate::CodecNoise>,
+) -> Vec<Solved> {
+    let Some(seen) = solved.and_then(|r| r.seen.take()) else {
+        return Vec::new();
+    };
+    let scatter = doubt::jitter(map, &seen);
+    let readings = {
+        let vars = build_vars(map);
+        // The pixels around the boundary where it is now: a sharp tip has moved up to a pixel on
+        // from where the solve began, and what is left of it shows in the pixel after that.
+        let mut prob = Problem::new(&*map, &vars, rgb, face, alpha);
+        band::setup_pixels(&mut prob);
+        match prob.band.take() {
+            Some(band) => reading::read(&prob, &band, &vars, &vars.start, scatter, codec),
+            None => vec![Vec::new(); map.edges.len()],
+        }
+    };
+    let solved = (map.edges.iter().zip(readings))
+        .map(|(e, readings)| Solved {
+            points: e.points.clone(),
+            readings,
+        })
+        .collect();
+    doubt::settle(map, &seen, scatter);
+    solved
+}
+
+/// An edge as the picture measured it.
+#[derive(Clone, Debug)]
+pub struct Solved {
+    /// A polygon whose area in every pixel it passes through is the picture's, or nearly.
+    pub points: Vec<Point>,
+    /// What the picture has beyond that, and how sure of it it is.
+    pub readings: Vec<Reading>,
 }
 
 /// Whether the trace's options ask for the solve: always in Quality, in Fast only when
@@ -624,7 +742,7 @@ pub(crate) fn optimise_for(
 /// keeps the solve.
 pub(crate) fn solve_wanted(opts: &crate::ColorOptions, lossy_anyway: bool) -> bool {
     let wanted = !opts.fast || opts.boundary_iters.is_some();
-    wanted && (!opts.lossy_intake || opts.restored || lossy_anyway)
+    wanted && (!opts.lossy_intake || opts.restored || opts.undone || lossy_anyway)
 }
 
 /// [`optimise_alpha`] with the descent stopped after at most `max_iters` iterations per
@@ -649,6 +767,20 @@ pub fn optimise_alpha_capped(
     alpha: Option<(&[f32], &[f32])>,
     max_iters: Option<usize>,
 ) -> Option<Report> {
+    solve(map, rgb, face, budget_ms, alpha, max_iters, false)
+}
+
+/// [`optimise_alpha_capped`]; with `look`, the report also holds what the solved boundary
+/// leaves unexplained around each of its points, for [`settle`].
+fn solve(
+    map: &mut PlanarMap,
+    rgb: &[[f32; 3]],
+    face: &[FillModel],
+    budget_ms: Option<u64>,
+    alpha: Option<(&[f32], &[f32])>,
+    max_iters: Option<usize>,
+    look: bool,
+) -> Option<Report> {
     let (w, h) = (map.width, map.height);
     if w == 0 || h == 0 || map.edges.is_empty() || rgb.len() < w * h {
         return None;
@@ -660,41 +792,25 @@ pub fn optimise_alpha_capped(
         return None;
     }
     let dbg = inkvec_core::env::flag("INKVEC_BOPTDBG");
-    let (report, pos) = {
-        let mut prob = Problem {
-            map: &*map,
-            vars: &vars,
-            rgb,
-            face,
-            w,
-            h,
-            pieces: Vec::with_capacity(4096),
-            head: vec![-1; w * h],
-            vhead: vec![-1; h],
-            touched: Vec::new(),
-            spare: Vec::new(),
-            scratch: Scratch::default(),
-            alpha,
-            w_kink: 1.0,
-            w_anchor: 0.0,
-            band: None,
-            bscratch: band::BandScratch::default(),
-            band_norm: (0.0, 0.0),
-            active: None,
-        };
+    let (report, pos, seen) = {
+        let mut prob = Problem::new(&*map, &vars, rgb, face, alpha);
         // A band whose tables would pass `band::table_budget` is not solved at all: the map
         // keeps the measured boundary, as when the solve gains nothing.
         if !band::setup(&mut prob) {
             return None;
         }
         let deadline = budget_ms.map(|ms| (Instant::now(), u128::from(ms)));
-        lbfgs::descend(&mut prob, &vars, deadline, max_iters, dbg)?
+        let (report, pos) = lbfgs::descend(&mut prob, &vars, deadline, max_iters, dbg)?;
+        let seen = look.then(|| doubt::look(&mut prob, &vars, &pos));
+        (report, pos, seen)
     };
-    let (scaled, scale) = fold_guard_local(map, &vars, &pos, dbg);
+    let (mut scaled, scale) = fold_guard_local(map, &vars, &pos, dbg);
+    teeth::take_out(map, &vars, &mut scaled);
     let moved = write_back(map, &vars, &scaled);
     Some(Report {
         moved,
         scale,
+        seen,
         ..report
     })
 }

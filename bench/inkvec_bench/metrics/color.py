@@ -31,6 +31,12 @@ def _sample(n: int, k: int) -> np.ndarray:
     return idx
 
 
+def read_by_delta_e00(n: int) -> np.ndarray | slice:
+    """Which of a picture's `n` pixels `delta_e00` reads. Handing it only those gives the same
+    numbers, and spares preparing the rest."""
+    return _sample(n, MAX_DELTA_E_SAMPLES) if n > MAX_DELTA_E_SAMPLES else slice(None)
+
+
 def delta_e00(a_rgb: np.ndarray, b_rgb: np.ndarray, mask: np.ndarray | None = None) -> dict[str, float]:
     """CIEDE2000 between two RGB images in [0, 1], optionally restricted to a mask.
 
@@ -45,9 +51,8 @@ def delta_e00(a_rgb: np.ndarray, b_rgb: np.ndarray, mask: np.ndarray | None = No
         a, b = a[m], b[m]
     if a.shape[0] == 0:
         return {"de00_mean": float("nan"), "de00_p95": float("nan"), "de00_max": float("nan")}
-    if a.shape[0] > MAX_DELTA_E_SAMPLES:
-        idx = _sample(a.shape[0], MAX_DELTA_E_SAMPLES)
-        a, b = a[idx], b[idx]
+    idx = read_by_delta_e00(a.shape[0])
+    a, b = a[idx], b[idx]
 
     diff = np.flatnonzero((a != b).any(axis=1))
     # The dtype the whole sample's differences would have (skimage keeps float32 as float32).

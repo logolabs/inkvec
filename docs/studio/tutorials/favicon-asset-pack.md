@@ -16,9 +16,9 @@ A PNG with a transparent background is best. A JPEG works too; see
 
 ## 2. Open and trace it
 
-Drop the PNG on the window. Auto traces it at once. For a small, flat mark the choice card may
-suggest *Icon*, which keeps one-pixel details and allows at most 16 colours; press **Try Icon** if
-it does. Otherwise **Keep Auto**.
+Drop the PNG on the window. Auto traces it at once. For a small, flat mark **Auto chose** in the
+Result tab may suggest *Icon*, which keeps one-pixel details and allows at most 16 colours; press
+**Try Icon** if it does. Otherwise leave it as it is.
 
 Look at the Result tab: a clean PNG mark should land near 0.1 dE00. Turn on **Anchors** in the
 viewer to see how many nodes it has; a favicon does not need many.

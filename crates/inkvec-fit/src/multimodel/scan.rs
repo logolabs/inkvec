@@ -61,17 +61,20 @@
 //! rather than whatever the table held when their start came round ("push").
 //!
 //! The cut-off is the one reader these papers do not have. *Not from the literature:*
-//! a span whose cubic is dead but whose line is over leaves its "over" answer unknown
-//! ([`Over::Unknown`]), and [`CutOff`] asks for it only when the last [`PRUNE_PATIENCE`]
-//! spans hold no known "not over", latest first — the same stop, at the same span, as
-//! counting every answer, because the stop is the first span ending such a window of
-//! "over"s. Simulated on the gate set, the answers it has to look up cost 2% (push order)
-//! to 8% (pull order) of the residual work the bounds save.
+//! a span whose line is over and whose cubic is dead, by its price alone or by the partial
+//! sum of its residual, leaves its "over" answer unknown ([`Over::Unknown`]), and
+//! [`CutOff`] asks for it only when the last [`PRUNE_PATIENCE`] spans hold no known "not
+//! over", latest first — the same stop, at the same span, as counting every answer, because
+//! the stop is the first span ending such a window of "over"s. Proved in
+//! `formal/InkvecTheory/InkvecTheory/Search/CutOff.lean`, with the price: each deferred span
+//! is asked about at most once, and no order of asking could promise many fewer questions,
+//! so what this saves depends on the input. Measured on 30 corpus icons at 512 px, waiting
+//! for the answers was most of the program's residual work: 52% of the points projected were
+//! projected onto cubics already dead, and deferring took the total down 40%.
 
 use super::*;
 use crate::candidates::{
-    best_cubic_bounded, ellipse_span_tried, free_cubic_enabled, Abandon, ArcSpan, EllipseSpan,
-    FreeFit, G1Fit,
+    best_cubic_bounded, ellipse_span_tried, Abandon, ArcSpan, EllipseSpan, G1Fit,
 };
 use inkvec_core::math::DetMath;
 
@@ -153,6 +156,18 @@ impl Table {
         }
     }
 
+    /// The ends of the pieces of the cheapest path to the last point, ascending: 0, …, `n − 1`.
+    pub(super) fn vertices(&self) -> Vec<usize> {
+        let last = self.from.len() - 1;
+        let mut out: Vec<usize> = std::iter::successors(Some(last), |&j| {
+            let i = self.from[j];
+            (i != usize::MAX).then_some(i)
+        })
+        .collect();
+        out.reverse();
+        out
+    }
+
     /// Take the span `i..j` as the way to reach `j` if it is cheaper than the best so far.
     fn offer(&mut self, i: usize, j: usize, s: &SpanCandidate) {
         if s.cost < self.best[j] {
@@ -198,8 +213,9 @@ enum Over {
     No,
     /// Both fidelity terms exceed the floor.
     Yes,
-    /// The line is over and the cubic, which cannot be offered, was not scored: answered
-    /// on demand by [`SpanScorer::cubic_over`].
+    /// The line is over and the cubic, which cannot be offered, was not scored or was
+    /// dropped before its residual reached the floor: answered on demand by
+    /// [`SpanScorer::cubic_over`].
     Unknown,
 }
 
@@ -208,52 +224,56 @@ enum Over {
 /// answer would stop it, but [`Over::Unknown`] answers are only looked up when the stop
 /// depends on them. *Not from the literature* (see the module overview).
 struct CutOff {
-    /// The latest span end known not to be over; the start itself before any.
+    /// How many spans it was fed.
+    fed: usize,
+    /// The latest of them known not to be over, counted from 1; 0 before any.
     last_no: usize,
-    /// Span ends after `last_no` whose answer is not known yet, oldest first. At most
-    /// [`PRUNE_PATIENCE`] of them: a full window is always resolved.
-    pending: [usize; PRUNE_PATIENCE],
+    /// The spans after `last_no` whose answer is not known yet, oldest first, each with its
+    /// end. At most [`PRUNE_PATIENCE`] of them: a full window is always resolved.
+    pending: [(usize, usize); PRUNE_PATIENCE],
     /// How many entries of `pending` are real.
     len: usize,
 }
 
 impl CutOff {
-    /// A cut-off for the scan from start `i`.
-    fn new(i: usize) -> Self {
+    /// A cut-off for the scan from one start.
+    fn new() -> Self {
         CutOff {
-            last_no: i,
-            pending: [0; PRUNE_PATIENCE],
+            fed: 0,
+            last_no: 0,
+            pending: [(0, 0); PRUNE_PATIENCE],
             len: 0,
         }
     }
 
-    /// Record span `j`'s answer; true when the scan must stop after `j`. `resolve(k)`
-    /// answers an unknown span `k`: whether it is over.
+    /// Record the answer of the next span, which ends at `j`; true when the scan must stop
+    /// after it. `resolve(k)` answers an unknown span that ends at `k`: whether it is over.
     ///
-    /// Invariant: the spans in `(last_no, j]` are all "over" or unknown. When that window
-    /// reaches [`PRUNE_PATIENCE`] spans, the unknowns in it are answered latest first; the
-    /// first "not over" moves `last_no` (and the scan goes on), and if there is none the
-    /// window is a run of "over"s and this is the counter's stop.
+    /// Invariant: the spans after `last_no` are all "over" or unknown. When there are
+    /// [`PRUNE_PATIENCE`] of them, the unknowns among them are answered latest first; the
+    /// first "not over" moves `last_no` (and the scan goes on), and if there is none they are
+    /// a run of "over"s and this is the counter's stop.
     fn push(&mut self, j: usize, over: Over, mut resolve: impl FnMut(usize) -> bool) -> bool {
+        self.fed += 1;
         match over {
             Over::No => {
-                self.last_no = j;
+                self.last_no = self.fed;
                 self.len = 0;
             }
             Over::Yes => {}
             Over::Unknown => {
-                self.pending[self.len] = j;
+                self.pending[self.len] = (self.fed, j);
                 self.len += 1;
             }
         }
-        if j - self.last_no < PRUNE_PATIENCE {
+        if self.fed - self.last_no < PRUNE_PATIENCE {
             return false;
         }
         while self.len > 0 {
             self.len -= 1;
-            let k = self.pending[self.len];
+            let (nth, k) = self.pending[self.len];
             if !resolve(k) {
-                self.last_no = k;
+                self.last_no = nth;
                 self.len = 0;
                 return false;
             }
@@ -286,8 +306,6 @@ struct SpanTerms {
     line: f64,
     /// The G1 cubic, when one was fitted and the program can use it.
     g1: Option<G1Terms>,
-    /// The free cubic (research builds only).
-    free: Option<FreeFit>,
     /// The circular arc, when it was tried and accepted.
     circle: Option<ArcSpan>,
     /// The better of the two cubics' residuals, for the debug dump (exact when the dump is
@@ -301,8 +319,6 @@ struct SpanTerms {
 struct CubicTerms {
     /// The G1 cubic, when one was fitted and the program can use it.
     g1: Option<G1Terms>,
-    /// The free cubic (research builds only).
-    free: Option<FreeFit>,
     /// The better residual, for the debug dump and the cut-off.
     chi2_c: f64,
     /// The cut-off's answer for the span.
@@ -313,7 +329,6 @@ impl CubicTerms {
     /// No cubic tried: not over.
     const NONE: CubicTerms = CubicTerms {
         g1: None,
-        free: None,
         chi2_c: f64::INFINITY,
         over: Over::No,
     };
@@ -387,8 +402,7 @@ pub(super) struct SpanScorer<'a> {
     /// `INKVEC_DPDBG`: dump every span's numbers to stderr.
     debug: bool,
     /// Skip what the table can never use (the module overview). Off for the debug dump,
-    /// which prints every residual, and for the research free cubic, whose residual the
-    /// cut-off also reads; the table is the same either way.
+    /// which prints every residual; the table is the same either way.
     bounds: bool,
     /// The loop's elliptical-arc candidates shared with its other cut, and where this
     /// opened polyline starts on the loop ([`EllipseMemo`]).
@@ -495,7 +509,7 @@ impl<'a> SpanScorer<'a> {
             arc_floor: cfg.lambda * crate::cost::arc_params(),
             ellipse_floor: cfg.lambda * crate::curves::PARAMS_ELLIPTICAL_ARC,
             debug,
-            bounds: !debug && !free_cubic_enabled(),
+            bounds: !debug,
             ellipses: None,
         }
     }
@@ -639,15 +653,10 @@ impl<'a> SpanScorer<'a> {
         let floor = self.cutoff_floor(i, j);
         let line_over = 0.5 * chi2_l > floor;
 
-        // A cubic needs an interior point to be worth anything, and costs `6λ` before
+        // A cubic needs an interior point to be worth anything, and costs its price before
         // any residual: if the line already costs less, the residual is never
         // evaluated. This is the O(1) pre-check that keeps straight runs cheap.
-        let CubicTerms {
-            g1,
-            free,
-            chi2_c,
-            over,
-        } = if j >= i + 2 && line > cubic_floor {
+        let CubicTerms { g1, chi2_c, over } = if j >= i + 2 && line > cubic_floor {
             self.cubic_terms(i, j, bd, line_over, floor)
         } else {
             CubicTerms::NONE
@@ -657,7 +666,6 @@ impl<'a> SpanScorer<'a> {
             chi2_l,
             line,
             g1,
-            free,
             circle,
             chi2_c,
             over,
@@ -687,8 +695,9 @@ impl<'a> SpanScorer<'a> {
             return out;
         }
         // Where an ellipse may still be offered, a dropped cubic must be clear of
-        // its gate: `½χ² ≥ (7λ − 6λ) + δ` puts `cost − base` above the ellipse's
-        // floor with room for every rounding (δ is 1e-9 relative, rounding 1e-16).
+        // its gate: `½χ²` at least the difference of the two prices and δ more puts
+        // `cost − base` above the ellipse's floor with room for every rounding (δ is 1e-9
+        // relative, rounding 1e-16).
         let gate = if bd.dead(self.ellipse_floor) {
             0.0
         } else {
@@ -729,23 +738,18 @@ impl<'a> SpanScorer<'a> {
             // Admissible arms, none of which the table can take: only the cut-off's
             // answer is kept.
             G1Fit::Dead { over } => {
-                if line_over && over {
-                    out.over = Over::Yes;
+                if line_over {
+                    out.over = match over {
+                        Some(true) => Over::Yes,
+                        Some(false) => Over::No,
+                        None => Over::Unknown,
+                    };
                 }
             }
         }
 
-        // The same span with the tangent directions fitted rather than inherited. It
-        // gives up G1 with its neighbours, so it pays for the two breaks it makes, and
-        // only wins if the residual it saves is worth more than the smoothness it costs.
-        out.free = try_free_cubic(pts, sigma, &pre.s, i, j, t0, tj, cfg.lambda, true);
-        if let Some(f) = &out.free {
-            if f.chi2 < out.chi2_c {
-                out.chi2_c = f.chi2;
-            }
-        }
         // "No admissible arms" is not evidence of hopelessness, so an untried G1 cubic
-        // never makes a span over, whatever the free cubic found.
+        // never makes a span over.
         if out.g1.is_some() && line_over && 0.5 * out.chi2_c > floor {
             out.over = Over::Yes;
         }
@@ -772,7 +776,10 @@ impl<'a> SpanScorer<'a> {
         ) {
             G1Fit::Untried => false,
             G1Fit::Exact(chi2, _, _) => 0.5 * chi2 > floor,
-            G1Fit::Dead { over } => over,
+            G1Fit::Dead { over } => {
+                debug_assert!(over.is_some(), "a sum asked only this ran until it knew");
+                over.unwrap_or(true)
+            }
         }
     }
 
@@ -793,19 +800,6 @@ impl<'a> SpanScorer<'a> {
                 c = cc;
                 k = SegKind::Cubic;
                 a = Some(g.arms);
-            }
-        }
-        if let Some(f) = &t.free {
-            let cc = base
-                + 0.5 * f.chi2
-                + cubic_floor
-                + f.brk
-                + self.cfg.lambda * crate::candidates::turn::over_turn_params(f.tans.0, f.tans.1);
-            if cc < c {
-                c = cc;
-                k = SegKind::Cubic;
-                a = Some(f.arms);
-                tv = Some(f.tans);
             }
         }
 
@@ -1051,13 +1045,13 @@ mod tests {
         let mut forked = false;
         for joins_at_ends in [false, true] {
             let sc = SpanScorer::new(&poly.points, &poly.sigma, &tan, &pre, &cfg, joins_at_ends);
-            for lim in limits(poly.len()) {
-                let push = bits(&sc.fill_push(&lim));
-                let seq = bits(&sc.fill(&lim, |_| 1));
-                assert!(seq.iter().all(|r| f64::from_bits(r.0).is_finite()));
+            for (lim, ends) in cases(poly.len()) {
+                let push = bits(&sc.fill_push(&lim, &ends));
+                let seq = bits(&sc.fill(&lim, &ends, |_| 1));
+                assert!(ends.iter().all(|&j| f64::from_bits(seq[j].0).is_finite()));
                 assert!(seq == push, "sequential pull, {lim:?}");
                 for w in [2, 16] {
-                    let par = bits(&sc.fill(&lim, |live| {
+                    let par = bits(&sc.fill(&lim, &ends, |live| {
                         forked |= live >= DP_PAR_MIN_LIVE;
                         w
                     }));
@@ -1065,7 +1059,7 @@ mod tests {
                 }
                 // Widths that change from endpoint to endpoint, as a busy pool's do.
                 let mut k = 0usize;
-                let mixed = bits(&sc.fill(&lim, |_| {
+                let mixed = bits(&sc.fill(&lim, &ends, |_| {
                     k += 1;
                     [1, 5, 2, 1, 9][k % 5]
                 }));
@@ -1096,13 +1090,15 @@ mod tests {
                     let alone =
                         || SpanScorer::new(&opened.points, &opened.sigma, &otan, &pre, &cfg, true);
                     let with = || alone().sharing_ellipses(&memo, cut);
-                    for lim in [Limits::capped(usize::MAX), Limits::capped(45)] {
-                        let want = bits(&alone().fill(&lim, |_| 1));
+                    let [all, thirds, _] = ends(n + 1);
+                    let free = Limits::capped(usize::MAX);
+                    for (lim, e) in [(&free, &all), (&Limits::capped(45), &all), (&free, &thirds)] {
+                        let want = bits(&alone().fill(lim, e, |_| 1));
                         let before = ELLIPSES_SHARED.with(|c| c.get());
-                        assert!(bits(&with().fill(&lim, |_| 1)) == want, "cut {cut}");
+                        assert!(bits(&with().fill(lim, e, |_| 1)) == want, "cut {cut}");
                         shared += ELLIPSES_SHARED.with(|c| c.get()) - before;
-                        let unbounded = bits(&alone().unbounded().fill(&lim, |_| 1));
-                        assert!(bits(&with().unbounded().fill(&lim, |_| 1)) == unbounded);
+                        let unbounded = bits(&alone().unbounded().fill(lim, e, |_| 1));
+                        assert!(bits(&with().unbounded().fill(lim, e, |_| 1)) == unbounded);
                         tables += 2;
                     }
                 }
@@ -1134,6 +1130,29 @@ mod tests {
         ]
     }
 
+    /// Where pieces may end on a polyline of `n` points: anywhere, at every third point as in
+    /// the coarse pass, and at an uneven choice as in the fine one.
+    fn ends(n: usize) -> [Vec<usize>; 3] {
+        let some = |keep: &dyn Fn(usize) -> bool| -> Vec<usize> {
+            (0..n).filter(|&k| k + 1 == n || keep(k)).collect()
+        };
+        [
+            some(&|_| true),
+            some(&|k| k % 3 == 0),
+            some(&|k| k == 0 || (k / 7) % 4 == 1),
+        ]
+    }
+
+    /// The programs the tables are compared on: every constraint of [`limits`] with pieces
+    /// that end anywhere, and unconstrained ones with fewer [`ends`].
+    fn cases(n: usize) -> Vec<(Limits, Vec<usize>)> {
+        let [all, thirds, uneven] = ends(n);
+        let mut out: Vec<_> = limits(n).into_iter().map(|l| (l, all.clone())).collect();
+        out.push((Limits::capped(usize::MAX), thirds));
+        out.push((Limits::capped(usize::MAX), uneven));
+        out
+    }
+
     /// Every solution of a program with forced vertices has them all as vertices, and is
     /// the optimum over such segmentations: its cost equals the sum of the unconstrained
     /// programs' optima on the pieces between consecutive forced vertices, where each piece
@@ -1157,7 +1176,8 @@ mod tests {
             for joins_at_ends in [false, true] {
                 let sc =
                     SpanScorer::new(&poly.points, &poly.sigma, &tan, &pre, &cfg, joins_at_ends);
-                let tab = sc.fill(&lim, |_| 1);
+                let [all, ..] = ends(n);
+                let tab = sc.fill(&lim, &all, |_| 1);
                 // Walk the chosen segmentation back from the end: it passes every forced
                 // vertex, and no segment straddles one.
                 let mut verts = vec![n - 1];
@@ -1171,7 +1191,7 @@ mod tests {
                 }
                 // Up to the first forced vertex the table is the unconstrained one: nothing
                 // ahead of a forced vertex can see past it.
-                let free = sc.fill(&Limits::capped(usize::MAX), |_| 1);
+                let free = sc.fill(&Limits::capped(usize::MAX), &all, |_| 1);
                 for j in 0..=lim.forced[0] {
                     assert_eq!(tab.best[j].to_bits(), free.best[j].to_bits(), "at {j}");
                 }
@@ -1200,10 +1220,10 @@ mod tests {
                     let sc =
                         SpanScorer::new(&poly.points, &poly.sigma, &tan, &pre, &cfg, joins_at_ends);
                     assert!(sc.bounds, "the bounds are on by default");
-                    for lim in limits(poly.len()) {
-                        let seq = bits(&reference.fill(&lim, |_| 1));
+                    for (lim, ends) in cases(poly.len()) {
+                        let seq = bits(&reference.fill(&lim, &ends, |_| 1));
                         for w in [1, 2, 16] {
-                            let got = bits(&sc.fill(&lim, |_| w));
+                            let got = bits(&sc.fill(&lim, &ends, |_| w));
                             assert!(
                                 got == seq,
                                 "n {}, lambda {lambda}, joins {joins_at_ends}, {lim:?}, width {w}",
@@ -1212,7 +1232,7 @@ mod tests {
                             compared += 1;
                         }
                         let mut k = 0usize;
-                        let mixed = bits(&sc.fill(&lim, |_| {
+                        let mixed = bits(&sc.fill(&lim, &ends, |_| {
                             k += 1;
                             [1, 5, 2, 1, 9][k % 5]
                         }));
@@ -1222,6 +1242,37 @@ mod tests {
             }
         }
         assert!(compared > 100);
+    }
+
+    /// The two passes of [`solve_open`] against the program with every end: the fine pass is
+    /// never costlier than the coarse one, and comes within 6 % of the full program (most of the
+    /// time it is the full program's) where the coarse one alone may cost twice as much.
+    #[test]
+    fn coarse_then_fine_comes_near_the_full_program() {
+        let mut polys = vec![boundary()];
+        polys.extend(tracer_like());
+        let free = Limits::capped(usize::MAX);
+        let mut compared = 0;
+        for poly in polys.iter().filter(|p| p.len() > COARSE_FROM) {
+            let n = poly.len();
+            for lambda in [0.7, 2.5, 8.54] {
+                let cfg = FitConfig { tau: 2.0, lambda };
+                let tan = estimate_tangents(poly, &cfg);
+                let pre = Prefix::new(&poly.points, &poly.sigma);
+                let sc = SpanScorer::new(&poly.points, &poly.sigma, &tan, &pre, &cfg, true);
+                let cost = |ends: &[usize]| {
+                    let tab = sc.fill(&free, ends, |_| 1);
+                    (tab.best[n - 1], tab.vertices())
+                };
+                let (full, _) = cost(&ends(n)[0]);
+                let (first, at) = cost(&coarse(&tan, n));
+                let (fine, _) = cost(&around(&at, n));
+                assert!(full <= fine && fine <= first, "{full} {fine} {first}");
+                assert!(fine <= 1.06 * full, "{fine} against {full}");
+                compared += 1;
+            }
+        }
+        assert!(compared >= 20, "{compared} programs");
     }
 
     /// And they do skip work: on the test boundary the bounded fill projects far fewer
@@ -1234,7 +1285,7 @@ mod tests {
         let pre = Prefix::new(&poly.points, &poly.sigma);
         let count = |sc: &SpanScorer<'_>| {
             let before = crate::candidates::PROJECTIONS.with(|c| c.get());
-            sc.fill(&Limits::capped(usize::MAX), |_| 1);
+            sc.fill(&Limits::capped(usize::MAX), &ends(poly.len())[0], |_| 1);
             crate::candidates::PROJECTIONS.with(|c| c.get()) - before
         };
         let plain = SpanScorer::new(&poly.points, &poly.sigma, &tan, &pre, &cfg, true).unbounded();
@@ -1246,7 +1297,7 @@ mod tests {
     /// Where a start's scan stops: the first endpoint whose span is the cut-off's, or the
     /// end. Each span is scored against `bound(j)`.
     fn stop(sc: &SpanScorer<'_>, i: usize, n: usize, bound: impl Fn(usize) -> Bound) -> usize {
-        let mut cut = CutOff::new(i);
+        let mut cut = CutOff::new();
         for j in i + 1..n {
             let t = sc.terms(i, j, bound(j));
             if cut.push(j, t.over, |k| sc.cubic_over(i, k)) {
@@ -1274,7 +1325,7 @@ mod tests {
                 SpanScorer::new(&poly.points, &poly.sigma, &tan, &pre, &cfg, true).unbounded();
             let sc = SpanScorer::new(&poly.points, &poly.sigma, &tan, &pre, &cfg, true);
             let n = poly.len();
-            let table = reference.fill(&Limits::capped(usize::MAX), |_| 1);
+            let table = reference.fill(&Limits::capped(usize::MAX), &ends(n)[0], |_| 1);
             for i in 0..n - 1 {
                 if !table.best[i].is_finite() {
                     continue;
@@ -1339,37 +1390,77 @@ mod tests {
             let p_over = [0.5, 0.8, 0.95][case % 3];
             let truth: Vec<bool> = (0..len).map(|_| r() < p_over).collect();
             let hidden: Vec<bool> = (0..len).map(|_| r() < 0.6).collect();
-            let i = 3usize;
-            // The counter.
-            let mut run = 0usize;
-            let mut want = len;
-            for (k, &o) in truth.iter().enumerate() {
-                run = if o { run + 1 } else { 0 };
-                if run >= PRUNE_PATIENCE {
-                    want = k + 1;
-                    break;
-                }
+            // Spans that end at every point, and spans that skip some.
+            for skip in [1.0, 5.0] {
+                let mut j = 3;
+                let ends: Vec<usize> = (0..len)
+                    .map(|_| {
+                        j += 1 + (r() * skip) as usize;
+                        j
+                    })
+                    .collect();
+                check_cutoff(&truth, &hidden, &ends);
             }
-            // The lazy cut-off.
-            let mut cut = CutOff::new(i);
-            let mut got = len;
-            for k in 0..len {
-                let j = i + 1 + k;
-                let answer = if hidden[k] && truth[k] {
-                    Over::Unknown
-                } else if truth[k] {
-                    Over::Yes
-                } else if hidden[k] {
-                    Over::Unknown
-                } else {
-                    Over::No
-                };
-                if cut.push(j, answer, |q| truth[q - i - 1]) {
-                    got = k + 1;
-                    break;
-                }
-            }
-            assert_eq!(got, want, "case {case}");
         }
+    }
+
+    /// The same on every stream of `PRUNE_PATIENCE + 2` answers, known or hidden: the code
+    /// against the statements `run_exact` and `run_asks` of `Search/CutOff.lean`, which are
+    /// proved of a model of it.
+    #[test]
+    fn cutoff_matches_the_counter_on_every_short_stream() {
+        const LEN: usize = PRUNE_PATIENCE + 2;
+        let contiguous: [usize; LEN] = std::array::from_fn(|k| 4 + k);
+        for bits in 0..1usize << (2 * LEN) {
+            let at = |k: usize| bits >> k & 1 == 1;
+            let truth: [bool; LEN] = std::array::from_fn(at);
+            let hidden: [bool; LEN] = std::array::from_fn(|k| at(LEN + k));
+            check_cutoff(&truth, &hidden, &contiguous);
+        }
+    }
+
+    /// Feed one answer stream to the cut-off, for spans that end at `ends`: it stops where the
+    /// plain counter does, and asks only about hidden answers, each at most once.
+    fn check_cutoff(truth: &[bool], hidden: &[bool], ends: &[usize]) {
+        let len = truth.len();
+        // The counter.
+        let mut run = 0usize;
+        let mut want = len;
+        for (k, &over) in truth.iter().enumerate() {
+            run = if over { run + 1 } else { 0 };
+            if run >= PRUNE_PATIENCE {
+                want = k + 1;
+                break;
+            }
+        }
+        // The lazy cut-off.
+        let mut cut = CutOff::new();
+        let mut got = len;
+        let mut asked = 0u64;
+        for k in 0..len {
+            let answer = if hidden[k] && truth[k] {
+                Over::Unknown
+            } else if truth[k] {
+                Over::Yes
+            } else if hidden[k] {
+                Over::Unknown
+            } else {
+                Over::No
+            };
+            let resolve = |q: usize| {
+                let q = ends.binary_search(&q).expect("a span's end");
+                assert!(
+                    hidden[q] && asked >> q & 1 == 0,
+                    "asked twice, or needlessly"
+                );
+                asked |= 1 << q;
+                truth[q]
+            };
+            if cut.push(ends[k], answer, resolve) {
+                got = k + 1;
+                break;
+            }
+        }
+        assert_eq!(got, want, "{truth:?} {hidden:?}");
     }
 }

@@ -138,11 +138,15 @@ fn an_open_symmetric_boundary_keeps_its_junctions_and_is_symmetric() {
     assert!(anchors_symmetric(&path, m, 1e-9), "{:?}", anchors(&path));
     // Within the fitter's own tolerance of the points (three sigma).
     assert!(multimodel::path_max_deviation(&poly, &path) < 0.15);
-    // The ordinary fit of this boundary is already symmetric (the program found the
-    // symmetric optimum): `choose` keeps it as it is.
-    let ordinary = plain(&poly);
+    // Three sides of a trapezoid between the same junctions come out symmetric from the
+    // ordinary fit: `choose` keeps it as it is.
+    let sides = pts
+        .iter()
+        .map(|q| p(q.x, (7.0 - q.x).max(q.x - 13.0).max(1.0)));
+    let sides = Polyline::new(sides.collect(), vec![0.05; 33], false);
+    let ordinary = plain(&sides);
     assert!(anchors_mirror(&ordinary, m));
-    let chosen = choose(&poly, &[m], &cfg(), &plain);
+    let chosen = choose(&sides, &[m], &cfg(), &plain);
     assert_eq!(format!("{chosen:?}"), format!("{ordinary:?}"));
     // An even count crosses between the two middle points.
     let even = Polyline::new(pts[..32].to_vec(), vec![0.05; 32], false);

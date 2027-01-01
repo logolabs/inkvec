@@ -65,6 +65,7 @@ const UNAVAILABLE = "Not available in the browser. Inkvec Studio, the desktop ap
 const SAMPLES: [string, string][] = [
   ["flat-logo.png", "Flat logo"],
   ["icon-64.png", "Icon, 64 px"],
+  ["worn-logo.jpg", "Worn-out JPEG"],
   ["crest-filigree.png", "Crest, filigree"],
   ["signature-bw.png", "Signature, B&W"],
 ];

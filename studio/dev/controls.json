@@ -15,11 +15,15 @@
     "label": "quality"
    },
    {
+    "at": 0.5,
+    "label": "balanced"
+   },
+   {
     "at": 1.0,
     "label": "fast"
    }
   ],
-  "help": "Quality places every edge to a fraction of a pixel and fits the fewest curves that match the image: the closest trace, and the default. Fast traces each shape in a single pass, many times quicker, for previews, batches and very large images.",
+  "help": "Quality places every edge to a fraction of a pixel and fits the fewest curves that match the image: the closest trace, and the default. Balanced is Fast with a few steps of Quality's edge placement and a finer fit: closer than Fast on small images, for about twice its time; above 1024 px it is Fast. Fast traces each shape in a single pass, many times quicker, for previews, batches and very large images.",
   "modes": "both"
  },
  {
@@ -46,7 +50,7 @@
     "label": "coarse"
    }
   ],
-  "help": "Sets the description-length cost of a coordinate, in pixels: lambda = ln(extent / precision). Smaller values buy more detail with more coordinates. It does not set the digits written; coordinates are always written at 2 decimals.",
+  "help": "How far the drawing may stray from the measured edges for the sake of fewer coordinates, in pixels. At the default, 0.1, as far as the measurements themselves are in doubt; 0.05 follows them twice as closely with more coordinates, 0.2 half as closely with fewer. It does not set the digits written; coordinates are always written at 2 decimals.",
   "modes": "qualityOnly"
  },
  {
@@ -188,8 +192,8 @@
  },
  {
   "group": "Colour",
-  "key": "blackAndWhite",
-  "label": "Black & white",
+  "key": "monochrome",
+  "label": "One colour (black)",
   "unit": "",
   "kind": "switch",
   "min": 0.0,
@@ -197,7 +201,21 @@
   "curve": 1.0,
   "decimals": 0,
   "stops": [],
-  "help": "Two-tone output (the Potrace-comparable mode).",
+  "help": "",
+  "modes": "both"
+ },
+ {
+  "group": "Colour",
+  "key": "blackAndWhite",
+  "label": "Two tones by lightness",
+  "unit": "",
+  "kind": "switch",
+  "min": 0.0,
+  "max": 1.0,
+  "curve": 1.0,
+  "decimals": 0,
+  "stops": [],
+  "help": "",
   "modes": "both"
  },
  {
@@ -318,7 +336,7 @@
   "curve": 1.0,
   "decimals": 0,
   "stops": [],
-  "help": "Post-fit passes that trade parameters for structure an artist can edit: G1-smooth joins, axis-aligned and equal-length handles, aligned nodes, and self-symmetric rings locked into exact mirrors. Fidelity stays within the same tolerance; only structure and parameters move.",
+  "help": "Post-fit passes that trade parameters for structure an artist can edit: G1-smooth joins, axis-aligned and equal-length handles, and self-symmetric rings locked into exact mirrors. Fidelity stays within the same tolerance; only structure and parameters move.",
   "modes": "both"
  },
  {
@@ -333,11 +351,7 @@
   "decimals": 1,
   "stops": [
    {
-    "at": 0.0,
-    "label": "more curves"
-   },
-   {
-    "at": 0.4,
+    "at": 0.1,
     "label": "default"
    },
    {
@@ -345,7 +359,7 @@
     "label": "more lines"
    }
   ],
-  "help": "What one B\u00e9zier curve costs the fit, in parameters; a straight line costs 2. At the default, 6, a chain of short lines is cheaper than the one curve that describes it, which is why traces come out less curved than hand-drawn artwork. Lower it and the tracer draws more curves and fewer lines, at some cost in file size.",
+  "help": "What one B\u00e9zier curve costs the fit, in parameters; a straight line costs 2. The default, 3, is what the files of 1,202 hand-drawn icons say a curve is worth. Raise it and the tracer draws more straight lines and fewer curves; lower it for the reverse.",
   "modes": "qualityOnly"
  },
  {
@@ -360,11 +374,7 @@
   "decimals": 0,
   "stops": [
    {
-    "at": 0.0,
-    "label": "sharper"
-   },
-   {
-    "at": 0.15,
+    "at": 0.03,
     "label": "default"
    },
    {
@@ -372,7 +382,7 @@
     "label": "smoother"
    }
   ],
-  "help": "The turn, in degrees, at a join that is charged as a full corner; below it the charge ramps up gradually. Raising it lets gentler bends stay smooth, which tends to give more curves and a little more detail, at a somewhat larger file. The default is 10\u00b0.",
+  "help": "Corners that turn by less than this many degrees are drawn round wherever the picture allows it. Raise it for softer outlines with fewer corners. The default, 3\u00b0, leaves every corner that the picture shows.",
   "modes": "qualityOnly"
  },
  {

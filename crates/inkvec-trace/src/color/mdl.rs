@@ -15,8 +15,8 @@ use rayon::prelude::*;
 
 use super::distinct::{side_of, Claim, ColourIds, DistinctImage, Neighbourhoods};
 use super::{
-    de00, oklab_to_rgb, represent, rgb_to_oklab, same_ink_as_accepted, srgb_to_linear, to_hex,
-    Oklab, Palette, PaletteEvidence, BLEND_INTERIOR_FRACTION, BLEND_STRADDLE_FRACTION, BLEND_TMIN,
+    oklab_to_rgb, represent, rgb_to_oklab, same_ink_as_accepted, srgb_to_linear, to_hex, Oklab,
+    Palette, PaletteEvidence, BLEND_INTERIOR_FRACTION, BLEND_STRADDLE_FRACTION, BLEND_TMIN,
     JND_FLOOR, MIN_INK_WEIGHT, PARAMS_PER_INK, STRADDLE_STEP,
 };
 
@@ -120,6 +120,7 @@ pub(crate) fn extract(
     merge_distance: f32,
     max_colors: usize,
     ev: PaletteEvidence,
+    known: &[[f32; 3]],
 ) -> Palette {
     let modes = frequency_modes(view);
     let colours = view.img.colours();
@@ -136,12 +137,6 @@ pub(crate) fn extract(
         claim: Claim::new(colours),
         scratch: vec![0u8; colours + 1],
         paldbg: inkvec_core::env::flag("INKVEC_PALDBG"),
-        // The perceptual-merge experiment, in a `research` build only.
-        de00_radius: if cfg!(feature = "research") {
-            inkvec_core::env::number("INKVEC_MERGE_DE00").map(|v| v as f32)
-        } else {
-            None
-        },
     };
     for (tested, &(n, _key, c)) in modes.iter().enumerate() {
         if walk.colors.len() >= max_colors {
@@ -153,7 +148,18 @@ pub(crate) fn extract(
             walk.accept(c);
         }
     }
-    let mut colors = walk.colors;
+    // What the picture holds beyond doubt takes the place of an ink that is the same colour.
+    let same = |ink: &Oklab, sure: &[f32; 3]| {
+        let ink = oklab_to_rgb(*ink);
+        (0..3).all(|k| (ink[k] - sure[k]).abs() <= super::plateaus::SAME)
+    };
+    let mut colors: Vec<Oklab> = known.iter().map(|&c| rgb_to_oklab(c)).collect();
+    let sure = colors.clone();
+    colors.extend(
+        walk.colors
+            .iter()
+            .filter(|c| !known.iter().any(|k| same(c, k))),
+    );
     if colors.is_empty() {
         colors.push(modes.first().map(|m| m.2).unwrap_or(Oklab {
             l: 1.0,
@@ -162,6 +168,7 @@ pub(crate) fn extract(
         }));
     }
     let weight = refine_to_members(view, &mut colors, merge_distance, total_px);
+    colors[..sure.len()].copy_from_slice(&sure);
     let rgb_out: Vec<[f32; 3]> = colors.iter().map(|&c| oklab_to_rgb(c)).collect();
     let alpha = vec![1.0; colors.len()];
     Palette {
@@ -191,7 +198,6 @@ struct Walk<'v, 'a> {
     /// One byte per colour for the straddle test.
     scratch: Vec<u8>,
     paldbg: bool,
-    de00_radius: Option<f32>,
 }
 
 impl Walk<'_, '_> {
@@ -226,16 +232,7 @@ impl Walk<'_, '_> {
         if same_ink_as_accepted(c, &self.colors, same_ink_de00, self.paldbg) {
             return false;
         }
-        let merged = if let Some(rad) = self.de00_radius {
-            let d = self
-                .colors
-                .iter()
-                .map(|&p| de00(oklab_to_rgb(c), oklab_to_rgb(p)))
-                .fold(f32::INFINITY, f32::min);
-            d <= rad || nearest <= reach
-        } else {
-            nearest <= self.merge_distance.max(reach)
-        };
+        let merged = nearest <= self.merge_distance.max(reach);
         if merged {
             let worth_it = sigma_noise > 0.0
                 && nearest > JND_FLOOR
@@ -252,9 +249,9 @@ impl Walk<'_, '_> {
                 &self.claim,
                 &self.nearest_ink,
                 |d| view.srgb[d],
-                &self.axes.srgb,
-                None,
+                (&self.axes.srgb, None),
                 represent::mixture_tolerance(sigma_noise),
+                represent::BESIDE,
             );
             if self.paldbg {
                 eprintln!(
@@ -341,6 +338,8 @@ struct BlendEvidence {
     /// candidate is a blend or escaped.
     interior: f32,
     straddle: f32,
+    /// No interior at all, and all sorts of colours ([`super::ONE_COLOUR`]).
+    scattered: bool,
 }
 
 impl BlendEvidence {
@@ -382,20 +381,25 @@ impl BlendEvidence {
         } else {
             0.0
         };
+        let scattered = blend
+            && interior == 0.0
+            && straddle < BLEND_STRADDLE_FRACTION
+            && img.scattered(&walk.claim, |d| walk.view.srgb[d]);
         BlendEvidence {
             blend,
             escaped,
             chord_off,
             interior,
             straddle,
+            scattered,
         }
     }
 
-    /// A blend, thin and straddling: anti-aliasing, not an ink.
+    /// A blend, thin, and straddling or of all sorts of colours: anti-aliasing, not an ink.
     fn is_coverage(&self) -> bool {
         self.blend
             && self.interior < BLEND_INTERIOR_FRACTION
-            && self.straddle >= BLEND_STRADDLE_FRACTION
+            && (self.straddle >= BLEND_STRADDLE_FRACTION || self.scattered)
     }
 
     /// Admitted inside the merge radius by the description-length escape, not a blend, and

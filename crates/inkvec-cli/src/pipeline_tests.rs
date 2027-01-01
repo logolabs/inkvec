@@ -1,51 +1,6 @@
+use super::fit::square_corners;
+use super::fit::{report_ring_times, scaled};
 use super::*;
-
-#[test]
-fn structural_transaction_rejects_repair_inflation_and_accepts_exact_merges() {
-    use inkvec_core::{Point, Polyline};
-    use inkvec_fit::curves::Segment;
-    let a = Point::new(0.0, 0.0);
-    let b = Point::new(10.0, 0.0);
-    let c = Point::new(20.0, 0.0);
-    let poly = Polyline::new(vec![a, b, c], vec![0.1; 3], false);
-    let original = FittedPath {
-        start: a,
-        segments: vec![Segment::Line(b), Segment::Line(c)],
-        closed: false,
-    };
-    let compact = FittedPath {
-        start: a,
-        segments: vec![Segment::Line(c)],
-        closed: false,
-    };
-    let inflated = FittedPath {
-        start: a,
-        segments: vec![Segment::Cubic(b, b, c)],
-        closed: false,
-    };
-    let cfg = FitConfig::default();
-    assert!(structural_trial_improves(
-        std::slice::from_ref(&poly),
-        &[compact],
-        std::slice::from_ref(&original),
-        &[1.0],
-        &cfg
-    ));
-    assert!(!structural_trial_improves(
-        std::slice::from_ref(&poly),
-        &[inflated],
-        std::slice::from_ref(&original),
-        &[1.0],
-        &cfg
-    ));
-    assert!(!structural_trial_improves(
-        &[poly],
-        &[],
-        &[original],
-        &[1.0],
-        &cfg
-    ));
-}
 
 #[test]
 fn test_path_cost_computation() {
@@ -69,7 +24,7 @@ fn test_path_cost_computation() {
         false,
     );
     let cfg = FitConfig::from_precision(256.0, 0.1, 2.0);
-    let cost = path_cost(&poly, &p, &cfg);
+    let cost = choice::boundary_cost(&poly, &p, &cfg);
     assert!(cost > 0.0);
 }
 
@@ -165,7 +120,7 @@ fn test_prefer_primitive() {
         closed: true,
     };
     let cfg = FitConfig::default();
-    let (_fit, prim) = prefer_primitive(&poly, curve, &cfg);
+    let (_fit, prim) = choice::choose(&poly, curve, choice::primitive_offer(&poly, &cfg), &cfg);
     assert!(prim.is_some());
 }
 
@@ -284,6 +239,7 @@ fn test_write_colour() {
         harmonize_threshold: 0.05,
         use_symbols: false,
         layers: false,
+        underlap: crate::seams::UNDERLAP,
         cutout: false,
         no_background: false,
     };
@@ -383,4 +339,113 @@ fn test_apply_mirrors() {
     let mut prims = vec![];
     let mirrored = apply_mirrors(&sym, &mut fitted, &mut prims);
     assert_eq!(mirrored, 0);
+}
+
+/// Two halves of a square share the line between them, and a hole in the left one is another
+/// face: the shared line is written by both halves, the hole's outline only by the face in it,
+/// and nothing by a face that is not painted.
+#[test]
+fn a_boundary_is_written_once_for_each_painted_face_it_outlines() {
+    let path = |points: &[(f64, f64)], closed: bool| {
+        let at = |&(x, y): &(f64, f64)| Point::new(x, y);
+        FittedPath {
+            start: at(&points[0]),
+            segments: points[1..].iter().map(|p| Segment::Line(at(p))).collect(),
+            closed,
+        }
+    };
+    let fitted = [
+        path(&[(10.0, 0.0), (0.0, 0.0), (0.0, 20.0), (10.0, 20.0)], false),
+        path(&[(10.0, 20.0), (10.0, 0.0)], false),
+        path(
+            &[(10.0, 20.0), (20.0, 20.0), (20.0, 0.0), (10.0, 0.0)],
+            false,
+        ),
+        path(
+            &[(3.0, 8.0), (3.0, 12.0), (7.0, 12.0), (7.0, 8.0), (3.0, 8.0)],
+            true,
+        ),
+    ];
+    let order: Vec<FaceRings> = vec![
+        vec![vec![(0, false), (1, false)], vec![(3, true)]],
+        vec![vec![(1, true), (2, false)]],
+        vec![vec![(3, false)]],
+    ];
+    assert_eq!(
+        refit::times_written(&order, &fitted, &[false; 3]),
+        [1, 2, 1, 1]
+    );
+    assert_eq!(
+        refit::times_written(&order, &fitted, &[false, true, true]),
+        [1, 1, 0, 0]
+    );
+}
+
+/// The stage that stays keeps its thread, and with it the progress installed there: a trace
+/// can still be stopped from it while the other one runs.
+#[test]
+fn a_stage_run_beside_another_keeps_its_progress() {
+    use super::refit::together;
+    use inkvec_core::progress;
+    let me = std::thread::current().id();
+    let mut here = None;
+    let beside = together(|| 7, || here = Some(std::thread::current().id()));
+    assert_eq!((beside, here), (7, Some(me)));
+    let p = std::sync::Arc::new(progress::Progress::new());
+    let stopped = progress::with(p.clone(), || {
+        let stop = || {
+            p.cancel();
+            progress::begin("pieces");
+        };
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| together(|| 7, stop)))
+    });
+    assert!(progress::is_cancelled(&*stopped.expect_err("stopped")));
+}
+
+/// A corner that only the pixels cut is a right angle again, whichever way the outline runs, and
+/// one that was drawn round stays round.
+#[test]
+fn a_corner_cut_by_the_pixels_is_a_right_angle() {
+    let rect = |rx: f64| PrimitiveKind::RoundRect {
+        x: 10.0,
+        y: 20.0,
+        w: 40.0,
+        h: 12.0,
+        rx,
+    };
+    let near = Point::new(10.0, 24.0);
+    for forward in [true, false] {
+        let radii = [1.2, 3.0];
+        let mut fits = Fits {
+            polys: vec![],
+            lambda_scales: vec![],
+            fitted: radii
+                .map(|r| primitive_outline(&rect(r), near, forward))
+                .to_vec(),
+            prims: (radii.iter())
+                .map(|&r| {
+                    Some(PrimitiveFit {
+                        kind: rect(r),
+                        chi2: 0.0,
+                        params: 5.0,
+                    })
+                })
+                .collect(),
+            ring_times: None,
+        };
+        let round = fits.fitted[1].clone();
+        square_corners(&mut fits);
+        assert_eq!(fits.prims[0].map(|p| p.kind), Some(rect(0.0)));
+        assert_eq!(fits.prims[1].map(|p| p.kind), Some(rect(3.0)));
+        let (now, was) = (&fits.fitted[1].segments, &round.segments);
+        assert_eq!(format!("{now:?}"), format!("{was:?}"));
+        let square = &fits.fitted[0];
+        let ends: Vec<Point> = square.segments.iter().map(|s| s.end()).collect();
+        assert_eq!(ends.last(), Some(&square.start));
+        for corner in [(10.0, 20.0), (50.0, 20.0), (50.0, 32.0), (10.0, 32.0)] {
+            let at = Point::new(corner.0, corner.1);
+            assert!(ends.iter().any(|&p| (p - at).norm() < 1e-9), "{ends:?}");
+        }
+        assert_eq!(crate::seams::signed_area(&ends) > 0.0, forward);
+    }
 }

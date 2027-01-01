@@ -81,9 +81,9 @@ fn variants() -> Vec<Variant> {
             s.repair_rings = !s.repair_rings
         }),
         ("editability", "toggle", |s| s.editability = !s.editability),
-        ("bezierCost", "3", |s| s.bezier_cost = 3.0),
+        ("bezierCost", "6", |s| s.bezier_cost = 6.0),
         ("bezierCost", "10", |s| s.bezier_cost = 10.0),
-        ("cornerAngle", "2", |s| s.corner_angle = 2.0),
+        ("cornerAngle", "10", |s| s.corner_angle = 10.0),
         ("cornerAngle", "40", |s| s.corner_angle = 40.0),
         ("minify", "toggle", |s| s.minify = !s.minify),
         ("transparentBackground", "toggle", |s| {

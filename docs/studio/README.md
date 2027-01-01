@@ -34,16 +34,16 @@ page on the web.
 
 The Vectorize tab is where most of the work happens. Its right-hand rail has two halves:
 **Result**, what the last trace produced, and **Tune**, the settings for the next one. Above both
-sit the two settings people most often change, the **Denoiser** and **Editable**, and below both
-a readout of the three numbers that matter (colour difference, coordinates, file size) with
-**Export** beside it.
+sit the settings people most often change, the **Engine**, the **Denoiser** and **Editable**, and
+below both is **Export**. While you tune, the three numbers that matter (colour difference,
+coordinates, file size) stay in view above it.
 
 ## How a trace happens
 
 1. You open an image. **Auto** traces it at once with the settings you last used (the **Logo**
    preset, the first time).
-2. A small card offers **Custom**: a few steps, each explained, with your result shown beside
-   Auto's. You can ignore the card; Auto's trace stands.
+2. A line under the drawing offers **Customise…**: a few steps, each explained, with your result
+   shown beside Auto's. You can ignore it; Auto's trace stands.
 3. Every setting you change starts a quick, small **draft** trace so you can see the effect, then
    a **full** trace once you stop moving things. The full trace is what you export.
 

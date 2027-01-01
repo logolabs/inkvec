@@ -422,8 +422,7 @@ jobs:
   publish-crates:
     # Opt in: set the repository variable PUBLISH_CRATES to `true` and add a crates.io API
     # token as the secret CARGO_REGISTRY_TOKEN. `cargo publish --workspace` publishes every
-    # member that is not `publish = false`, in dependency order: inkvec-core, inkvec-fit,
-    # inkvec-trace, inkvec-sr, inkvec-restore, inkvec-cli, inkvec. The version is the
+    # member that is not `publish = false`, in dependency order, from inkvec-core to inkvec. The version is the
     # workspace version; a version already on crates.io fails the job.
     name: publish to crates.io
     needs: [facade, generated]

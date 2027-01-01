@@ -3,22 +3,18 @@
 //! The MDL objective `0.5·chi² + λ·params` is only as good as what it charges a segment. Two
 //! of those charges decide how willing the fit is to draw a curve:
 //!
-//! * **`cubic_params`** — what one Bézier segment costs, in parameters. A line costs two
-//!   ([`crate::PARAMS_LINE`]); a Bézier's two control points and endpoint cost six. Charging
-//!   a curve three times a line is why the output is 21 % curved where hand-drawn artwork is
-//!   78 % curved: a chain of short lines is cheaper than the one curve that describes it.
-//!   Lowering it buys more curves and fewer lines.
+//! * **`cubic_params`** — what one Bézier segment costs, in parameters, where a line costs two
+//!   ([`crate::PARAMS_LINE`]). Lowering it buys more curves and fewer lines.
 //! * **`g1_break_degrees`** — the turn, at a join, that is charged as a full corner. Below it
 //!   the charge ramps quadratically, so gentle bends between lines are nearly free; raising
 //!   it changes which bends read as smooth and which as corners.
 //!
 //! Both used to be process-wide values, read once from `INKVEC_PARAMS_CUBIC` and
-//! `INKVEC_G1_BREAK`, which is fine for an experiment and no use to an application that
+//! `INKVEC_G1_BREAK`, which is no use to an application that
 //! traces different images with different wishes in one process. They are now a
 //! [`CostModel`] a caller can set for the duration of one trace with [`with_cost_model`]
-//! (`--bezier-cost` and `--corner-angle` on the command line). The defaults are exactly
-//! what they were, so a trace that asks for nothing is byte-identical to what it was; the
-//! two environment variables are gone.
+//! (`--bezier-cost` and `--corner-angle` on the command line); the two environment variables
+//! are gone.
 //!
 //! # What a parameter costs, and why
 //!
@@ -30,8 +26,8 @@
 //!   `ln(extent / precision)`: a coordinate that can take `extent / precision`
 //!   distinguishable values carries that many nats of information (about 7.85 for a
 //!   256 px canvas at 0.1 px);
-//! - `P` counts the numbers a segment writes: a line 2 ([`crate::PARAMS_LINE`]), a cubic
-//!   [`cubic_params`] (6 by default), a circular arc [`arc_params`] (5, or 7 as written),
+//! - `P` is what a segment costs in such numbers: a line 2 ([`crate::PARAMS_LINE`]), a cubic
+//!   [`cubic_params`] (3 by default), a circular arc [`arc_params`] (3, or 7 as written),
 //!   an elliptical arc 7 ([`crate::curves::PARAMS_ELLIPTICAL_ARC`]). The start point
 //!   of a segment is the previous one's end and is not charged again;
 //! - a join where the tangent turns costs up to one more parameter, `λ`, because the
@@ -41,6 +37,26 @@
 //!
 //! So a segment is kept exactly when the misfit it removes is worth more than the numbers
 //! it adds. Users set the two above; [`CostModel::with_written_arcs`] (not exposed) the rest.
+//!
+//! # Why a curve costs 3 and not the 6 numbers it is written with
+//!
+//! A price is a code length, and the code to use is the one that fits what artists draw: `-ln`
+//! of how often they draw it. If the prices are such a code (`Σ exp(-price) ≤ 1`), noise can
+//! make the fit prefer something to what was drawn only with probability `exp(-t)` for a lead
+//! of `t` nats, whatever the search tries (`noise_rarely_buys`,
+//! `formal/InkvecTheory/InkvecTheory/Fit/Price.lean`); so the cheapest honest code is the best
+//! one. Counting written numbers is not that code, because once a curve's end is known its two
+//! control points are mostly predictable. Counted over 1,202 artists' files outside the test
+//! set (197,794 pieces, placed to ±0.05 px), a curve takes 15.2 nats after a smooth join and a
+//! line 8.8, a factor of 1.7; after a corner they take 23.1 and 11.4, a factor of 2.0. When a
+//! curve was charged three times a line, for its six numbers, the artist's own outline was
+//! dearer than our chain of short lines on 81 of 110 silhouettes rendered at their own size:
+//! the rule itself preferred the wrong drawing. At 3 against a line's 2 the drawings land
+//! nearest the artists' files (97 icons kept apart; 3, 3.5, 4 and 5 were tried).
+//!
+//! For the same reason a join counts as a corner from 3° of turn, not 10°: three quarters of
+//! the artists' joins between curves turn by less than half a degree, and a turn of 3° to 10°
+//! that was nearly free let chains of lines pass for curves.
 //!
 //! # How the scope works
 //!
@@ -63,7 +79,7 @@ pub struct CostModel {
     pub cubic_params: f64,
     /// Degrees of turn, at a join, charged as a full corner.
     pub g1_break_degrees: f64,
-    /// Parameters charged for one circular arc: [`crate::curves::PARAMS_ARC`] (5), or
+    /// Parameters charged for one circular arc: [`crate::curves::PARAMS_ARC`] (3), or
     /// [`crate::curves::PARAMS_ARC_WRITTEN`] (7) under [`CostModel::with_written_arcs`].
     pub arc_params: f64,
     /// The turn, degrees, beyond which one cubic is charged as two
@@ -79,12 +95,22 @@ impl CostModel {
     /// The range `g1_break_degrees` is held to.
     pub const G1_RANGE: (f64, f64) = (1.0, 60.0);
 
-    /// The shipped prices: a Bézier costs its six numbers, and a turn of
-    /// [`crate::tangents::G1_BREAK_DEGREES`] is a full corner.
+    /// The shipped prices (see the module's overview for where they come from).
     pub const STANDARD: CostModel = CostModel {
-        cubic_params: 6.0,
+        cubic_params: crate::multimodel::PARAMS_CUBIC,
         g1_break_degrees: crate::tangents::G1_BREAK_DEGREES,
         arc_params: crate::curves::PARAMS_ARC,
+        cubic_max_turn_degrees: f64::INFINITY,
+    };
+
+    /// What each segment adds to a file, for one who has only to make a file smaller: the six
+    /// numbers of a cubic, and of a circular arc its radius, its end and its two flags. The
+    /// standard prices say what an artist would have drawn, which is another question; with them
+    /// the minifier wrote 1.5 % of its corpus's bytes more.
+    pub const FILE_SIZE: CostModel = CostModel {
+        cubic_params: 6.0,
+        g1_break_degrees: 10.0,
+        arc_params: 5.0,
         cubic_max_turn_degrees: f64::INFINITY,
     };
 
@@ -94,8 +120,8 @@ impl CostModel {
     }
 
     /// These prices with a circular arc charged the seven numbers SVG writes for it
-    /// ([`crate::curves::PARAMS_ARC_WRITTEN`]) and one cubic charged as two beyond
-    /// `crate::candidates::turn::CAP_TURN_DEGREES` of turn.
+    /// ([`crate::curves::PARAMS_ARC_WRITTEN`]), a cubic its six, and one cubic charged as two
+    /// beyond `crate::candidates::turn::CAP_TURN_DEGREES` of turn.
     ///
     /// Experimental and not exposed: no option or flag selects it (a public `--arcs-as-written`
     /// was measured and withdrawn, 2026-10-04). With the parameter price `λ` also scaled 0.8
@@ -103,10 +129,10 @@ impl CostModel {
     /// dE00, but on the held-out set it cost dE00 +2.2 % (worst tenth +6.5 %), some corners
     /// coming back as spikes; see `docs/algorithm/11-fitting.md`, "Arcs as written".
     ///
-    /// The two go together. At five numbers an arc undercuts a six-number cubic on every
-    /// span where both fit, where the document and the benchmark both count it at seven, so
-    /// the fit writes arcs it believes cheaper and are not (35 % of the segments written on
-    /// the 246-icon screen set against 5.6 % of the artists'). Priced at seven, a round cap
+    /// The two go together. When an arc was charged five numbers and a cubic six, the arc
+    /// undercut the cubic on every span where both fit, where the document and the benchmark
+    /// both count it at seven, so the fit wrote arcs it believed cheaper and were not (35 % of
+    /// the segments written on the 246-icon screen set against 5.6 % of the artists'). Priced at seven, a round cap
     /// that was two arcs becomes one cubic over 180 degrees, which the curvature-inflated
     /// sigma at the cap lets pass with a 0.1 px error at 128 px: lucide caps lost +12 % dE00
     /// in the r2-compact measurement. The second price is what stops that; see
@@ -114,6 +140,7 @@ impl CostModel {
     pub fn with_written_arcs(self) -> Self {
         CostModel {
             arc_params: crate::curves::PARAMS_ARC_WRITTEN,
+            cubic_params: 6.0,
             cubic_max_turn_degrees: crate::candidates::turn::CAP_TURN_DEGREES,
             ..self
         }

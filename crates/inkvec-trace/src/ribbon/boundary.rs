@@ -188,6 +188,24 @@ impl Boundary {
         })
     }
 
+    /// Every `step`th point, with what a stroke solve reads of it: where it is, how far it is doubted
+    /// and whether it lies on the frame. There are no segments to walk in it.
+    pub(crate) fn thinned(&self, step: usize) -> Boundary {
+        fn every<T: Copy>(v: &[T], step: usize) -> Vec<T> {
+            v.iter().copied().step_by(step).collect()
+        }
+        Boundary {
+            pts: every(&self.pts, step),
+            sigma: every(&self.sigma, step),
+            next: Vec::new(),
+            prev: Vec::new(),
+            seg_n: Vec::new(),
+            pt_n: Vec::new(),
+            grid: SegGrid::new(&[], 1.0),
+            frame: every(&self.frame, step),
+        }
+    }
+
     /// Number of measured points (and of segments).
     pub(crate) fn len(&self) -> usize {
         self.pts.len()
@@ -261,14 +279,15 @@ impl Boundary {
     /// The width read at every measured point by [`Boundary::across`] along its own
     /// inward normal, `None` where no anti-parallel side lies within `t_max` px.
     pub(crate) fn pair(&self, t_max: f64) -> Vec<Option<f64>> {
-        (0..self.len())
-            .map(|i| {
-                self.across(self.pts[i], self.pt_n[i], i, t_max)
-                    .map(|h| h.0)
-            })
-            .collect()
+        crate::share::map(self.len(), PAIR_NS, |i| {
+            self.across(self.pts[i], self.pt_n[i], i, t_max)
+                .map(|h| h.0)
+        })
     }
 }
+
+/// What walking across the face from one point takes, ns.
+const PAIR_NS: u64 = 300;
 
 /// The stroke width a face's paired widths agree on, and the share of its boundary
 /// points that agree with it.

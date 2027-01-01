@@ -50,6 +50,7 @@ fn main() {
                 "radial",
                 color::rgb_to_oklab(c0).dist(color::rgb_to_oklab(c1)),
             ),
+            FillModel::Glazed { .. } => unreachable!("no single fit is glazed"),
         };
         let fc = flat.map(|f| f.chi2).unwrap_or(f64::NAN);
         println!(

@@ -846,17 +846,17 @@ mod tests {
         let Segment::Arc { rx, .. } = s else {
             panic!("{s:?}")
         };
-        assert!(rx < 10.0 && super::super::conditioned(p0, &s));
+        assert!(rx < 10.0 && super::super::drawable::conditioned(p0, &s));
         // Centre 3 px off: 147°, its own radius.
         let s = arc_about(p0, p2, Point::new(10.0, 3.0), true).expect("an arc");
         let Segment::Arc { rx, .. } = s else {
             panic!("{s:?}")
         };
-        assert!((rx - 109f64.sqrt()).abs() < 1e-9 && super::super::conditioned(p0, &s));
+        assert!((rx - 109f64.sqrt()).abs() < 1e-9 && super::super::drawable::conditioned(p0, &s));
         // The same chord with a radius 0.05 px over the half-chord (168.6°) is refused by
         // the solve.
         let near = Segment::circular_arc(10.05, false, true, p2);
-        assert!(!super::super::conditioned(p0, &near));
+        assert!(!super::super::drawable::conditioned(p0, &near));
         // Nearly a full turn is not an arc.
         assert!(arc_about(p0, Point::new(0.5, -0.1), Point::new(0.0, 10.0), false).is_none());
     }

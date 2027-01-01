@@ -5,6 +5,10 @@
 
 use inkvec_trace::gradient;
 
+/// A gradient whose stops are all closer than this to one another is no gradient to see:
+/// half a just-noticeable difference, in OKLab.
+const LEAST_SEEN: f32 = 0.01;
+
 /// Reject a gradient whose stops a viewer could not tell apart.
 ///
 /// MDL already charges a gradient for its extra parameters, but a gradient has more
@@ -14,8 +18,12 @@ use inkvec_trace::gradient;
 /// gradients, costing fidelity rather than buying it.
 ///
 /// The guard is perceptual rather than statistical: if every stop of the fitted profile is
-/// within a just-noticeable difference of every other in OKLab, there is no gradient to
-/// see, whatever the residual says.
+/// within [`LEAST_SEEN`] of every other, there is no gradient to see, whatever the residual
+/// says. That was a whole just-noticeable difference (0.02) until 2026-12-25, which holds for
+/// two colours side by side; a slow ramp over a large shape shows below it. By then the false
+/// gradients it was meant for were no longer found in the first place: it caught none on 551
+/// images at 128 px and as JPEGs, nor on 1,898 in Fast mode, and at 512 px it took two that
+/// the artists had drawn (the highlight on the bristles of `noto-emoji/emoji_u1faa5` is one).
 ///
 /// *Every* stop, not the two ends. The profile is piecewise linear through its interior
 /// stops (`mids`), so a light-dark-light shading -- a highlight across a cheek, a crease in
@@ -26,22 +34,18 @@ use inkvec_trace::gradient;
 /// 2026-10-02, knob `INKVEC_R2_DEMOTE_MIDS`).
 ///
 /// The test is the profile's colour range: `max over stop pairs (i, j) of |L_i − L_j|`, the
-/// Euclidean distance between OKLab colours `L` (Ottosson 2020), against `JND` = 0.02. With no
-/// interior stops it is the old end-to-end test exactly, so a two-stop gradient is judged
-/// as it always was. The cost is quadratic in the stop count, which the fitter caps at four
-/// (two interior stops). A demoted gradient is painted the mean of its two ends, as before;
-/// every stop it had lies within one `JND` of both.
+/// Euclidean distance between OKLab colours `L` (Ottosson 2020), against [`LEAST_SEEN`]. The
+/// cost is quadratic in the stop count, which the fitter caps at four (two interior stops). A
+/// demoted gradient is painted the mean of its two ends; every stop it had lies within
+/// [`LEAST_SEEN`] of both.
 ///
 /// Not from the literature: a fix to the guard's own definition. See also: Ottosson, "A
 /// perceptual color space for image processing", 2020, <https://bottosson.github.io/posts/oklab/>,
-/// the space the JND is measured in.
+/// the space the difference is measured in.
 pub(super) fn demote_imperceptible_gradient(f: gradient::FillFit) -> gradient::FillFit {
     use inkvec_trace::color::rgb_to_oklab;
-    /// A conservative multiple of a just-noticeable difference in OKLab.
-    const JND: f32 = 0.02;
-
     let (c0, c1, mids) = match &f.model {
-        gradient::FillModel::Flat(_) => return f,
+        gradient::FillModel::Flat(_) | gradient::FillModel::Glazed { .. } => return f,
         gradient::FillModel::Linear { c0, c1, mids, .. } => (*c0, *c1, mids),
         gradient::FillModel::Radial { c0, c1, mids, .. } => (*c0, *c1, mids),
     };
@@ -54,7 +58,7 @@ pub(super) fn demote_imperceptible_gradient(f: gradient::FillFit) -> gradient::F
     let visible = stops
         .iter()
         .enumerate()
-        .any(|(i, a)| stops[i + 1..].iter().any(|b| a.dist(*b) >= JND));
+        .any(|(i, a)| stops[i + 1..].iter().any(|b| a.dist(*b) >= LEAST_SEEN));
     if visible {
         return f;
     }
@@ -108,7 +112,7 @@ mod tests {
         let lb = inkvec_trace::color::rgb_to_oklab(b);
         assert_eq!(
             matches!(pair.model, gradient::FillModel::Linear { .. }),
-            la.dist(lb) >= 0.02
+            la.dist(lb) >= LEAST_SEEN
         );
         for mids in [vec![], vec![(0.5, [0.9, 0.8, 0.702])]] {
             let flat = demote_imperceptible_gradient(linear(light, near, mids));

@@ -123,7 +123,19 @@ class DivergenceTests(unittest.TestCase):
             if name == "primitives":       # a path, where the artist wrote a <rect>
                 self.assertEqual(v, 1.0)
                 continue
+            if name == "bytes":            # the one statistic of the text, not the drawing
+                continue
             self.assertTrue(math.isnan(v) or v < 1e-4, (name, v))   # two decimals
+
+    def test_count_gap(self):
+        self.assertEqual(design.count_gap(7, 7), 0.0)
+        self.assertEqual(design.count_gap(0, 0), 0.0)
+        self.assertAlmostEqual(design.count_gap(6, 3), design.count_gap(3, 6))
+        self.assertAlmostEqual(design.count_gap(6, 3), math.log(2))
+        # Where one file has none the ratio is of counts half a unit larger, so it is finite and
+        # grows with the other: one gradient too many is a slip, twenty are a mess.
+        self.assertAlmostEqual(design.count_gap(1, 0), math.log(3))
+        self.assertGreater(design.count_gap(20, 0), 3.0)
 
     def test_divergence_kinds(self):
         a = {"kinds": [1.0, 0.0, 0.0, 0.0], "elements": 4, "line_axis": 0.75,
@@ -137,6 +149,25 @@ class DivergenceTests(unittest.TestCase):
         self.assertAlmostEqual(d["sweep"], 45.0 / 180.0)
         self.assertAlmostEqual(d["palette"], 25.0, places=3)   # white is 100 from black, half the set
         self.assertTrue(math.isnan(d["smooth"]))
+
+    def test_palette_gap_is_the_share_of_colours_only_one_file_has(self):
+        gap, red, black = design.palette_gap, [200, 0, 0], [0, 0, 0]
+        self.assertEqual(gap([red, black], [black, red]), 0.0)
+        self.assertEqual(gap([[203, 2, 0], black], [red, black]), 0.0)          # a shade off
+        self.assertEqual(gap([[205, 0, 0], black], [red, black]), 0.5)          # another colour
+        self.assertAlmostEqual(gap([black], [red, black]), 1 / 3)               # one not found
+        # One ink in two near shades: each of the artist's colours is found once.
+        self.assertAlmostEqual(gap([red, [202, 0, 0], black], [red, black]), 1 / 5)
+        self.assertEqual(gap([red], [black]), 1.0)
+        self.assertEqual(gap([], []), 0.0)
+        # The nearest pair is taken first, whatever the order: 100 is 102's, and 96 is 98's.
+        self.assertEqual(gap([[98] * 3, [102] * 3], [[100] * 3, [96] * 3]), 0.0)
+
+    def test_the_page_of_an_opaque_picture_is_a_colour_of_both_files(self):
+        gap, black, white = design.palette_gap, [0, 0, 0], [255, 255, 255]
+        self.assertAlmostEqual(gap([black, white], [black]), 1 / 3)
+        self.assertEqual(gap([black, white], [black], on_white=True), 0.0)
+        self.assertEqual(gap([black], [black], on_white=True), 0.0)
 
     def test_w1_matches_scipy(self):
         from scipy.stats import wasserstein_distance

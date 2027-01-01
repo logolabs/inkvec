@@ -248,18 +248,6 @@ fn the_cached_residual_is_the_1d_least_squares_residual() {
         "the field must not fit a radial exactly ({want})"
     );
     assert!((got - want).abs() <= 1e-9 * want, "{got} vs {want}");
-    // The elliptical frame at 40 degrees, aspect 1.7.
-    let (sn, cs) = 40f64.to_radians().sin_cos();
-    let ell: Vec<f64> = (0..s.len())
-        .map(|i| {
-            let (dx, dy) = (s.x[i] - c.0, s.y[i] - c.1);
-            let (u, v) = (dx * cs + dy * sn, (-dx * sn + dy * cs) * 1.7);
-            (u * u + v * v).sqrt()
-        })
-        .collect();
-    let want = fit_1d(&cols, &ell).0;
-    let got = rz.elliptic(c, sn, cs, 1.7);
-    assert!((got - want).abs() <= 1e-9 * want, "{got} vs {want}");
     // An exact affine function of the distance leaves nothing.
     let e = exact_samples(20, 20, disc(9.5, 9.5, 9.0), |x, y| {
         let d = ((x - c.0).powi(2) + (y - c.1).powi(2)).sqrt();
@@ -633,7 +621,7 @@ fn elliptical_fit_recovers_centre_orientation_and_aspect() {
     let field = |x: f64, y: f64| affine(base, slope, rho(x, y));
     let s = exact_samples(50, 50, disc(25.0, 25.0, 18.0), field);
     let cols = s.colors(Interp::LinearRgb);
-    let circ = fit_radial(&s, &cols, Interp::LinearRgb, 50).expect("circular seed");
+    let found = profile_geometries(&s, &cols, 50);
     let Some(FillModel::Radial {
         c,
         r,
@@ -642,7 +630,7 @@ fn elliptical_fit_recovers_centre_orientation_and_aspect() {
         aspect: got_aspect,
         angle: got_angle,
         ..
-    }) = fit_radial_elliptic(&s, &cols, Interp::LinearRgb, &circ)
+    }) = restop_radial(&s, &cols, Interp::LinearRgb, &found[1])
     else {
         panic!("no elliptical fit");
     };
@@ -671,12 +659,7 @@ fn elliptical_fit_recovers_centre_orientation_and_aspect() {
         affine(base, slope, (x - 24.0).hypot(y - 25.5))
     });
     let rc = round.colors(Interp::LinearRgb);
-    let seed = fit_radial(&round, &rc, Interp::LinearRgb, 50).unwrap();
-    assert!(fit_radial_elliptic(&round, &rc, Interp::LinearRgb, &seed).is_none());
-    // Not a radial seed, or too few samples: nothing to refine.
-    assert!(
-        fit_radial_elliptic(&s, &cols, Interp::LinearRgb, &FillModel::Flat([0.0; 3])).is_none()
-    );
+    assert_eq!(profile_geometries(&round, &rc, 50).len(), 1);
 }
 
 /// Renders an elliptical ramp the way `tests/gradient.rs` does -- in linear light, then
@@ -966,5 +949,121 @@ fn test_gradient_radial_t_derivatives_and_rotational_equivariance() {
             close3(c_rad, c_rad_rot, 1e-6),
             "rad rot mismatch at ({x}, {y}): {c_rad:?} vs {c_rad_rot:?}"
         );
+    }
+}
+
+/// A ring around a centre it does not reach, as steep as the rim shading of a ball: carried
+/// back to the centre its ramp is far below black. Clamped there it was wrong on the ring,
+/// where it is seen (`noto-emoji/emoji_u1f9dd_1f3fd_200d_2640`: the edge of the turban).
+#[test]
+fn a_ramp_seen_only_at_the_rim_is_right_at_the_rim() {
+    let centre = (24.0, 24.0);
+    let field = |x: f64, y: f64| {
+        let t = (x - centre.0).hypot(y - centre.1) - 15.0;
+        affine([0.06, 0.05, 0.04], [0.11, 0.1, 0.09], t)
+    };
+    let ring = |x: f64, y: f64| (15.0..=20.0).contains(&(x - centre.0).hypot(y - centre.1));
+    let s = exact_samples(48, 48, ring, field);
+    let cols = s.colors(Interp::LinearRgb);
+    let model = fit_radial(&s, &cols, Interp::LinearRgb, 48).expect("a radial fit");
+    let eval = model.eval();
+    for i in 0..s.len() {
+        let c = eval.color_at(s.x[i], s.y[i]);
+        assert!(
+            close3(c, s.srgb[i], 2e-3),
+            "{c:?}, not {:?}: {model:?}",
+            s.srgb[i]
+        );
+    }
+}
+
+/// On a region that holds the centre the ramp keeps its two stops, though rounding may carry
+/// the centre's colour a hair past white (`synthetic/gradient_radial` got a second stop at
+/// 0.4 % of the radius).
+#[test]
+fn a_ramp_whose_centre_is_seen_has_two_stops() {
+    let centre = (24.3, 23.8);
+    let field = |x: f64, y: f64| {
+        let t = (x - centre.0).hypot(y - centre.1);
+        affine([1.0002, 0.9, 0.8], [-0.02, -0.02, -0.02], t)
+    };
+    let s = exact_samples(48, 48, disc(24.0, 24.0, 18.0), field);
+    let cols = s.colors(Interp::LinearRgb);
+    let model = fit_radial(&s, &cols, Interp::LinearRgb, 48).expect("a radial fit");
+    assert!(
+        matches!(&model, FillModel::Radial { mids, .. } if mids.is_empty()),
+        "{model:?}"
+    );
+}
+
+/// The colour lines of an ellipse far outside a region are straight across it; those of a
+/// circle beside it, or of the ball whose rim it is, are not. `tests/gradient.rs` has the
+/// linear gradient that came back as the first of these.
+#[test]
+fn a_far_ellipse_is_a_linear_gradient() {
+    let square = |x: f64, y: f64| (8.0..88.0).contains(&x) && (8.0..88.0).contains(&y);
+    let ring = |x: f64, y: f64| {
+        let d = (x - 48.0).hypot(y - 48.0);
+        (30.0..40.0).contains(&d)
+    };
+    let radial = |c, r, aspect, angle| FillModel::Radial {
+        c,
+        r,
+        c0: [0.0; 3],
+        c1: [1.0; 3],
+        interp: Interp::Srgb,
+        aspect,
+        angle,
+        mids: vec![(0.2, [0.0; 3])],
+    };
+    let on = |mask: &dyn Fn(f64, f64) -> bool, m: FillModel| {
+        is_straight(&exact_samples(96, 96, mask, |x, _| [x / 96.0; 3]), &m)
+    };
+    assert!(on(&square, radial((163.0, 9.3), 1036.8, 8.0, -0.993)));
+    assert!(!on(&square, radial((163.0, 9.3), 190.0, 1.0, 0.0)));
+    assert!(!on(&ring, radial((48.0, 48.0), 40.0, 1.0, 0.0)));
+}
+
+/// A ramp's average colour may be found nowhere near a border: dark hair with a highlight at
+/// its far end, against skin. The pixels of the border lie between the two colours that meet
+/// there, however much further apart the averages are.
+#[test]
+fn a_border_is_unmixed_against_the_colours_that_meet_there() {
+    let skin = FillModel::Flat([0.7, 0.5, 0.4]);
+    let hair = FillModel::Linear {
+        p0: (0.0, 0.0),
+        p1: (50.0, 0.0),
+        c0: [0.5, 0.35, 0.3],
+        c1: [0.05, 0.0, 0.0],
+        interp: Interp::Srgb,
+        mids: vec![],
+    };
+    let far = |c: [f32; 3]| {
+        (0..3)
+            .map(|k| (c[k] - [0.7, 0.5, 0.4][k]).powi(2))
+            .sum::<f32>()
+    };
+    assert!(far(hair.representative()) > far(hair.color_at(0.0, 0.0)));
+    let (_, b, _) = unmix_pair(&skin, &hair, 0.0, 0.0);
+    assert_eq!(b, hair.color_at(0.0, 0.0));
+}
+
+/// A layer that lights one side of a shape is a sliver of a huge ellipse. Written with the
+/// digits a round one needs, `scale(1 0.0008)` was off by 6 % of the ramp.
+#[test]
+fn a_long_ellipse_is_written_with_the_digits_it_needs() {
+    let transform = |aspect: f64| svg::squash((3.0, 4.0), aspect, 0.123_456_7);
+    assert!(transform(8.0).contains("rotate(7.07) scale(1 0.1250)"));
+    for aspect in [11.0, 97.0, 1234.5] {
+        let t = transform(aspect);
+        let number = |after: &str| -> f64 {
+            let from = t.find(after).unwrap() + after.len();
+            t[from..from + t[from..].find(')').unwrap()]
+                .parse()
+                .unwrap()
+        };
+        assert!((number("scale(1 ") * aspect - 1.0).abs() < 1e-3, "{t}");
+        let turned = number("rotate(").to_radians() - 0.123_456_7;
+        assert!((aspect * turned).abs() < 2e-3, "{t}");
     }
 }

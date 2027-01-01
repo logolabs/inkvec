@@ -1,0 +1,186 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>From areas to curves — inkvec</title>
+<link rel="stylesheet" href="assets/doc.css">
+</head>
+<body>
+<div class="wrap">
+  <header class="masthead">
+    <p class="eyebrow">Stage 17 of 17</p>
+    <h1>Undoing the raster</h1>
+    <p class="standfirst">A picture made of pixels forgets the drawing it was made from, but not
+      everything about it. This stage works out what the pixels still say of every outline, and
+      looks for the simplest drawing that agrees with all of it. It does the work of stage 11,
+      which came before it and is still here for the cases this one cannot take.</p>
+    <p class="pairlink">Technical reference: <a href="17-areas-to-curves.md">17-areas-to-curves.md</a></p>
+  </header>
+  <main>
+
+    <section>
+      <h2>What a pixel remembers</h2>
+      <p>When a shape is turned into pixels, each pixel along its edge keeps one number: how much of
+        it the shape covers. A third covered, a third of the ink. Where exactly the edge ran inside
+        the pixel is gone, and so is whether it was straight, curved or had a corner there.</p>
+      <figure>
+        <svg viewBox="0 0 640 200" role="img" aria-label="An outline crosses a row of pixels; below each pixel stands the share of it that is covered">
+          <g transform="translate(60,20)">
+            <path d="M 0,120 L 0,96 C 90,86 150,34 230,30 L 330,76 L 520,60 L 520,120 Z" class="fig-accent" opacity=".28"/>
+            <path d="M 0,96 C 90,86 150,34 230,30 L 330,76 L 520,60" class="fig-accent-stroke" stroke-width="2.5"/>
+            <g stroke="var(--ink-faint)" fill="none" stroke-width="1">
+              <path d="M 0,0 H 520 V 120 H 0 Z M 65,0 V 120 M 130,0 V 120 M 195,0 V 120 M 260,0 V 120 M 325,0 V 120 M 390,0 V 120 M 455,0 V 120"/>
+            </g>
+            <g text-anchor="middle" class="fig-label">
+              <text x="32" y="142">25 %</text><text x="97" y="142">42 %</text><text x="162" y="142">63 %</text>
+              <text x="227" y="142">71 %</text><text x="292" y="142">51 %</text><text x="357" y="142">39 %</text>
+              <text x="422" y="142">43 %</text><text x="487" y="142">48 %</text>
+            </g>
+          </g>
+        </svg>
+        <figcaption>All that is left of the outline: one number for each column.</figcaption>
+      </figure>
+    </section>
+
+    <section>
+      <h2>A least, a most, and everything between</h2>
+      <p>A pixel stores its share as one of 256 levels, so the share is known up to half a level: it
+        is at least this and at most that. Every pixel sets two such walls, and together they form a
+        narrow corridor along the outline. The artist's own drawing runs inside it. So do endlessly
+        many others, wobbly ones included, and no amount of care can tell from the pixels which was
+        the real one.</p>
+      <figure>
+        <svg viewBox="0 0 640 170" role="img" aria-label="Two walls, and between them a simple outline and a wobbly one that both fit">
+          <path d="M 40,118 C 160,108 230,44 330,40 L 450,88 L 600,70 L 600,92 L 450,110 L 330,62 C 240,66 170,130 40,140 Z" fill="var(--copper-soft)" stroke="none"/>
+          <path d="M 40,118 C 160,108 230,44 330,40 L 450,88 L 600,70 M 600,92 L 450,110 L 330,62 C 240,66 170,130 40,140" fill="none" stroke="var(--ink-faint)" stroke-dasharray="4 4"/>
+          <path d="M 40,129 C 48,129 52,120 60,119 C 68,118 72,133 80,131 C 88,130 92,114 100,112 C 108,110 112,124 120,122 C 128,120 132,104 140,101 C 148,98 152,112 160,109 C 168,106 172,90 180,87 C 188,84 192,97 200,94 C 208,91 212,74 220,71 C 228,68 232,81 240,78 C 248,76 252,59 260,57 C 268,54 272,68 280,66 C 288,64 292,48 300,47 C 308,45 312,60 320,59 C 328,58 332,44 340,48 C 348,51 352,67 360,70 C 368,74 372,60 380,64 C 388,67 392,83 400,86 C 408,90 412,76 420,80 C 428,83 432,99 440,102 C 448,106 452,91 460,90 C 468,89 472,104 480,103 C 488,102 492,86 500,86 C 508,85 512,99 520,98 C 528,97 532,82 540,81 C 548,80 552,94 560,93 C 568,92 572,77 580,76 C 588,75 592,81 600,81" fill="none" stroke="var(--ink-soft)" stroke-width="1.5"/>
+          <path d="M 40,129 C 165,119 235,55 330,51 L 450,99 L 600,81" class="fig-accent-stroke" stroke-width="2.5"/>
+          <text x="46" y="106" class="fig-label">the most</text>
+          <text x="46" y="158" class="fig-label">the least</text>
+          <text x="600" y="62" text-anchor="end" class="fig-label">two drawings, the same pixels</text>
+        </svg>
+        <figcaption>Both lines leave the same shares in every pixel. One is three pieces long.</figcaption>
+      </figure>
+      <p>So the question has to be another one: of all the drawings in the corridor, which is the
+        simplest?</p>
+    </section>
+
+    <section>
+      <h2>Simple is what artists do</h2>
+      <p>Simple cannot be a matter of taste, so it was counted. In 1,202 drawings made by people,
+        with 180,000 lines and curves, some things are common and others hardly ever happen. The rarer
+        a thing, the more it costs here. A quarter of a circle is cheap. So is a level line. A
+        line that goes on after another in nearly the same direction is expensive, because people
+        draw one line there.</p>
+      <figure>
+        <svg viewBox="0 0 640 150" role="img" aria-label="Four little shapes with their prices: a quarter circle and a level line are cheap, two lines with a slight bend and a curve that turns both ways are dear">
+          <g fill="none" class="fig-accent-stroke" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M 50,90 A 55,55 0 0 1 105,35"/>
+            <path d="M 190,62 H 290"/>
+            <path d="M 365,74 L 415,60 L 465,54"/>
+            <path d="M 520,80 C 545,20 575,110 600,46"/>
+          </g>
+          <g text-anchor="middle">
+            <text x="78" y="118" class="fig-label-strong">cheap</text><text x="78" y="134" class="fig-label">a quarter circle</text>
+            <text x="240" y="118" class="fig-label-strong">cheap</text><text x="240" y="134" class="fig-label">a level line</text>
+            <text x="415" y="118" class="fig-label-strong">dear</text><text x="415" y="134" class="fig-label">two lines, almost one</text>
+            <text x="560" y="118" class="fig-label-strong">dear</text><text x="560" y="134" class="fig-label">a curve that turns both ways</text>
+          </g>
+        </svg>
+        <figcaption>Prices are read off real drawings, not chosen.</figcaption>
+      </figure>
+    </section>
+
+    <section>
+      <h2>Along the outline, piece by piece</h2>
+      <p>The stage walks along the outline from pixel to pixel. From every place it lets a line, an arc
+        and a free curve run on for as long as they agree with the pixels, and keeps the few cheapest ways
+        of having got this far. Two pieces may meet anywhere, also in the middle of a pixel: the older
+        stage could only join them at points measured beforehand, and had to add a short extra line
+        wherever a corner lay between two of them.</p>
+      <figure>
+        <svg viewBox="0 0 640 170" role="img" aria-label="Left: a corner between two measured points is cut off by a short line. Right: the two sides meet where they cross">
+          <g stroke="var(--rule)" stroke-width="1" fill="none">
+            <path d="M 40,20 H 280 M 40,60 H 280 M 40,100 H 280 M 40,140 H 280 M 40,20 V 140 M 80,20 V 140 M 120,20 V 140 M 160,20 V 140 M 200,20 V 140 M 240,20 V 140 M 280,20 V 140"/>
+            <path d="M 360,20 H 600 M 360,60 H 600 M 360,100 H 600 M 360,140 H 600 M 360,20 V 140 M 400,20 V 140 M 440,20 V 140 M 480,20 V 140 M 520,20 V 140 M 560,20 V 140 M 600,20 V 140"/>
+          </g>
+          <path d="M 40,128 L 144,50 L 176,50 L 280,128" class="fig-accent-stroke" stroke-width="2.5"/>
+          <g class="fig-ink"><circle cx="80" cy="98" r="3.2"/><circle cx="120" cy="68" r="3.2"/><circle cx="144" cy="50" r="3.2"/><circle cx="176" cy="50" r="3.2"/><circle cx="200" cy="68" r="3.2"/><circle cx="240" cy="98" r="3.2"/></g>
+          <path d="M 360,128 L 480,38 L 600,128" class="fig-accent-stroke" stroke-width="2.5"/>
+          <text x="160" y="160" text-anchor="middle" class="fig-label">joined at measured points: a cut corner</text>
+          <text x="480" y="160" text-anchor="middle" class="fig-label">joined where the two sides cross</text>
+        </svg>
+        <figcaption>The pixel that holds the corner knows how much is covered, and that is only right if the
+          sides run on to where they meet.</figcaption>
+      </figure>
+      <p>A way that has become dearer than starting afresh is forgotten at once. That sounds risky, and
+        is not: it is proved that such a way can never win later.</p>
+    </section>
+
+    <section>
+      <h2>A floor under every drawing</h2>
+      <p>How do you know that a drawing is as simple as it can be, without trying them all? Long
+        calm stretches of outline can be treated as one big pixel, because shares simply add up. On
+        these fewer, bigger pixels every drawing looks at least as good as it really is. So the
+        cheapest one found there is a floor: no drawing whatsoever can cost less. The finished
+        drawing, checked against all the real pixels, is a ceiling.</p>
+      <figure>
+        <svg viewBox="0 0 640 120" role="img" aria-label="Two bars: the least possible cost and the drawing's cost, nine tenths of the way together">
+          <rect x="150" y="24" width="396" height="22" rx="3" fill="var(--ink-faint)" opacity=".45"/>
+          <rect x="150" y="62" width="440" height="22" rx="3" class="fig-accent"/>
+          <text x="140" y="40" text-anchor="end" class="fig-label">least possible</text>
+          <text x="140" y="78" text-anchor="end" class="fig-label">our drawing</text>
+          <path d="M 546,18 V 92" stroke="var(--ink-soft)" stroke-dasharray="3 3"/>
+          <text x="590" y="108" text-anchor="end" class="fig-label">any better drawing would end between the two</text>
+        </svg>
+        <figcaption>Both numbers are printed for every picture that is traced.</figcaption>
+      </figure>
+    </section>
+
+    <section>
+      <h2>When the picture is not so sure</h2>
+      <p>A JPEG gets every pixel slightly wrong, a cheap renderer moves slanting edges in little steps,
+        and two colours of the same brightness leave an edge that hardly shows. The corridor is wider there. This
+        stage does not guess by how much. A JPEG file says itself how coarsely it was rounded. For the rest the
+        outlines are asked: whatever jitter is left when the smoothest piece is laid through a few pixels is noise. The
+        wider the corridor, the simpler the drawing that comes out.</p>
+      <div class="aside">Where shapes are only a few pixels tall, like the small print of a tiny logo, even
+        the right corridor holds too little. Then the drawing is simple, and may not be what was written there.</div>
+    </section>
+
+    <section>
+      <h2>Proved, and tested against the proof</h2>
+      <p>What rests on arithmetic alone is proved by machine: that the artist's drawing always lies in the
+        corridor, that a search of this kind cannot come back with anything dearer than the artist's drawing, that the
+        floor is a floor. Whether a drawing looks right cannot be proved. That was measured, on more than six hundred pictures whose
+        original files are known.</p>
+      <p>The proofs were useful in a way nobody planned. If the search can never be dearer than the artist, then every
+        drawing that does come out dearer shows a mistake in the program, even if it looks fine. Most of the mistakes
+        in this stage were found like that.</p>
+    </section>
+
+  </main>
+  <nav class="stages">
+    <a href="00-overview.html">Overview</a>
+    <a href="01-intake.html">1 Intake</a>
+    <a href="02-coverage.html">2 Coverage</a>
+    <a href="03-palette.html">3 Palette</a>
+    <a href="04-regions.html">4 Regions</a>
+    <a href="05-gradients.html">5 Gradients</a>
+    <a href="06-planar-map.html">6 Planar map</a>
+    <a href="07-subpixel.html">7 Sub-pixel</a>
+    <a href="08-boundary-solve.html">8 Boundary solve</a>
+    <a href="10-symmetry.html">10 Symmetry</a>
+    <a href="11-fitting.html">11 Curve fitting</a>
+    <a href="12-repair.html">12 Repair</a>
+    <a href="13-emit.html">13 Emit</a>
+    <a href="14-fast-mode.html">14 Fast mode</a>
+    <a href="15-strokes.html">15 Strokes</a>
+    <a href="16-refit.html">16 Refit</a>
+    <a href="17-areas-to-curves.html" aria-current="page">17 Areas to curves</a>
+    <a href="constants.md">Constants</a>
+  </nav>
+</div>
+</body>
+</html>

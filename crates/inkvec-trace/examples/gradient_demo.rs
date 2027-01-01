@@ -61,6 +61,13 @@ fn describe(m: &FillModel) -> String {
             to_hex(*c1),
             space(*interp)
         ),
+        FillModel::Glazed { base, glazes } => {
+            format!(
+                "{} under {} see-through layers",
+                describe(base),
+                glazes.len()
+            )
+        }
     }
 }
 

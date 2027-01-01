@@ -11,7 +11,8 @@
 //! pays for its [`super::PARAMS_STOP`] parameters.
 
 use super::{
-    fit_cap, from_space, to_lin, FillModel, Interp, Samples, MAX_MID_STOPS, MIN_GRADIENT_PIXELS,
+    fit_cap, from_space, in_gamut, to_lin, FillModel, Interp, Samples, MAX_MID_STOPS,
+    MIN_GRADIENT_PIXELS, RIM_REACH,
 };
 
 impl FillModel {
@@ -20,6 +21,7 @@ impl FillModel {
     pub(crate) fn t_at(&self, x: f64, y: f64) -> f64 {
         match *self {
             FillModel::Flat(_) => 0.0,
+            FillModel::Glazed { ref base, .. } => base.t_at(x, y),
             FillModel::Linear { p0, p1, .. } => super::linear_t(x, y, p0, p1),
             FillModel::Radial {
                 c,
@@ -32,7 +34,7 @@ impl FillModel {
     }
 
     /// The same geometry with the colour profile replaced (sRGB stops, `mids` sorted by
-    /// offset). A flat fill is returned unchanged.
+    /// offset). A flat fill is returned unchanged; under glazes the base takes them.
     pub(crate) fn with_stops(
         &self,
         c0: [f32; 3],
@@ -42,6 +44,7 @@ impl FillModel {
         let mut m = self.clone();
         match &mut m {
             FillModel::Flat(_) => {}
+            FillModel::Glazed { base, .. } => **base = base.with_stops(c0, mids, c1),
             FillModel::Linear {
                 c0: a,
                 c1: b,
@@ -402,12 +405,22 @@ pub(crate) fn fit_mid_stops(
             break;
         };
         let m = x.len();
-        let mids: Vec<(f64, [f32; 3])> = knots
+        let mut mids: Vec<(f64, [f32; 3])> = knots
             .iter()
             .zip(&x[1..m - 1])
             .map(|(&off, &col)| (off, from_space(col, space)))
             .collect();
-        let cand = model.with_stops(from_space(x[0], space), mids, from_space(x[m - 1], space));
+        let mut first = from_space(x[0], space);
+        // As in `rim_stops`: no colour is asked for at a centre no sample is near.
+        let near = p.t.iter().cloned().fold(f64::MAX, f64::min);
+        let unseen = matches!(model, FillModel::Radial { r, .. } if near * r > RIM_REACH);
+        if unseen && near < knots[0] && !in_gamut(&x[0]) {
+            let u = near / knots[0];
+            let at = std::array::from_fn(|k| x[0][k] + (x[1][k] - x[0][k]) * u);
+            first = from_space(at, space);
+            mids.insert(0, (near, first));
+        }
+        let cand = model.with_stops(first, mids, from_space(x[m - 1], space));
         let pred = p.predict(&cand);
         // The knot just added -- or, after a repartition, both knots, since both moved.
         let moved: &[f64] = if knots.len() == 2 { &knots } else { &[k] };

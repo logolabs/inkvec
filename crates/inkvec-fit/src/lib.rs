@@ -3,6 +3,10 @@
 //!
 //! # Where this crate sits
 //!
+//! In Quality mode most outlines are found from the areas of their pixels, by `inkvec-invert`.
+//! This crate draws those of Fast mode, those that the other one has no areas for, and strokes;
+//! its choice between a curve and a whole shape is made for both.
+//!
 //! The tracer (`inkvec-trace`) extracts each region boundary as a [`Polyline`]: points in
 //! pixels, pixel centres at integer coordinates, each carrying its own measurement
 //! uncertainty `sigma` (px). This crate turns such a polyline into a [`FittedPath`], a
@@ -39,9 +43,7 @@
 //!    and cubics cut through a corner's anti-aliasing chamfer are sharpened back into two
 //!    lines (`merge`);
 //! 7. each smooth run is re-segmented with its nodes at its x and y extrema and its joins
-//!    smooth, where the same objective prefers that ([`extrema`]);
-//! 8. research builds only: axis snapping, G1 snapping (`merge::snap`) and the structural
-//!    simplifier (`structural`).
+//!    smooth, where the same objective prefers that ([`extrema`]).
 //!
 //! Around that entry point: [`simple`] repairs rings whose fit crosses itself by
 //! refitting under a span cap, [`primitives`] recognises whole-ring circles, ellipses and
@@ -949,7 +951,7 @@ pub const CORNER_DEGREES: f64 = 45.0;
 /// discrete decision.
 ///
 /// Each smooth run is then fitted both ways and the cheaper description wins. A cubic
-/// costs three times a line segment (6 parameters against 2), so it is adopted only where
+/// costs half as much again as a line segment (3 parameters against 2), so it is adopted only where
 /// it removes at least that much residual — on a circle it removes an enormous amount,
 /// on a straight edge none at all, and the objective sorts the two cases out without a
 /// special case for either.

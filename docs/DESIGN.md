@@ -624,7 +624,9 @@ input rather than relying on it implicitly.
 ```
 inkvec-core     region graph, DCEL, constraints
 inkvec-trace    S0-S3
-inkvec-fit      S4   (kurbo, primitives, symmetry)
+inkvec-invert   S4   (from what each pixel says of the area to the cheapest outline; Quality)
+inkvec-subpixel an optional small network for shapes finer than a pixel (off by default)
+inkvec-fit      S4   (kurbo, primitives, symmetry; the search of Fast mode)
 inkvec-render   rasterization, differentiable-polish hooks
 inkvec-io       SVG / EPS / PDF emit, export policies
 inkvec-cli      binary

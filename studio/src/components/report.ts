@@ -10,7 +10,7 @@
 
 import { h, icon } from "../lib/dom";
 import { bytes, count, de00, percent, plannedTracePx, seconds, type Store } from "../lib/state";
-import type { Loss, Settings, Stage } from "../lib/ipc";
+import type { Loss, Report, Settings, Stage } from "../lib/ipc";
 import { elapsedText, stepText } from "../lib/live";
 
 /** What the cards ask the app to do: the rail passes its own actions. */
@@ -21,21 +21,6 @@ export interface CardActions {
 
 /** What hand-drawn files do, from the 1,544 artist-drawn SVGs in the evaluation corpus. */
 const ARTIST = { axisHandles: 0.34, smoothJoins: 0.89, alignedNodes: 0.86 } as const;
-
-/** Before any image is open there is nothing to report, and a card of dashes says so badly. */
-export function emptyResult(): HTMLElement {
-  return h(
-    "div.card.emptycard",
-    null,
-    h("span.eyebrow", null, "Quality report"),
-    h(
-      "p",
-      null,
-      "Open an image and its report lands here: the measured colour difference, what the drawing cost in coordinates, how editable it is, what could not be recovered, and its palette.",
-    ),
-    h("span.faint", null, "The controls are under Tune; they apply to whatever you open next."),
-  );
-}
 
 /** The one line that puts our numbers beside someone else's, kept apart from the measurements. */
 export function benchmarkNote(): HTMLElement {
@@ -136,8 +121,8 @@ export function reportCard(store: Store, act: Pick<CardActions, "jumpToWorst">):
       h(
         "div.of",
         null,
-        h("span.dim", { style: { fontSize: "11.5px" } }, "mean colour difference"),
-        h("span.muted.num", { style: { fontSize: "11px" } }, `median ${de00(r?.medianDe00)} · dE00`),
+        h("span.verdict", null, verdict(r, st.source?.lossy)),
+        h("span.muted.num", null, `mean dE00 · median ${de00(r?.medianDe00)}`),
       ),
     ),
     h(
@@ -170,6 +155,21 @@ export function reportCard(store: Store, act: Pick<CardActions, "jumpToWorst">):
         )
       : null,
   );
+}
+
+/**
+ * The headline number in words, from the scale under it: a colour difference of 1 dE00 is
+ * about the smallest an eye can see side by side. `worstDe00` is the 99th percentile, so
+ * "no visible difference" is said only when it holds for all but a hundredth of the picture,
+ * not merely on average. Against a lossy file the number also counts the codec's damage, which
+ * a good trace leaves out, so there it is not called a fault of the drawing.
+ */
+export function verdict(r: Pick<Report, "meanDe00" | "worstDe00"> | null, lossy = false): string {
+  if (r?.meanDe00 == null) return "Not measured yet";
+  if (r.meanDe00 < 1 && (r.worstDe00 ?? 0) < 1) return "No visible difference";
+  if (r.meanDe00 < 1) return "Differs only at a few edges";
+  if (lossy) return "Differs, compression damage included";
+  return r.meanDe00 < 2 ? "Slightly different" : "Visibly different";
 }
 
 /** The report's figures as label and value pairs, dashes before there is a report. */

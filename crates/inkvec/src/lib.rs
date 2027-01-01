@@ -34,7 +34,7 @@
 //! # Guarantees
 //!
 //! * **Deterministic.** The same input and options give byte-identical SVG, whatever the
-//!   thread count, as long as `time_budget` is 0 (the default) and no `INKVEC_*` research
+//!   thread count, as long as `time_budget` is 0 (the default) and no `INKVEC_*`
 //!   environment variable is set -- on one build target. Another target can write the same
 //!   drawing slightly differently (subpaths in another order, a last digit); see
 //!   [`build_target`].
@@ -146,8 +146,8 @@ pub fn trace(image: &[u8], opts: &Options) -> Result<Traced, Error> {
         let args = opts.to_args();
         let (img, (w, h)) = inkvec_trace::decode_image_capped(image, args.max_dim)
             .map_err(|e| Error::InvalidImage(e.to_string()))?;
-        // `lossy` is a question about the container; its first bytes answer it.
-        let head = &image[..image.len().min(32)];
+        // `lossy` is a question about the container; its beginning answers it.
+        let head = &image[..image.len().min(inkvec_cli::HEAD)];
         let args = inkvec_cli::resolve_lossy(&args, || Some(head.to_vec()));
         run(img, &args, w, h)
     })

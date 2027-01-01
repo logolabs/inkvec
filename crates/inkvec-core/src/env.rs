@@ -4,7 +4,7 @@
 //! environment. What is left in the environment is diagnostics (`INKVEC_TIMING`, the
 //! `*DBG` traces, the dump files) and a handful of A/B switches that the changelog or a
 //! benchmark script uses to price a shipped stage (`INKVEC_BOPT=0`, `INKVEC_NO_CARVE=1`,
-//! ...). Experiments read theirs only in a `research` build. `docs/internal/env-vars.md`
+//! ...). `docs/internal/env-vars.md`
 //! lists every variable, what it does, and why it is still there.
 //!
 //! Every read goes through this module so that all of them mean the same thing:

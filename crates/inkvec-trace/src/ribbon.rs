@@ -76,14 +76,15 @@ mod grid;
 mod join;
 mod refine;
 mod score;
-mod skyline;
+pub(crate) mod skyline;
 
 pub use join::{Cap, Join, Style};
 pub use score::Score;
 
 use std::collections::HashMap;
 
-use inkvec_core::{Point, Polyline};
+use crate::share;
+use inkvec_core::{Point, Polyline, Vec2};
 use inkvec_fit::curves::Segment;
 use inkvec_fit::primitives::{fit_primitive_or_arcs, PrimitiveFit};
 use inkvec_fit::{multimodel, FitConfig, FittedPath};
@@ -336,9 +337,15 @@ pub fn fit_face(
     let mut b =
         boundary::Boundary::new(rings, &|p| mask.contains(p), 2.0).ok_or(Decline::NoBoundary)?;
     b.mark_frame(mask.canvas.0, mask.canvas.1);
+    // Which strokes there are is read from a calmer copy of the outline, and where they run from
+    // the outline itself.
+    let still: Vec<Polyline> = rings.iter().map(calm).collect();
+    let mut still =
+        boundary::Boundary::new(&still, &|p| mask.contains(p), 2.0).ok_or(Decline::NoBoundary)?;
+    still.mark_frame(mask.canvas.0, mask.canvas.1);
     let reach = mask.w.max(mask.h) as f64;
     let (w0, share) =
-        boundary::stroke_width(&b.pair(reach)).ok_or(Decline::Unpaired { share: 0.0 })?;
+        boundary::stroke_width(&still.pair(reach)).ok_or(Decline::Unpaired { share: 0.0 })?;
     if share < MIN_PAIRED_SHARE {
         return Err(Decline::Unpaired { share });
     }
@@ -346,7 +353,8 @@ pub fn fit_face(
         return Err(Decline::TooThin { width: w0 });
     }
     let face = Face {
-        medial: graph::medial(&b, mask, w0),
+        medial: graph::medial(&still, mask, w0),
+        still: &still,
         b: &b,
         mask,
         w0,
@@ -387,6 +395,41 @@ pub fn fit_face(
     cheaper(best, butt, cfg.lambda)
 }
 
+/// A ring without the zigzag that its own doubt explains.
+///
+/// The boundary solve gives every pixel its area, and with it what a codec did to that pixel: on a
+/// repaired JPEG the points stand up to 0.3 px off a smooth outline, to one side and the other. A
+/// curve fitted to them runs through the middle. But whether two sides are parallel is read from
+/// the sides themselves, and the one stroke of `lucide/omega` fell apart into five. Each point goes
+/// towards its neighbours, by no more than twice what it is doubted beyond `CLEAN`; an outline
+/// that is known better than that stays as it is.
+fn calm(ring: &Polyline) -> Polyline {
+    const ROUNDS: usize = 4;
+    /// The doubt, px, up to which the points are taken at their word.
+    const CLEAN: f64 = 0.05;
+    let (n, was) = (ring.points.len(), &ring.points);
+    let mut out = ring.clone();
+    if n < 5 {
+        return out;
+    }
+    for _ in 0..ROUNDS {
+        let now = out.points.clone();
+        for (i, at) in out.points.iter_mut().enumerate() {
+            let p = now[if i == 0 { n - 1 } else { i - 1 }];
+            let q = now[if i + 1 == n { 0 } else { i + 1 }];
+            let to = |a: f64, m: f64, b: f64| 0.25 * (a + b) + 0.5 * m;
+            let d = Vec2 {
+                x: to(p.x, now[i].x, q.x) - was[i].x,
+                y: to(p.y, now[i].y, q.y) - was[i].y,
+            };
+            let most = 2.0 * (ring.sigma.get(i).copied().unwrap_or(0.0) - CLEAN).max(0.0);
+            let share = (most / d.norm().max(1e-12)).min(1.0);
+            *at = Point::new(was[i].x + d.x * share, was[i].y + d.y * share);
+        }
+    }
+    out
+}
+
 /// The cheaper of two hypotheses by description length `χ²/2 + λ·k` (`lambda` nats per
 /// parameter); `a` on a tie; whichever exists when one was declined, `b`'s decline when
 /// both were.
@@ -417,43 +460,110 @@ const BUTT_TRIGGER: f64 = 0.1;
 /// tried as well. Accepted lucide faces (all round) sit at 0.05-0.3 px after the solve.
 const MITER_TRIGGER: f64 = 0.25;
 
-/// Share of a face's pixels (plus two) its strokes may leave unpainted.
+/// Share of a face's pixels its strokes may leave unpainted.
 ///
 /// The boundary residual sees paint where the face is not (boundary points inside the
 /// strokes) and face beyond the paint *at the boundary*, but not an unpainted interior: a
 /// stroke run along the inside of a blob's outline puts every boundary point at the right
 /// distance and paints a ring. So the face's own pixels are checked as well -- every pixel
 /// centre at least a pixel inside the boundary (clear of the anti-aliased rim the label map
-/// draws either way) must lie within the half-width plus half a pixel of a centreline.
+/// draws either way) must lie within the half-width plus a quarter pixel of a centreline.
+/// Sharp corners of true strokes miss that by a tenth of a pixel at most. Two whole pixels
+/// and half a pixel of distance used to be forgiven, which is all there is of the hole in a
+/// shoe eleven pixels long (`twemoji/1f469-1f3fe-200d-1f91d-200d-1f469-1f3fb` at 128 px).
 const MAX_UNCOVERED: f64 = 0.002;
 
+/// Farthest a miter tip may stick out of the face's measured boundary, in px. The score
+/// cannot see one: it measures from the boundary to the painted outline, and a spike past the
+/// boundary is on no boundary point's way. Of the 561 tips outside their face on 300 corpus
+/// images, 416 were within half a pixel and 497 within 1.5; the 49 beyond 2 px were shapes
+/// that are not strokes (`noto-emoji/emoji_u1f469_1f3fe_200d_1f9af_200d_27a1`: a shoe).
+const MAX_STRAY_TIP: f64 = 1.5;
+
+/// Whether some miter tip of `lines`, painted `h` to either side, lies more than
+/// [`MAX_STRAY_TIP`] outside the face.
+fn has_stray_tip(b: &boundary::Boundary, mask: &FaceMask, lines: &[Centreline], h: f64) -> bool {
+    let strays = |v: Point, t_in: Vec2, t_out: Vec2| {
+        // A miter reaches h/cos(turn/2) from the vertex, away from the turn.
+        let cos_half = (0.5 * (1.0 + t_in.dot(t_out).clamp(-1.0, 1.0))).sqrt();
+        if cos_half * join::MITER_LIMIT < 1.0 {
+            return false;
+        }
+        let away = Vec2 {
+            x: t_in.x - t_out.x,
+            y: t_in.y - t_out.y,
+        };
+        boundary::unit(away).is_some_and(|u| {
+            let tip = boundary::along(v, u, h / cos_half);
+            let near = b.grid.nearest(tip, MAX_STRAY_TIP);
+            !mask.contains(tip) && near.is_none_or(|q| q.d > MAX_STRAY_TIP)
+        })
+    };
+    lines.iter().any(|l| {
+        let mut at = l.path.start;
+        let mut ends = Vec::with_capacity(l.path.segments.len());
+        for s in &l.path.segments {
+            ends.push((at, join::tangents(at, s)));
+            at = s.end();
+        }
+        let next = ends
+            .iter()
+            .skip(1)
+            .chain(ends.first().filter(|_| l.path.closed));
+        ends.iter().zip(next).any(|(a, b)| match (a.1, b.1) {
+            (Some((_, t_in)), Some((t_out, _))) => strays(b.0, t_in, t_out),
+            _ => false,
+        })
+    })
+}
+
+/// What asking one pixel for the nearest boundary takes, ns.
+const NEAREST_NS: u64 = 350;
+
 /// Interior pixels of the face (centres at least 1 px inside its measured boundary) that
-/// the strokes leave unpainted: farther than `h + 0.5` px from every centreline under
+/// the strokes leave unpainted: farther than `h + 0.25` px from every centreline under
 /// `join`. At most every second pixel in each direction is tested on faces of over 20000
 /// pixels (the count is scaled back up), which keeps a 512 px face's test to a few
-/// thousand nearest-segment queries.
+/// thousand nearest-segment queries. Declined when they are more than [`MAX_UNCOVERED`].
 fn uncovered(
     b: &boundary::Boundary,
     mask: &FaceMask,
     lines: &[Centreline],
     h: f64,
     style: Style,
-) -> f64 {
+) -> Result<usize, Decline> {
     let stride = if mask.area() > 20_000 { 2 } else { 1 };
-    let mut pts = Vec::new();
-    for y in (0..mask.h).step_by(stride) {
-        for x in (0..mask.w).step_by(stride) {
+    // Each pixel is asked on its own, so the rows are shared between threads; `collect` keeps
+    // the points in raster order.
+    let row = |y: usize| {
+        (0..mask.w).step_by(stride).filter_map(move |x| {
             if !mask.on[y * mask.w + x] {
-                continue;
+                return None;
             }
             let p = mask.point_of(y * mask.w + x);
-            if b.grid.nearest(p, 1.0).is_none() {
-                pts.push(p);
-            }
-        }
+            b.grid.nearest(p, 1.0).is_none().then_some(p)
+        })
+    };
+    let rows = 0..mask.h;
+    let pts: Vec<Point> = if share::worth(mask.area() / (stride * stride), NEAREST_NS) {
+        rows.into_par_iter()
+            .step_by(stride)
+            .flat_map_iter(row)
+            .collect()
+    } else {
+        rows.step_by(stride).flat_map(row).collect()
+    };
+    // A pointed corner is painted farther from its vertex than the half-width.
+    let reach = match style.join {
+        Join::Miter => h * join::MITER_LIMIT,
+        Join::Round => h + 0.5,
+    };
+    let d = refine::point_distances(lines, &pts, h, reach, style);
+    let pixels = d.iter().filter(|&&x| x > h + 0.25).count() * stride * stride;
+    if pixels as f64 > MAX_UNCOVERED * mask.area() as f64 {
+        return Err(Decline::Uncovered { pixels });
     }
-    let d = refine::point_distances(lines, &pts, h, h + 0.5, style);
-    d.iter().filter(|&&x| x > h + 0.5).count() as f64 * (stride * stride) as f64
+    Ok(pixels)
 }
 
 /// Largest root-mean-square residual, as a fraction of the paired width, a hypothesis
@@ -466,6 +576,8 @@ const MAX_PRE_RMS: f64 = 0.15;
 struct Face<'a> {
     /// Its measured boundary.
     b: &'a boundary::Boundary,
+    /// The same without its zigzag ([`calm`]).
+    still: &'a boundary::Boundary,
     /// Its pixels.
     mask: &'a FaceMask,
     /// Its medial graph and centre samples, read once and shared by every reading.
@@ -527,7 +639,7 @@ fn reading(
     fits: &mut ChainFits,
 ) -> Result<Ribbon, Decline> {
     let (b, mask, w0, share) = (face.b, face.mask, face.w0, face.share);
-    let topo = graph::centrelines(&face.medial, b, mask, w0, opts);
+    let topo = graph::centrelines(&face.medial, face.still, mask, w0, opts);
     if inkvec_core::env::flag("INKVEC_RIBBONS_CHAINS") {
         for c in &topo.chains {
             let (a, z) = (c.pts[0], c.pts[c.pts.len() - 1]);
@@ -587,12 +699,10 @@ fn reading(
         return Err(Decline::Undrawable);
     }
     let score = score::score(b, &lines, w0, half, style);
-    let uncovered = uncovered(b, mask, &lines, score.half, style);
-    if uncovered > MAX_UNCOVERED * mask.area() as f64 + 2.0 {
-        return Err(Decline::Uncovered {
-            pixels: uncovered as usize,
-        });
+    if style.join == Join::Miter && has_stray_tip(b, mask, &lines, score.half) {
+        return Err(Decline::Undrawable);
     }
+    let uncovered = uncovered(b, mask, &lines, score.half, style)?;
     Ok(Ribbon {
         lines,
         width: 2.0 * score.half,
@@ -602,7 +712,7 @@ fn reading(
         paired_share: share,
         score,
         pre_rms: pre.rms,
-        uncovered: uncovered as usize,
+        uncovered,
         points: b.len(),
         junctions: topo.junctions,
         caps: topo.caps,
@@ -789,6 +899,27 @@ fn fit_chain(poly: &Polyline, cfg: &FitConfig) -> Centreline {
 mod tests {
     use super::*;
 
+    /// What a codec leaves on the points of a circle goes, and a clean circle is left alone.
+    #[test]
+    fn a_ring_is_calmed_by_what_it_is_doubted_and_no_more() {
+        let ring = |off: f64, sigma: f64| {
+            let points = (0..240).map(|i| {
+                let a = f64::from(i) * std::f64::consts::TAU / 240.0;
+                let r = 30.0 + if i % 2 == 0 { off } else { -off };
+                Point::new(40.0 + r * a.cos(), 40.0 + r * a.sin())
+            });
+            Polyline::new(points.collect(), vec![sigma; 240], true)
+        };
+        let off = |r: &Polyline| {
+            let far = |p: &Point| (p.dist(Point::new(40.0, 40.0)) - 30.0).abs();
+            r.points.iter().map(far).fold(0.0, f64::max)
+        };
+        assert!(off(&calm(&ring(0.1, 0.1))) < 0.02);
+        assert!((off(&calm(&ring(0.3, 0.1))) - 0.2).abs() < 0.02);
+        let clean = ring(0.1, 0.05);
+        assert_eq!(calm(&clean).points, clean.points);
+    }
+
     /// A rasterised round-capped straight stroke along `centre` (its first and last
     /// points), half-width `h`, on an `n` x `n` image: its label map (1 = ink, by pixel
     /// centre) and its exact outline as one dense ring.
@@ -861,6 +992,75 @@ mod tests {
         assert!(r.score.worst < 0.3, "{:?}", r.score);
     }
 
+    /// Pairing a face's points across it and testing its pixels against its strokes give what
+    /// one loop over the points, and one over the pixels, gives.
+    #[test]
+    fn pairing_and_coverage_in_parallel_equal_the_loops() {
+        for (n, h) in [(64, 4.0), (400, 38.0)] {
+            let s = n as f64 / 64.0;
+            let centre = [
+                Point::new(14.0 * s, 20.0 * s),
+                Point::new(47.0 * s, 41.0 * s),
+            ];
+            let (labels, rings) = stroke_face(&centre, h, n);
+            let bb = FaceMask::bounding_boxes(&labels, n, n, 2);
+            let mask = FaceMask::from_labels(&labels, n, 1, bb[1].expect("ink"));
+            let inside = |p: Point| {
+                let at = |v: f64| (v.round().max(0.0) as usize).min(n - 1);
+                labels[at(p.y) * n + at(p.x)] == 1
+            };
+            let b = boundary::Boundary::new(&rings, &inside, 2.0).expect("a ring");
+            let pairs: Vec<Option<f64>> = (0..b.len())
+                .map(|i| b.across(b.pts[i], b.pt_n[i], i, 3.0 * h).map(|x| x.0))
+                .collect();
+            assert!(pairs.iter().flatten().count() > b.len() / 2);
+            // A stroke half as wide as the face, so that pixels are left over.
+            let line = Centreline {
+                path: FittedPath {
+                    start: centre[0],
+                    segments: vec![Segment::Line(centre[1])],
+                    closed: false,
+                },
+                prim: None,
+            };
+            let lines = [line];
+            let stride = if mask.area() > 20_000 { 2 } else { 1 };
+            let mut pts = Vec::new();
+            for y in (0..mask.h).step_by(stride) {
+                for x in (0..mask.w).step_by(stride) {
+                    let p = mask.point_of(y * mask.w + x);
+                    if mask.on[y * mask.w + x] && b.grid.nearest(p, 1.0).is_none() {
+                        pts.push(p);
+                    }
+                }
+            }
+            let half = 0.5 * h;
+            let d =
+                refine::point_distances(&lines, &pts, half, half + 0.5, Style::from(Join::Round));
+            let left = d.iter().filter(|&&x| x > half + 0.25).count() * stride * stride;
+            assert!(left > 20, "{left} left over");
+            for threads in [1, 2, 16] {
+                let pool = rayon::ThreadPoolBuilder::new()
+                    .num_threads(threads)
+                    .build()
+                    .expect("a pool");
+                let both = || {
+                    (
+                        b.pair(3.0 * h),
+                        uncovered(&b, &mask, &lines, half, Style::from(Join::Round)),
+                    )
+                };
+                let (p, u) = pool.install(|| share::always(both));
+                assert_eq!(p, pairs, "{threads} threads");
+                assert_eq!(
+                    u,
+                    Err(Decline::Uncovered { pixels: left }),
+                    "{threads} threads"
+                );
+            }
+        }
+    }
+
     #[test]
     fn a_square_ended_stroke_comes_back_with_butt_caps() {
         // A bar x in [12, 48], y in [26, 34]: a stroke from (12, 30) to (48, 30), width 8,
@@ -901,6 +1101,70 @@ mod tests {
             "{s:?} {e:?}"
         );
         assert!(r.score.worst < 0.2, "{:?}", r.score);
+    }
+
+    /// A V of half-width 4, as its dense outline: with its point, and with the point cut off.
+    /// Mitred, the stroke paints the point either way, and only the first is the face.
+    #[test]
+    fn a_miter_tip_the_face_does_not_have_is_seen() {
+        let (n, h) = (72usize, 4.0);
+        let v = [(14.0, 14.0), (32.0, 50.0), (50.0, 14.0)].map(|(x, y)| Point::new(x, y));
+        // Along each arm (18, ±36) / 40.25; the point is h / cos(turn / 2) below the corner.
+        let (ux, uy) = (18.0 / 1620f64.sqrt(), 36.0 / 1620f64.sqrt());
+        let point = h / ux;
+        let face = |cut: f64| {
+            let low = v[1].y + point - cut;
+            // Where the outer sides reach that height.
+            let half = cut * ux / uy;
+            let mut c = vec![
+                Point::new(v[0].x + h * uy, v[0].y - h * ux),
+                Point::new(v[1].x, v[1].y - point),
+                Point::new(v[2].x - h * uy, v[2].y - h * ux),
+                Point::new(v[2].x + h * uy, v[2].y + h * ux),
+                Point::new(v[1].x + half, low),
+            ];
+            if cut > 0.0 {
+                c.push(Point::new(v[1].x - half, low));
+            }
+            c.push(Point::new(v[0].x - h * uy, v[0].y + h * ux));
+            c
+        };
+        let lines = [Centreline {
+            path: FittedPath {
+                start: v[0],
+                segments: vec![Segment::Line(v[1]), Segment::Line(v[2])],
+                closed: false,
+            },
+            prim: None,
+        }];
+        for (cut, stray) in [(0.0, false), (1.0, false), (4.0, true)] {
+            let c = face(cut);
+            let inside = |p: Point| {
+                let mut odd = false;
+                for (a, b) in c.iter().zip(c.iter().cycle().skip(1)) {
+                    if (a.y > p.y) != (b.y > p.y) {
+                        odd ^= p.x < a.x + (p.y - a.y) / (b.y - a.y) * (b.x - a.x);
+                    }
+                }
+                odd
+            };
+            let labels: Vec<u16> = (0..n * n)
+                .map(|i| u16::from(inside(Point::new((i % n) as f64, (i / n) as f64))))
+                .collect();
+            let mut pts = Vec::new();
+            for (a, b) in c.iter().zip(c.iter().cycle().skip(1)) {
+                let k = (a.dist(*b) / 0.25).ceil() as usize;
+                pts.extend((0..k).map(|i| {
+                    let t = i as f64 / k as f64;
+                    Point::new(a.x + t * (b.x - a.x), a.y + t * (b.y - a.y))
+                }));
+            }
+            let ring = Polyline::with_uniform_sigma(pts, 0.05, true);
+            let bb = FaceMask::bounding_boxes(&labels, n, n, 2);
+            let mask = FaceMask::from_labels(&labels, n, 1, bb[1].expect("ink"));
+            let b = boundary::Boundary::new(&[ring], &|p| mask.contains(p), 2.0).expect("a ring");
+            assert_eq!(has_stray_tip(&b, &mask, &lines, h), stray, "cut by {cut}");
+        }
     }
 
     #[test]
@@ -997,12 +1261,23 @@ mod tests {
             ],
             closed: true,
         };
-        let ring_stroke = [Centreline {
-            path: sq(3.0),
-            prim: None,
-        }];
-        let gap = uncovered(&b, &mask, &ring_stroke, 3.0, Join::Miter.into());
-        assert!(gap > 100.0, "{gap} pixels unpainted");
+        let ring = |h: f64| {
+            let path = sq(h);
+            uncovered(
+                &b,
+                &mask,
+                &[Centreline { path, prim: None }],
+                h,
+                Join::Miter.into(),
+            )
+        };
+        let gap = ring(3.0);
+        assert!(
+            matches!(gap, Err(Decline::Uncovered { pixels: 101.. })),
+            "{gap:?}"
+        );
+        // A hole of 1.8 px a side is a hole as well.
+        assert_eq!(ring(7.05), Err(Decline::Uncovered { pixels: 4 }));
         // One horizontal stroke as wide as the square paints all of it.
         let fat = [Centreline {
             path: FittedPath {
@@ -1012,6 +1287,6 @@ mod tests {
             },
             prim: None,
         }];
-        assert_eq!(uncovered(&b, &mask, &fat, 15.5, Join::Miter.into()), 0.0);
+        assert_eq!(uncovered(&b, &mask, &fat, 15.5, Join::Miter.into()), Ok(0));
     }
 }

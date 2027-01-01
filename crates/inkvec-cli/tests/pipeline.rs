@@ -105,6 +105,25 @@ fn no_background_leaves_out_the_canvas() {
     assert!(shapes(&knocked) >= 1, "{knocked}");
 }
 
+/// A shape that runs into the picture's corner, a pixel up one side and forty along the
+/// other: its outline was one straight line from side to side, past the corner.
+#[test]
+fn a_shape_in_the_corner_of_the_picture_reaches_it() {
+    let inside = |x: f32, y: f32| x < 40.0 && y > 16.0 && x > (63.0 - y) * 16.0 / 47.0;
+    let img = image(96, 64, |x, y| {
+        let at = |k: usize| (k as f32 + 0.5) / 8.0;
+        let hits = (0..64)
+            .filter(|&k| inside(x as f32 + at(k % 8), y as f32 + at(k / 8)))
+            .count();
+        let c = 1.0 - (1.0 - 120.0 / 255.0) * hits as f32 / 64.0;
+        [c, c, c, 1.0]
+    });
+    let svg = traced_svg(img, &Args::default());
+    let shape = svg.split("<path").find(|p| p.contains("#787878"));
+    let shape = shape.unwrap_or_else(|| panic!("no grey shape in {svg}"));
+    assert!(shape.contains("-0.50,63.50"), "{shape}");
+}
+
 #[test]
 fn minify_is_smaller_and_keeps_the_geometry() {
     let plain = traced_svg(square(), &Args::default());
@@ -285,6 +304,127 @@ fn pie_slices_side_by_side_show_no_background_at_their_shared_edges() {
             worst.0,
             (worst.1, worst.2)
         );
+    }
+}
+
+/// Two figures in one shirt, whose lower edge is the upper edge of the trousers. Drawn alike or
+/// not, the shirt has to go on under the trousers, or the page shows between the two.
+#[test]
+fn a_repeated_shape_still_reaches_under_its_neighbour() {
+    const FINE: usize = 8;
+    // Half as wide as a shoulder is at `y`: the curve (10, 20) (10, 12) (16, 8) (25, 8).
+    let shoulder = |y: f64| {
+        let on = |t: f64, p: [f64; 4]| {
+            let u = 1.0 - t;
+            p[0] * u * u * u + 3.0 * u * t * (p[1] * u + p[2] * t) + p[3] * t * t * t
+        };
+        let (mut a, mut b) = (0.0, 1.0);
+        for _ in 0..40 {
+            let t = 0.5 * (a + b);
+            match on(t, [20.0, 12.0, 8.0, 8.0]) > y {
+                true => a = t,
+                false => b = t,
+            }
+        }
+        25.0 - on(a, [10.0, 10.0, 16.0, 25.0])
+    };
+    let ink = |x: f64, y: f64| {
+        let x = ((x - 4.0).rem_euclid(64.0) - 25.0).abs();
+        let half = if y < 20.0 { shoulder(y) } else { 15.0 };
+        let shirt = (8.0..34.0).contains(&y) && x < half;
+        let trousers = (34.0..58.0).contains(&y) && x < 15.0 - (y - 34.0) / 6.0;
+        match (shirt, trousers) {
+            (true, _) => Some([0.47, 0.7, 0.35]),
+            (_, true) => Some([0.4, 0.46, 0.5]),
+            _ => None,
+        }
+    };
+    let img = image(128, 64, |x, y| {
+        let at = |i: usize, k: usize| i as f64 + (k as f64 + 0.5) / FINE as f64;
+        let seen: Vec<[f32; 3]> = (0..FINE * FINE)
+            .filter_map(|k| ink(at(x, k % FINE), at(y, k / FINE)))
+            .collect();
+        let n = seen.len().max(1) as f32;
+        let c = [0, 1, 2].map(|c| seen.iter().map(|p| p[c]).sum::<f32>() / n);
+        [c[0], c[1], c[2], seen.len() as f32 / (FINE * FINE) as f32]
+    });
+    let svg = traced_svg(img, &Args::default());
+    // The shirts are painted first; their edge is at 33.5 in the file's coordinates.
+    let d = svg.split(" d=\"").nth(1).and_then(|d| d.split('"').next());
+    let shirts = d.expect("a path").split(['M', 'L', 'C', ' ', 'Z']);
+    let lowest = |shirt: std::ops::Range<f64>| {
+        let points = shirts.clone().filter_map(|p| p.split_once(','));
+        let points = points.filter_map(|(x, y)| Some((x.parse().ok()?, y.parse().ok()?)));
+        let of = points.filter(|(x, _): &(f64, f64)| shirt.contains(x));
+        of.map(|(_, y)| y).fold(0.0, f64::max)
+    };
+    let (left, right) = (lowest(0.0..64.0), lowest(64.0..128.0));
+    assert!(left > 33.9 && right > 33.9, "{left} {right}: {svg}");
+}
+
+/// Two soap bubbles on a clear page, each solid at its rim and fading to nothing at its centre, the
+/// second over the first. `n` px across, eight samples a pixel each way.
+fn bubbles(n: usize) -> Rgba {
+    let blue = [0.5, 0.87, 0.92];
+    let opacity = |x: f32, y: f32| {
+        [(0.36, 0.5), (0.66, 0.5)]
+            .iter()
+            .fold(0.0, |under, &(cx, cy)| {
+                let r = ((x - cx).powi(2) + (y - cy).powi(2)).sqrt() / 0.22;
+                let a = if r > 1.0 {
+                    0.0
+                } else {
+                    ((r - 0.3) / 0.7).max(0.0) * 0.9
+                };
+                a + under * (1.0 - a)
+            })
+    };
+    image(n, n, |x, y| {
+        let at = |c: usize, k: usize| (c as f32 + (k as f32 + 0.5) / 8.0) / n as f32;
+        let sum: f32 = (0..64).map(|k| opacity(at(x, k % 8), at(y, k / 8))).sum();
+        let a = (sum / 64.0 * 255.0).round() / 255.0;
+        [blue[0], blue[1], blue[2], a]
+    })
+}
+
+/// Overlapping see-through bubbles are a few faded shapes, not rings and shards of one
+/// opacity each (`noto-emoji/emoji_u1f6c0_1f3ff`). At 64 px one is too small for that yet.
+#[test]
+fn bubbles_that_overlap_are_faded_shapes_and_not_rings() {
+    for n in [96, 128, 200, 256] {
+        let svg = traced_svg(bubbles(n), &Args::default());
+        let drawn = shapes(&svg);
+        assert!(drawn <= 4, "{n} px: {drawn} shapes\n{svg}");
+        assert!(svg.contains("stop-opacity"), "{n} px: no fade");
+    }
+}
+
+/// The see-through shadow of a dark bar, 1.4 px of it to be seen beside the bar. Its pixels are greys
+/// between the page and the bar, as those of the bar's own edge are, and it was lost
+/// (`noto-emoji/emoji_u1f9ed`, where it came out in teeth).
+#[test]
+fn a_thin_shadow_beside_a_dark_bar_is_not_its_edge() {
+    let bar = |x: f32, y: f32| (x - y).abs() < 48.0 && (x + y - 128.0).abs() < 6.4;
+    for strength in [0.27, 0.4] {
+        let svg = traced_svg(
+            image(128, 128, |x, y| {
+                let (mut dark, mut all) = (0.0, 0.0f32);
+                for k in 0..64 {
+                    let at = |c: usize, k: usize| c as f32 + (k as f32 + 0.5) / 8.0;
+                    let (u, v) = (at(x, k % 8), at(y, k / 8));
+                    if bar(u, v) {
+                        dark += 1.0 / 64.0;
+                        all += 1.0 / 64.0;
+                    } else if bar(u - 1.0, v - 1.0) {
+                        all += strength / 64.0;
+                    }
+                }
+                let ink = if all > 0.0 { 0.133 * dark / all } else { 0.0 };
+                [ink, ink, ink, (all * 255.0).round() / 255.0]
+            }),
+            &Args::default(),
+        );
+        assert_eq!(shapes(&svg), 2, "{strength}: {svg}");
     }
 }
 
@@ -905,4 +1045,68 @@ fn pipeline_without_harmonize() {
     };
     let t = trace_image(pie3(), &args).expect("trace succeeds");
     assert!(!t.svg.is_empty());
+}
+
+/// A dark, round shape on white with waves along its edge, large and small.
+fn wavy() -> Rgba {
+    const K: usize = 16;
+    image(96, 96, |x, y| {
+        let mut ink = 0usize;
+        for j in 0..K * K {
+            let at = |c: usize, i: usize| c as f64 - 47.6 + (i as f64 + 0.5) / K as f64;
+            let (u, v) = (at(x, j % K), at(y, j / K));
+            let a = v.atan2(u);
+            let edge =
+                33.0 + 0.7 * (5.0 * a).sin() + 0.12 * (17.0 * a).sin() + 0.04 * (31.0 * a).sin();
+            ink += usize::from(u.hypot(v) < edge);
+        }
+        let v = 1.0 - 0.9 * ink as f32 / (K * K) as f32;
+        [v, v, v, 1.0]
+    })
+}
+
+/// The settings that say how simple a drawing should be do what their descriptions promise, in
+/// whichever program the outlines are drawn. (`--precision` did the opposite until 0.3.6: the
+/// finer it was asked to be, the fewer numbers there were.)
+#[test]
+fn a_simpler_drawing_is_had_by_asking_for_one() {
+    /// How many numbers and how many curves the paths of a drawing are written with.
+    fn written(args: Args) -> (usize, usize) {
+        let svg = traced_svg(wavy(), &args);
+        let paths: Vec<&str> = (svg.split(" d=\"").skip(1))
+            .filter_map(|d| d.split('"').next())
+            .collect();
+        let number = |c: char| c.is_ascii_digit() || c == '.';
+        let numbers = |d: &&str| d.split(|c| !number(c)).filter(|n| !n.is_empty()).count();
+        let curves = |d: &&str| d.matches(['C', 'c', 'A', 'a', 'S', 's']).count();
+        (
+            paths.iter().map(numbers).sum(),
+            paths.iter().map(curves).sum(),
+        )
+    }
+    let usual = Args::default;
+    let numbers = [0.02, 0.1, 0.5].map(|precision| {
+        let args = Args {
+            precision,
+            ..usual()
+        };
+        written(args).0
+    });
+    assert!(numbers.is_sorted_by(|a, b| a > b), "precision: {numbers:?}");
+    let numbers = [0.1, 1.0, 10.0].map(|lambda_scale| {
+        let args = Args {
+            lambda_scale,
+            ..usual()
+        };
+        written(args).0
+    });
+    assert!(numbers.is_sorted_by(|a, b| a > b), "lambda: {numbers:?}");
+    let curves = [2.0, 12.0].map(|cost| {
+        let args = Args {
+            bezier_cost: Some(cost),
+            ..usual()
+        };
+        written(args).1
+    });
+    assert!(curves[0] > curves[1], "curve cost: {curves:?}");
 }

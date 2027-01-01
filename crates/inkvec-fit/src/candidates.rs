@@ -16,21 +16,20 @@
 //! | model | fitter | cost |
 //! |---|---|---|
 //! | line | total least squares ([`scatter_min_eigen`]) | `½χ² + 2λ + breaks` ([`line_cost_terms`]) |
-//! | G1 cubic | area and moment matching, Levien's quartic ([`best_cubic`]) | `½χ² + 6λ + wobble + over-turn` |
-//! | free cubic (research) | linear least squares, ends pinned ([`try_free_cubic`]) | `½χ² + 6λ + wobble + breaks + over-turn` |
-//! | circular arc | Kåsa algebraic circle ([`CirclePrefix`], [`try_arc`]) | `½χ² + 5λ + breaks` |
+//! | G1 cubic | area and moment matching, Levien's quartic ([`best_cubic`]) | `½χ² + 3λ + wobble + over-turn` |
+//! | circular arc | Kåsa algebraic circle ([`CirclePrefix`], [`try_arc`]) | `½χ² + 3λ + breaks` |
 //! | elliptical arc | algebraic ellipse, Sampson distance ([`try_ellipse`]) | `½χ² + 7λ + breaks` |
 //!
 //! "breaks" is the [`break_cost`] between the model's own end directions and the
 //! estimated tangents at whichever ends are joins; the G1 cubic takes the estimated
-//! tangents as its end directions and so pays none. `crate::cost` reprices 6, 5 and [`turn`].
+//! tangents as its end directions and so pays none. `crate::cost` sets the 3s and [`turn`].
 //!
 //! Every fitter here is closed form or a fixed small number of steps, so a candidate
 //! costs O(1) in the span length (or O([`MAX_RESIDUAL_SAMPLES`]) for a cubic's
 //! residual), which is what keeps the dynamic program O(n²).
 
 use crate::kurbo_math::{factor_quartic_inner, solve_cubic};
-use crate::tangents::{break_cost, turn_angle, Tangents};
+use crate::tangents::{break_cost, Tangents};
 use crate::{FitConfig, PARAMS_LINE};
 use inkvec_core::{math::DetMath, Point, Vec2};
 use kurbo::common::solve_quadratic;
@@ -48,42 +47,10 @@ const NEWTON_STEPS: usize = 3;
 /// Maximum control arm length as a multiple of chord length.
 pub const MAX_ARM: f64 = 1.0;
 
-/// How far a free cubic's end tangent may depart from the estimated one before the fit is
-/// treated as describing something other than this boundary.
-const FREE_MAX_SWING: f64 = 75.0;
-
 /// Parameters charged to a cubic segment: 6 unless the trace in progress asked for another
 /// price (see [`crate::cost`]).
 pub fn params_cubic() -> f64 {
     crate::cost::cubic_params()
-}
-
-/// Off unless `INKVEC_FREE_CUBIC` is set in a `research` build, because it does not pay.
-///
-/// What it costs is one axis, not three. On the 246-icon gate set it is *better* on
-/// dE00 (-0.21%) and on parameter ratio (-1.08%), and fails only turning (+5.44%). The
-/// wobble is real and not a metric artefact: `turning` is the sawtooth detector
-/// (`svgeval.py:538`), which exists to catch a boundary that renders well and is shaped
-/// wrong.
-///
-/// Swept against [`wobble_penalty_factor`], which had not been done. There is no
-/// setting that keeps the parameter win and the wobble both:
-///
-/// | wobble | dE00 | turning | ratio |
-/// |---|---|---|---|
-/// | 1.0 | -0.21% | +5.44% | **-1.08%** |
-/// | 1.5 | -0.52% | +2.48% | +0.35% |
-/// | 2.0 | -0.34% | +1.58% | +0.93% |
-/// | 2.5 | -0.77% | +1.17% | +1.11% |
-/// | 3.5 | -0.63% | **+0.34%** | +1.35% |
-/// | 5.0 | -0.73% | **+0.01%** | +1.53% |
-///
-/// By the time turning is inside the gate the ratio is worse than baseline, so the free
-/// cubic is available as a *colour* win costing parameters (3.5 passes all three gates
-/// at dE00 -0.63%), which is the wrong direction for a project whose loose axis is the
-/// parameter ratio. That is why it is still off.
-pub(crate) fn free_cubic_enabled() -> bool {
-    cfg!(feature = "research") && inkvec_core::env::flag("INKVEC_FREE_CUBIC")
 }
 
 /// Normalize vector to unit length, if non-degenerate: `None` for a length below 1e-12 or
@@ -431,7 +398,7 @@ impl Cubic {
     /// The point at parameter `t`, Bernstein form (the same expression as
     /// [`crate::curves::eval_cubic`], kept inline here for the projection's hot loop).
     #[inline]
-    fn eval(&self, t: f64) -> Point {
+    pub(crate) fn eval(&self, t: f64) -> Point {
         let mt = 1.0 - t;
         let (w0, w1, w2, w3) = (mt * mt * mt, 3.0 * mt * mt * t, 3.0 * mt * t * t, t * t * t);
         Point::new(
@@ -442,7 +409,7 @@ impl Cubic {
 
     /// The derivative `B'(t)` at `t`, unnormalised (px per unit `t`).
     #[inline]
-    fn deriv(&self, t: f64) -> Vec2 {
+    pub(crate) fn deriv(&self, t: f64) -> Vec2 {
         let mt = 1.0 - t;
         let (w0, w1, w2) = (3.0 * mt * mt, 6.0 * mt * t, 3.0 * t * t);
         Vec2 {
@@ -752,145 +719,6 @@ pub(crate) fn chi2_cubic(
     acc
 }
 
-/// Control points of the least-squares cubic through `pts[i..=j]` with its end points
-/// pinned to `pts[i]` and `pts[j]`.
-///
-/// Each interior point `k` is given the chord-length parameter
-/// `t_k = (s_k − s_i) / (s_j − s_i)`, and `P1`, `P2` minimise
-///
-/// ```text
-///     Σ_k w_k · |p_k − (b0(t_k)·p0 + b1(t_k)·P1 + b2(t_k)·P2 + b3(t_k)·p3)|²,   w_k = 1/σ_k²
-/// ```
-///
-/// with `b` the Bernstein weights. That is linear least squares: a 2x2 system shared by
-/// x and y, solved by Cramer's rule. The parameters are not re-optimised, so this is
-/// the first step of Schneider's Bézier fit without its reparametrization loop. `None`
-/// for fewer than two interior points, a singular system or a non-finite result.
-fn free_cubic(
-    pts: &[Point],
-    sigma: &[f64],
-    s: &[f64],
-    i: usize,
-    j: usize,
-) -> Option<(Point, Point)> {
-    if j < i + 3 {
-        return None;
-    }
-    let span = (s[j] - s[i]).max(1e-12);
-    let (p0, p3) = (pts[i], pts[j]);
-    let (mut a00, mut a01, mut a11) = (0.0, 0.0, 0.0);
-    let (mut bx0, mut bx1, mut by0, mut by1) = (0.0, 0.0, 0.0, 0.0);
-    for k in i + 1..j {
-        let t = ((s[k] - s[i]) / span).clamp(0.0, 1.0);
-        let mt = 1.0 - t;
-        let (w0, w1, w2, w3) = (mt * mt * mt, 3.0 * mt * mt * t, 3.0 * mt * t * t, t * t * t);
-        let w = 1.0 / (sigma[k] * sigma[k]);
-        a00 += w * w1 * w1;
-        a01 += w * w1 * w2;
-        a11 += w * w2 * w2;
-        let rx = pts[k].x - w0 * p0.x - w3 * p3.x;
-        let ry = pts[k].y - w0 * p0.y - w3 * p3.y;
-        bx0 += w * w1 * rx;
-        bx1 += w * w2 * rx;
-        by0 += w * w1 * ry;
-        by1 += w * w2 * ry;
-    }
-    let det = a00 * a11 - a01 * a01;
-    if !det.is_finite() || det.abs() < 1e-12 {
-        return None;
-    }
-    let solve = |b0: f64, b1: f64| ((a11 * b0 - a01 * b1) / det, (a00 * b1 - a01 * b0) / det);
-    let (p1x, p2x) = solve(bx0, bx1);
-    let (p1y, p2y) = solve(by0, by1);
-    let (p1, p2) = (Point::new(p1x, p1y), Point::new(p2x, p2y));
-    (p1.x.is_finite() && p1.y.is_finite() && p2.x.is_finite() && p2.y.is_finite())
-        .then_some((p1, p2))
-}
-
-/// Free-tangent least-squares cubic through points `i..=j` of `pts`, endpoints pinned.
-///
-/// Returns the two control points `(P1, P2)` in px. `s` is the cumulative arc length of
-/// `pts` and `sigma` their uncertainties, both in px. See `free_cubic` for the method.
-pub fn free_cubic_fit(
-    pts: &[Point],
-    sigma: &[f64],
-    s: &[f64],
-    i: usize,
-    j: usize,
-) -> Option<(Point, Point)> {
-    free_cubic(pts, sigma, s, i, j)
-}
-
-/// A free-tangent candidate, scored.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct FreeFit {
-    /// Residual plus twice the wobble penalty, so that `½·chi2` carries the penalty once.
-    pub(crate) chi2: f64,
-    /// Break costs (nats) between the estimated tangents and the cubic's own end
-    /// directions.
-    pub(crate) brk: f64,
-    /// The cubic's own unit end directions, start and end.
-    pub(crate) tans: (Vec2, Vec2),
-    /// Its arm lengths as fractions of the chord.
-    pub(crate) arms: (f64, f64),
-}
-
-/// Fit and score the free-tangent cubic for one span, or refuse it.
-///
-/// `None` unless the research switch is on ([`free_cubic_enabled`]). Otherwise the cubic
-/// from `free_cubic` is refused if either end direction swings [`FREE_MAX_SWING`] degrees
-/// or more from the estimated tangent (`t0` outgoing at `i`, `t1` incoming at `j`), if
-/// either arm exceeds [`MAX_ARM`] chords, or if the chord or an arm has zero length. The
-/// caller's cost is `½·chi2 + λ·params_cubic() + brk`.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn try_free_cubic(
-    pts: &[Point],
-    sigma: &[f64],
-    s: &[f64],
-    i: usize,
-    j: usize,
-    t0: Vec2,
-    t1: Vec2,
-    lambda: f64,
-    subsample: bool,
-) -> Option<FreeFit> {
-    if !free_cubic_enabled() {
-        return None;
-    }
-    let (q1, q2) = free_cubic(pts, sigma, s, i, j)?;
-    let chord = (pts[j] - pts[i]).norm();
-    let (v0, v1) = (q1 - pts[i], pts[j] - q2);
-    if chord <= 1e-9 || v0.norm() <= 1e-9 || v1.norm() <= 1e-9 {
-        return None;
-    }
-    let f0 = Vec2 {
-        x: v0.x / v0.norm(),
-        y: v0.y / v0.norm(),
-    };
-    let f1 = Vec2 {
-        x: v1.x / v1.norm(),
-        y: v1.y / v1.norm(),
-    };
-    let (d0, d1) = (v0.norm() / chord, v1.norm() / chord);
-    let swing = FREE_MAX_SWING.to_radians();
-    if turn_angle(t0, f0) >= swing || turn_angle(f1, t1) >= swing || d0 > MAX_ARM || d1 > MAX_ARM {
-        return None;
-    }
-    let cb = Cubic {
-        p0: pts[i],
-        p1: q1,
-        p2: q2,
-        p3: pts[j],
-    };
-    let wobble = cb.wobble_penalty(lambda);
-    Some(FreeFit {
-        chi2: chi2_cubic(pts, sigma, s, i, j, &cb, subsample) + 2.0 * wobble,
-        brk: break_cost(t0, f0, lambda) + break_cost(f1, t1, lambda),
-        tans: (f0, f1),
-        arms: (d0, d1),
-    })
-}
-
 /// Best G1 cubic for `(i, j)` given tangents and raw moments: `(chi2, d0, d1)`.
 ///
 /// The end points are the measured `pts[i]` and `pts[j]`, the end directions the unit
@@ -899,8 +727,7 @@ pub(crate) fn try_free_cubic(
 /// real solution of Levien's quartic (`arms_from_moments`) with both arms at most
 /// [`MAX_ARM`] chords is scored by [`chi2_cubic`] and the lowest residual wins; with
 /// `subsample` the scoring stops early once a candidate can no longer beat the best so
-/// far. `None` for a zero-length chord or when no candidate is admissible, which is not
-/// the same as "no cubic fits": the caller may still try a free cubic.
+/// far. `None` for a zero-length chord or when no candidate is admissible.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn best_cubic(
     pts: &[Point],

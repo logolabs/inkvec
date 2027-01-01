@@ -248,7 +248,9 @@ fn prepare_inner(bytes: &[u8], options: &str) -> Result<Intake, JsValue> {
         max_dim,
         ..opts.pipeline_args()
     };
-    let args = inkvec_cli::resolve_lossy(&args, || Some(bytes.to_vec()));
+    let args = inkvec_cli::resolve_lossy(&args, || {
+        Some(bytes[..bytes.len().min(inkvec_cli::HEAD)].to_vec())
+    });
     Ok(Intake {
         inner: inkvec_cli::intake(img, &args, Some((arr_w as usize, arr_h as usize))),
         denoised: false,
@@ -372,6 +374,7 @@ impl Intake {
         } = self;
         if denoised {
             inner.args.lossy = inkvec_sr::Mode::On;
+            inner.args.no_undo = true; // the network has done it
         }
         let args = inner.args.clone();
         let t = inkvec_cli::trace_prepared(inner).map_err(|e| JsValue::from_str(&e.to_string()))?;
@@ -597,17 +600,26 @@ mod tests {
         let png = contract_input("tiny.png");
         let intake = prepare_inner(&png, "").expect("prepare");
         assert_eq!(intake.residual("not an svg"), None);
-        let svg = intake.trace().unwrap_or_else(|_| panic!("trace failed"));
-        let want = match inkvec_restore::decide(
-            &intake.inner.img,
-            &svg,
-            inkvec_restore::Options::default(),
-        ) {
-            inkvec_restore::Decision::Restore { residual }
-            | inkvec_restore::Decision::Keep { residual } => residual,
-        };
-        assert_eq!(intake.residual(&svg), want);
-        assert!(want.is_some_and(f64::is_finite), "{want:?}");
+        let own = intake.trace().unwrap_or_else(|_| panic!("trace failed"));
+        // The picture's own trace, and a drawing of something else.
+        let other = format!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}"><path fill="#0f0" d="M0 0h{w}v{h}h-{w}z"/></svg>"##,
+            w = intake.width(),
+            h = intake.height()
+        );
+        for (svg, damaged) in [(own, false), (other, true)] {
+            let (restore, want) = match inkvec_restore::decide(
+                &intake.inner.img,
+                &svg,
+                inkvec_restore::Options::default(),
+            ) {
+                inkvec_restore::Decision::Restore { residual } => (true, residual),
+                inkvec_restore::Decision::Keep { residual } => (false, residual),
+            };
+            assert_eq!(restore, damaged, "{want:?}");
+            assert_eq!(intake.residual(&svg), want);
+            assert_eq!(want.expect("measured") > denoiser_threshold(), damaged);
+        }
     }
 
     #[test]

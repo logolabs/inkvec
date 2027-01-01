@@ -4,6 +4,8 @@ members = [
     "crates/inkvec-core",
     "crates/inkvec-verified",
     "crates/inkvec-fit",
+    "crates/inkvec-invert",
+    "crates/inkvec-subpixel",
     "crates/inkvec-trace",
     "crates/inkvec-cli",
     "crates/inkvec-wasm",
@@ -46,6 +48,8 @@ too_many_lines = "warn"
 inkvec-core = { path = "crates/inkvec-core", version = "0.3.6" }
 inkvec-verified = { path = "crates/inkvec-verified", version = "0.3.6" }
 inkvec-fit = { path = "crates/inkvec-fit", version = "0.3.6" }
+inkvec-invert = { path = "crates/inkvec-invert", version = "0.3.6" }
+inkvec-subpixel = { path = "crates/inkvec-subpixel", version = "0.3.6" }
 inkvec-trace = { path = "crates/inkvec-trace", version = "0.3.6" }
 inkvec-sr = { path = "crates/inkvec-sr", version = "0.3.6" }
 inkvec-restore = { path = "crates/inkvec-restore", version = "0.3.6" }

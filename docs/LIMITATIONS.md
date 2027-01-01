@@ -44,7 +44,7 @@ This document outlines Inkvec's known limitations, failure modes, performance tr
 ### 2.5 Occlusion & Hidden Layer Inpainting (Amodal Vectorization)
 - **Assumption:** Inkvec traces visible surface boundaries that project light onto the camera / sensor grid.
 - **Limitation:** Inkvec generates a 2D planar partition (DCEL) or recovers layer ordering strictly through boundary containment and alpha-channel heuristics (`--layers`).
-- **Failure Mode:** Inkvec **cannot guess or complete occluded geometry**. If a red circle sits partially behind a blue square, Inkvec vectorizes the visible circular crescent and the square; it does not hallucinate the hidden backside of the circle into a complete 360° disc.
+- **Failure Mode:** Inkvec completes a covered shape only where its visible outline says how it goes on, and continues it under the shape in front. On drawings with many overlapping shapes most covered shapes still come back cut: of 630 shapes at least 10% covered in 120 OpenMoji pictures it drew 75 whole, of 162 in product logos 46. What the picture does not show is not guessed.
 
 ---
 
@@ -82,7 +82,11 @@ This document outlines Inkvec's known limitations, failure modes, performance tr
 - **Limitation:** It is an image-to-image convolutional regression model. When presented with intentional high-frequency patterns—such as fine halftone dots, comic-book stippling, dithering, or paper textures—it may misclassify them as compression noise and smooth them out.
 - **Mitigation:** The restorer runs only where it can help: by default only in Quality mode and only in a build that carries it (`--restore auto`), and then only on input that shows compression and that its own trace disagrees with; Fast and balanced keep it off unless asked, and `--restore off` always turns it off.
 
-### 5.2 Geometric Graph Neural Network (`TraceRefineGNN20M` — Research Stage)
+### 5.2 Sub-Pixel Network (`--subpixel-net`)
+- **Limitation:** It helps on very small pictures (48 and 64 px: 3-7 % fewer visible flaws against the artist's file). At 128 px it finds missing outlines but adds about as many false ones, and larger pictures have little for it to do. It is used only where pixels are exact averages: not on JPEGs, nor in Fast and balanced.
+- **Mitigation:** Off by default.
+
+### 5.3 Geometric Graph Neural Network (`TraceRefineGNN20M` — Research Stage)
 - **Inductive Bias:** The experimental GNN post-processor predicts continuous coordinate offsets ($\Delta \mathbf{x}$) and CAD regularity constraints (parallelism, perpendicularity, tangency) based on learned geometric priors.
 - **Limitation:** On organic, hand-lettered, or deliberately imperfect artistic vector art, the model's CAD snapping prior may over-regularize subtle hand-drawn curves into rigid geometric primitives.
 - **Status:** Maintained as an opt-in research pipeline in Python tooling; not bundled in the standalone deterministic Rust CLI.

@@ -9,11 +9,18 @@
 //! fresh label, one [`FillFit`] per label, and each label's palette entry.
 //!
 //! The algorithm is greedy agglomerative clustering of connected components under an
-//! MDL cost; see [`merge_gradient_bands`] for the steps and [`merge_bands_with`] for how
+//! MDL cost; see [`merge_gradient_bands`] for the steps and [`merge_bands_budgeted`] for how
 //! they map onto the code.
 
 use super::*;
 use crate::color::Palette;
+
+mod colours;
+mod ink;
+mod linear;
+pub(crate) mod recut;
+mod seams;
+mod share;
 
 // ---------------------------------------------------------------------------------------
 // Band merging
@@ -77,7 +84,7 @@ const MERGE_WORK_FLOOR: u64 = 1 << 28;
 /// model on at most [`MAX_FIT_SAMPLES`] samples, whose radial and elliptic centre searches
 /// dominate it. The charge is `g + MODEL_WORK_PER_SAMPLE · min(g, MAX_FIT_SAMPLES)` for `g`
 /// gathered pixels: the measured split of a union fit's time between gathering (0.25 µs a
-/// pixel) and model selection (13.4 ms for a full-sample fit, about 13 gathered pixels'
+/// pixel) and model selection (13.4 ms for a fit of 4,096, about 13 gathered pixels'
 /// worth per sample), from the `INKVEC_TIMING` counters of 2,243 union fits on a
 /// photographed wordmark (`brands/sangchaimeter`, 2026-10-02). Only the order of magnitude
 /// matters: the charge is deterministic, and the cap is set in the same units from the
@@ -90,6 +97,10 @@ fn union_work(n: usize) -> u64 {
     };
     gathered as u64 + MODEL_WORK_PER_SAMPLE * gathered.min(MAX_FIT_SAMPLES) as u64
 }
+
+/// Two flat fills further apart than this in some channel (sRGB) are two colours, not two
+/// roundings of one.
+const DISTINCT_FLATS: f32 = 2.5 / 255.0;
 
 /// Gathered pixels one scored sample of a union fit is worth (see [`union_work`]).
 const MODEL_WORK_PER_SAMPLE: u64 = 13;
@@ -134,6 +145,9 @@ struct MergeBudget {
     deadline: Option<inkvec_core::clock::Instant>,
     /// Set once either bound has stopped the loop.
     stop: Option<MergeStop>,
+    /// This trace only shows what a codec did to the picture (`CodecNoise::draft`), so its
+    /// borders are not looked at again ([`seams`]).
+    draft: bool,
 }
 
 impl MergeBudget {
@@ -147,6 +161,7 @@ impl MergeBudget {
             spent: 0,
             deadline,
             stop: None,
+            draft: false,
         }
     }
 
@@ -175,9 +190,8 @@ impl MergeBudget {
     }
 }
 
-/// The merge gain on common observations: for a smooth pair under region recovery (the
-/// default), and for every pair in a research build (`INKVEC_MERGE_COMMON_PIXELS`), which
-/// would need rendered-image validation to be the default (the split is not a render).
+/// The merge gain on common observations, for a smooth pair under region recovery (the
+/// default).
 /// Both explain the same union-interior pixels, the former interface too if evidence permits.
 ///
 /// Over a strided subsample of `m` of the `n` interior evidence pixels of `a ∪ b`
@@ -265,7 +279,10 @@ fn common_pixel_gain(
 ///    Union fits are cached and only those touching the merged pair are recomputed, so
 ///    with `B` bands at most `O(B²)` fits are performed, each linear in the pixels it
 ///    covers.
-/// 4. Write the result back. A thin flat component keeps its palette label; every
+/// 4. Fit what is a gradient by then as one blended in linear light too, and go on merging
+///    with those that are cheaper so ([`Agglomeration::try_linear_light`]).
+/// 5. Cut every smooth area again that whole bands could not make gradients of ([`recut`]).
+/// 6. Write the result back. A thin flat component keeps its palette label; every
 ///    component whose fill is a gradient — merged or not — and every flat component
 ///    with an interior of its own gets a fresh label `pal.len() + i`, because a fill is
 ///    a property of one connected region and a palette label may cover several.
@@ -303,12 +320,24 @@ pub fn merge_gradient_bands_with_ink(
     lambda: f64,
     deadline: Option<inkvec_core::clock::Instant>,
 ) -> (Vec<FillFit>, Vec<usize>) {
-    merge_gradient_bands_guarded(labels, rgb, w, h, pal, sigma_noise, lambda, deadline, None)
+    merge_gradient_bands_guarded(
+        labels,
+        rgb,
+        w,
+        h,
+        pal,
+        sigma_noise,
+        lambda,
+        deadline,
+        None,
+        false,
+    )
 }
 
 /// [`merge_gradient_bands_with_ink`], with a veto on which palette entries may ever share a
 /// fill: two regions whose labels `same_class` rejects are never adjacent for merging. With
-/// `None` the two functions are the same function.
+/// `None` the two functions are the same function. A `draft` only shows what
+/// a codec did to the picture, and is spared the last look at its borders.
 #[allow(clippy::too_many_arguments)]
 pub fn merge_gradient_bands_guarded(
     labels: &mut [u16],
@@ -320,8 +349,11 @@ pub fn merge_gradient_bands_guarded(
     lambda: f64,
     deadline: Option<inkvec_core::clock::Instant>,
     same_class: Option<&(dyn Fn(u16, u16) -> bool + Sync)>,
+    draft: bool,
 ) -> (Vec<FillFit>, Vec<usize>) {
-    merge_bands_with(
+    let mut budget = MergeBudget::new(w, h, deadline);
+    budget.draft = draft;
+    let (fills, ink, _) = merge_bands_budgeted(
         labels,
         rgb,
         w,
@@ -329,26 +361,15 @@ pub fn merge_gradient_bands_guarded(
         pal,
         sigma_noise,
         lambda,
-        deadline,
         same_class,
         regions::enabled(),
-    )
+        budget,
+    );
+    (fills, ink)
 }
 
-/// [`merge_gradient_bands_guarded`] with region recovery (see [`super::regions`]) switched
-/// by the caller rather than by `INKVEC_GRAD_REGIONS`.
-///
-/// `inner_blends` turns region recovery on: seams judged smooth ([`regions::is_smooth`])
-/// let blends across them count as evidence for the union, and flat pairs one ramp step
-/// apart are tried as unions too. `deadline` stops the agglomeration early (every merge
-/// accepted so far stands); `same_class` vetoes pairs of palette labels.
-///
-/// The four steps of [`merge_gradient_bands`], as named stages:
-///
-/// 1. [`label_components`] and [`component_adjacency`]: the components and their seams;
-/// 2. the evidence mask and one fit per component, both held by a [`UnionFitter`];
-/// 3. [`Agglomeration::run`]: the greedy merge, one accepted union per round;
-/// 4. [`Agglomeration::write_back`]: fresh labels and one fill per label.
+/// [`merge_bands_budgeted`] with the usual budget.
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn merge_bands_with(
     labels: &mut [u16],
@@ -377,8 +398,21 @@ pub(crate) fn merge_bands_with(
     (fills, ink)
 }
 
-/// [`merge_bands_with`] under an explicit [`MergeBudget`], so the tests can set the cap;
-/// also returns the budget as the loop left it (what it spent, and why it stopped).
+/// [`merge_gradient_bands_guarded`] with region recovery (see [`super::regions`]) switched
+/// by the caller rather than by `INKVEC_GRAD_REGIONS`.
+///
+/// `inner_blends` turns region recovery on: seams judged smooth ([`regions::is_smooth`])
+/// let blends across them count as evidence for the union, and flat pairs one ramp step
+/// apart are tried as unions too. `budget` stops the agglomeration early (every merge
+/// accepted so far stands), and comes back as the loop left it: what it spent, and why it
+/// stopped. `same_class` vetoes pairs of palette labels.
+///
+/// The four steps of [`merge_gradient_bands`], as named stages:
+///
+/// 1. [`label_components`] and [`component_adjacency`]: the components and their seams;
+/// 2. the evidence mask and one fit per component, both held by a [`UnionFitter`];
+/// 3. [`Agglomeration::run`]: the greedy merge, one accepted union per round;
+/// 4. [`Agglomeration::write_back`]: fresh labels and one fill per label.
 #[allow(clippy::too_many_arguments)]
 fn merge_bands_budgeted(
     labels: &mut [u16],
@@ -420,6 +454,13 @@ fn merge_bands_budgeted(
         lambda,
         pure,
         partner,
+        spoilt: if sigma_noise > crate::coverage::NOISE_FLOOR {
+            let steps = crate::color::plateaus::step_distance(rgb, w, h);
+            let reach = crate::color::plateaus::REACH;
+            steps.iter().map(|&d| d <= reach).collect()
+        } else {
+            Vec::new()
+        },
     };
 
     // 2. Per-component fits. `group[p]` is the current component of pixel `p`.
@@ -434,7 +475,8 @@ fn merge_bands_budgeted(
         (0..n_comp)
             .into_par_iter()
             .map(|c| {
-                let fit = fitter.fit(&group, [&members[c], &[]], c as u32, c as u32, inner_blends);
+                let (parts, id) = ([&members[c][..], &[]], c as u32);
+                let fit = fitter.fit(&group, parts, id, id, inner_blends, &PLAIN);
                 live.tick();
                 fit
             })
@@ -457,19 +499,24 @@ fn merge_bands_budgeted(
         gains: HashMap::new(),
         inner_blends,
         mergedbg: inkvec_core::env::flag("INKVEC_MERGEDBG"),
-        // Explicit experiment (research builds only); the measured production objective
-        // remains the default.
-        common_pixels: cfg!(feature = "research")
-            && inkvec_core::env::flag("INKVEC_MERGE_COMMON_PIXELS"),
         budget,
     };
     merge.run(&live);
+    // 4. Gradients blended in linear light, and what else merges with them.
+    if merge.try_linear_light() {
+        merge.run(&live);
+    }
+    // 5. Cut the smooth areas again where whole bands could not make their gradients.
+    recut::recut(&mut merge);
+    seams::settle(&mut merge);
+    share::share(&mut merge, same_class);
+    colours::settle(&mut merge);
 
     if let Some(win) = debug::window() {
         merge.dump(win);
     }
 
-    // 4. Write back.
+    // 6. Write back.
     let (fills, ink) = merge.write_back(labels, pal, n_pal);
     (fills, ink, merge.budget)
 }
@@ -611,6 +658,10 @@ struct UnionFitter<'a> {
     pure: Vec<bool>,
     /// Per pixel: the pixels whose inks it is a blend towards ([`blend_partners`]).
     partner: Vec<[u32; PARTNERS]>,
+    /// Per pixel of a damaged intake: whether the damage of a colour step reaches it
+    /// ([`crate::color::plateaus`]). Empty on a clean one.
+    /// Empty on a clean one.
+    spoilt: Vec<bool>,
 }
 
 impl UnionFitter<'_> {
@@ -622,8 +673,17 @@ impl UnionFitter<'_> {
     /// Model selection over the pixels of components `a` and `b` (pass `a == b` for one
     /// component), where `group` maps each pixel to its current component and `parts`
     /// holds the pixels, `a`'s then `b`'s (the second part empty for one component). With
-    /// `inner`, a blend whose partners all lie in the union counts as evidence too.
-    fn fit(&self, group: &[u32], parts: [&[usize]; 2], a: u32, b: u32, inner: bool) -> FillFit {
+    /// `inner`, a blend whose partners all lie in the union counts as evidence too. Ramps are
+    /// blended in `spaces`.
+    fn fit(
+        &self,
+        group: &[u32],
+        parts: [&[usize]; 2],
+        a: u32,
+        b: u32,
+        inner: bool,
+        spaces: &[Interp],
+    ) -> FillFit {
         FIT_CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let member = |p: usize| group[p] == a || group[p] == b;
         // A fit sees at most `FIT_PIXELS` pixels, taken uniformly, whatever the region's
@@ -646,6 +706,8 @@ impl UnionFitter<'_> {
             seen,
             member,
             evidence,
+            spaces,
+            false,
             self.sigma_noise,
             self.lambda,
         ));
@@ -753,7 +815,7 @@ impl MergeTiming {
             ns_book / 1_000_000,
         );
         eprintln!(
-            "  [t] merge: {} components, {} union fits over {} pixels total; fit ms (summed over threads): collect {} flat {} linear {} radial {} elliptic {} profile {}",
+            "  [t] merge: {} components, {} union fits over {} pixels total; fit ms (summed over threads): collect {} flat {} linear {} radial {} profile {}",
             n_comp,
             FIT_CALLS.load(std::sync::atomic::Ordering::Relaxed),
             FIT_PIXELS.load(std::sync::atomic::Ordering::Relaxed),
@@ -761,7 +823,6 @@ impl MergeTiming {
             FIT_NS_FLAT.load(std::sync::atomic::Ordering::Relaxed) / 1_000_000,
             FIT_NS_LINEAR.load(std::sync::atomic::Ordering::Relaxed) / 1_000_000,
             FIT_NS_RADIAL.load(std::sync::atomic::Ordering::Relaxed) / 1_000_000,
-            FIT_NS_ELLIPTIC.load(std::sync::atomic::Ordering::Relaxed) / 1_000_000,
             FIT_NS_PROFILE.load(std::sync::atomic::Ordering::Relaxed) / 1_000_000,
         );
     }
@@ -805,12 +866,10 @@ struct Agglomeration<'a> {
     cache: HashMap<(u32, u32), (FillFit, bool)>,
     /// The common-pixel gain of each cached union, when it has been priced.
     gains: HashMap<(u32, u32), f64>,
-    /// Region recovery on (see [`merge_bands_with`]).
+    /// Region recovery on (see [`merge_bands_budgeted`]).
     inner_blends: bool,
     /// `INKVEC_MERGEDBG`: print the merge decisions on large pairs.
     mergedbg: bool,
-    /// `INKVEC_MERGE_COMMON_PIXELS` (research builds): price every pair on common pixels.
-    common_pixels: bool,
     /// The work cap and the caller's deadline (see [`MergeBudget`]).
     budget: MergeBudget,
 }
@@ -1046,7 +1105,11 @@ impl Agglomeration<'_> {
                 let inner = this.smooth_pair(ai, bi);
                 Some((
                     (a, b),
-                    (this.fitter.fit(&this.group, px, a, b, inner), false),
+                    (
+                        this.fitter
+                            .fit(&this.group, px, a, b, inner, this.spaces(&[ai, bi])),
+                        false,
+                    ),
                 ))
             })
             .collect();
@@ -1092,7 +1155,8 @@ impl Agglomeration<'_> {
                 }
                 let px = self.union_parts(ai, bi);
                 let inner = self.smooth_pair(ai, bi);
-                let fit = self.fitter.fit(&self.group, px, a, b, inner);
+                let spaces = self.spaces(&[ai, bi]);
+                let fit = self.fitter.fit(&self.group, px, a, b, inner, spaces);
                 self.cache.insert((a, b), (fit, false));
                 self.gains.remove(&(a, b));
                 *stale_refits += 1;
@@ -1104,8 +1168,7 @@ impl Agglomeration<'_> {
 
     /// The [`gain_work`] of every common-pixel gain the next [`Self::best_gain`] will
     /// compute: each candidate pair it visits whose union is cached and a gradient, priced on
-    /// common pixels ([`Self::pair_gain`]: a smooth pair, or every pair under
-    /// `INKVEC_MERGE_COMMON_PIXELS`) and not yet in `gains`. The same filters as
+    /// common pixels ([`Self::pair_gain`]: a smooth pair) and not yet in `gains`. The same filters as
     /// `best_gain`, in the same order; a sum, so the order of the hash maps does not matter.
     fn pending_gain_work(&self) -> u64 {
         let mut work = 0u64;
@@ -1125,7 +1188,7 @@ impl Agglomeration<'_> {
                     .cache
                     .get(&(a as u32, b as u32))
                     .is_some_and(|(u, _)| u.model.is_gradient());
-                if gradient_union && (self.common_pixels || self.smooth_pair(a, b)) {
+                if gradient_union && self.smooth_pair(a, b) {
                     work = work
                         .saturating_add(gain_work(self.members[a].len() + self.members[b].len()));
                 }
@@ -1174,8 +1237,7 @@ impl Agglomeration<'_> {
     /// not cached or is flat (only gradient unions merge).
     ///
     /// The legacy gain is `cost(a) + cost(b) − cost(a ∪ b)`, each cost `0.5·chi² +
-    /// λ·params` on that fit's own samples. For a smooth pair (or with
-    /// `INKVEC_MERGE_COMMON_PIXELS`) the gain is instead [`common_pixel_gain`], both
+    /// λ·params` on that fit's own samples. For a smooth pair the gain is instead [`common_pixel_gain`], both
     /// alternatives priced on the same union-interior pixels; it is computed once per
     /// union fit and cached in `gains`, and a union with no evidence pixels scores
     /// negative infinity.
@@ -1198,7 +1260,7 @@ impl Agglomeration<'_> {
         }
         let legacy_gain = fits[a].cost + fits[b as usize].cost - union.cost;
         let inner = self.smooth_pair(a, b as usize);
-        let gain = if self.common_pixels || inner {
+        let gain = if inner {
             let (fitter, group) = (&self.fitter, &self.group);
             // Priced once per union fit: it reads only the pair's members and
             // fits, and both are fixed until one of them merges, which drops it.
@@ -1226,9 +1288,18 @@ impl Agglomeration<'_> {
         } else {
             legacy_gain
         };
-        if self.mergedbg && self.common_pixels {
-            eprintln!("common: a={a} b={b} legacy={legacy_gain:.3} common={gain:.3}");
-        }
+        // Two flats that each explain their own pixels better than one fill explains both are
+        // two flats. The common pixels add the blends between them, and a steep ramp through
+        // those buys a merge the pixels on either side speak against (`noto-emoji/emoji_u1f377`:
+        // the two greys of a pair of glasses became one ellipse).
+        let gain = match (&fits[a].model, &fits[b as usize].model) {
+            (FillModel::Flat(p), FillModel::Flat(q))
+                if legacy_gain < 0.0 && (0..3).any(|k| (p[k] - q[k]).abs() > DISTINCT_FLATS) =>
+            {
+                legacy_gain
+            }
+            _ => gain,
+        };
         if self.mergedbg && members[a].len() + members[b as usize].len() > 200 {
             eprintln!(
                 "merge: a={a}({}) {:?} cost {:.0} | b={b}({}) {:?} cost {:.0} | union {:?} chi2 {:.0} cost {:.0} | gain {gain:.0}",
@@ -1274,14 +1345,14 @@ impl Agglomeration<'_> {
         // would never be refitted, and a union that came out flat before the region grew
         // can come out a gradient after (two noto icons moved 0.005 dE00 when these were
         // kept). Gradient unions are kept stale and refitted only when they would win.
-        let (common_pixels, inner_blends) = (self.common_pixels, self.inner_blends);
+        let inner_blends = self.inner_blends;
         self.gains
             .retain(|&(x, y), _| x != a && y != a && x != b && y != b);
         self.cache.retain(|&(x, y), (fit, _)| {
             x != b && y != b && (fit.model.is_gradient() || (x != a && y != a))
                 // Common-evidence gains do not inherit the legacy stale-cost bound.
                 // Refit affected candidates before ranking, not only after winning.
-                && (!(common_pixels || inner_blends) || (x != a && y != a))
+                && (!inner_blends || (x != a && y != a))
         });
         // The stale cost is left as fitted without the absorbed pixels. That is an
         // *under*estimate of the true union cost, so the stale gain is an overestimate and
@@ -1301,7 +1372,7 @@ impl Agglomeration<'_> {
     fn dump(&self, win: [usize; 4]) {
         let fit = |a: u32, b: u32| {
             let px = self.union_parts(a as usize, b as usize);
-            self.fitter.fit(&self.group, px, a, b, true)
+            self.fitter.fit(&self.group, px, a, b, true, &PLAIN)
         };
         debug::dump(
             win,
@@ -1368,17 +1439,23 @@ impl Agglomeration<'_> {
             // its palette label and joins that label's pooled flat fill, as a thin flat
             // component does; below it (every image in the benchmark sets) nothing changes.
             let can_mint = out.len() < crate::regions::MAX_FACES;
+            // What the re-cut made has a fill of its own already, and no palette entry says
+            // what it is: the clear gap between the hair and the sleeve of
+            // `noto-emoji/emoji_u1f481_1f3fb` took the sleeve's, and was drawn white.
+            let foreign = self.foreign_ink(c);
             let own_colour = !fits[c].model.is_gradient()
                 && can_mint
-                && interior_count(&members[c], w, h, |p| group[p] == c as u32)
-                    >= MIN_GRADIENT_PIXELS;
+                && (c >= self.adj.len()
+                    || foreign.is_some()
+                    || interior_count(&members[c], w, h, |p| group[p] == c as u32)
+                        >= MIN_GRADIENT_PIXELS);
             let minted = can_mint && (fits[c].model.is_gradient() || own_colour);
             if minted {
                 let id = out.len() as u16;
                 for &p in &members[c] {
                     labels[p] = id;
                 }
-                out.push(fits[c].clone());
+                out.push(foreign.map_or_else(|| fits[c].clone(), |own| flat_only(own, lambda)));
                 ink.push(comp_label[c] as usize);
             } else {
                 pooled[comp_label[c] as usize] = true;
@@ -1401,6 +1478,8 @@ impl Agglomeration<'_> {
                     pixels,
                     |p| flat_of[p] as usize == l,
                     |p| pure[p],
+                    &[],
+                    false,
                     sigma_noise,
                     lambda,
                 );

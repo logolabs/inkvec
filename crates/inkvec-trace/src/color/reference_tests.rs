@@ -16,19 +16,18 @@ const PAR_MIN_LEN: usize = 8192;
 ///
 /// A visited pixel `p` on the `w × h` grid that the candidate claims (`claimed(p)`) votes
 /// when its value is farther than `tol` from the nearest mixture of the inks around it: the
-/// ink `ink_of(q)` of each in-image 8-neighbour `q` it does not claim, the [`MIX_INKS`] most
-/// frequent first (ties to the lower ink), then `ground`. Returns votes times `s`; 0
+/// ink `ink_of(q)` of each in-image pixel `q` within `far` of it that it does not claim, the `most`
+/// most frequent first (ties to the lower ink), then `ground`. Returns votes times `s`; 0
 /// without a full grid.
 pub(crate) fn unexplained_per_pixel<const N: usize>(
     (w, h, n, stride_px): (usize, usize, usize, usize),
     claimed: impl Fn(usize) -> bool,
     ink_of: impl Fn(usize) -> Option<usize>,
     value: impl Fn(usize) -> [f32; N],
-    inks: &[[f32; N]],
-    ground: Option<[f32; N]>,
+    (inks, ground): (&[[f32; N]], Option<[f32; N]>),
     tol: f32,
+    (far, most): (i64, usize),
 ) -> usize {
-    use super::represent::MIX_INKS;
     if w == 0 || h == 0 || n < w * h {
         return 0;
     }
@@ -39,8 +38,8 @@ pub(crate) fn unexplained_per_pixel<const N: usize>(
         }
         let (x, y) = ((p % w) as i64, (p / w) as i64);
         let mut tally: Vec<(usize, u32)> = Vec::new();
-        for dy in -1..=1i64 {
-            for dx in -1..=1i64 {
+        for dy in -far..=far {
+            for dx in -far..=far {
                 let (nx, ny) = (x + dx, y + dy);
                 if (dx == 0 && dy == 0) || nx < 0 || ny < 0 || nx >= w as i64 || ny >= h as i64 {
                     continue;
@@ -58,7 +57,7 @@ pub(crate) fn unexplained_per_pixel<const N: usize>(
             }
         }
         tally.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
-        let mut cols: Vec<[f32; N]> = tally.iter().take(MIX_INKS).map(|e| inks[e.0]).collect();
+        let mut cols: Vec<[f32; N]> = tally.iter().take(most).map(|e| inks[e.0]).collect();
         cols.extend(ground);
         let v = value(p);
         let r = if cols.is_empty() {
@@ -440,12 +439,6 @@ pub fn extract_palette_mdl(
     // territory can be read off without rescanning the whole palette.
     let mut nearest_px: Vec<f32> = vec![f32::INFINITY; view.lab.len()];
     let paldbg = inkvec_core::env::flag("INKVEC_PALDBG");
-    // The perceptual-merge experiment below, in a `research` build only.
-    let de00_radius: Option<f32> = if cfg!(feature = "research") {
-        inkvec_core::env::number("INKVEC_MERGE_DE00").map(|v| v as f32)
-    } else {
-        None
-    };
     for (tested, (n, _key, c)) in modes.iter().enumerate() {
         if colors.len() >= max_colors {
             break;
@@ -485,32 +478,7 @@ pub fn extract_palette_mdl(
         if same_ink_as_accepted(*c, &colors, same_ink_de00, paldbg) {
             continue;
         }
-        // EXPERIMENT (`INKVEC_MERGE_DE00=<radius>`, research builds only): decide the merge PERCEPTUALLY rather
-        // than by Euclidean distance in OKLab.
-        //
-        // The motivation is the failure documented on `SAME_INK_DE00`: OKLab's lightness is
-        // a cube root, so the first sRGB level above black spans thirty times the step at
-        // mid-grey, and a one-ink black logo minted #020202, #040404 and #070707 as three
-        // more inks at 0.078, 0.028 and 0.049 -- over twice `merge_distance`. In CIEDE2000
-        // those sit at 0.31, 0.63 and 1.11, differences no viewer can see. The shipped fix
-        // is a dE00 FLOOR applied after the fact; this asks whether using dE00 as the
-        // distance itself removes the problem at its root instead of patching it.
-        //
-        // Measured at 512 px, so a reader can check whether it was worth it:
-        // switching the palette to plain sRGB instead (`INKVEC_PALETTE_RGB`, research) cost +15%
-        // parameters and +1% colour on JPEG q40 and changed nothing on clean input, which
-        // is why the space is not the lever and the metric might be.
-        let merged = if let Some(rad) = de00_radius {
-            let d = colors
-                .iter()
-                .map(|&p| de00(oklab_to_rgb(*c), oklab_to_rgb(p)))
-                .fold(f32::INFINITY, f32::min);
-            // `reach` stays in OKLab units and still applies, so the noise guard behaves
-            // exactly as before on a degraded intake.
-            d <= rad || nearest <= reach
-        } else {
-            nearest <= merge_distance.max(reach)
-        };
+        let merged = nearest <= merge_distance.max(reach);
         if merged {
             // Inside the fixed threshold. Keep it anyway if the evidence is overwhelming:
             // enough pixels, separated far enough above the noise, that explaining them
@@ -629,9 +597,9 @@ fn represented_per_pixel(
         |q| view.lab[q].dist(c) < nearest_px[q],
         ink_of,
         |q| view.px_srgb[q],
-        &srgb,
-        None,
+        (&srgb, None),
         represent::mixture_tolerance(sigma_noise),
+        (1, represent::MIX_INKS),
     );
     represent::represented(votes, view.lab.len().max(1) as f32)
 }
@@ -762,6 +730,7 @@ struct BlendEvidence {
     chord_off: f32,
     interior: f32,
     straddle: f32,
+    scattered: bool,
 }
 
 impl BlendEvidence {
@@ -821,11 +790,21 @@ impl BlendEvidence {
         } else {
             0.0
         };
+        let mut claimed: Vec<([f32; 3], u32)> = (0..view.lab.len())
+            .step_by(view.stride_px.max(1))
+            .filter(|&i| view.lab[i].dist(c) < nearest_px[i])
+            .map(|i| (view.px_srgb[i], 1))
+            .collect();
+        let scattered = blend
+            && interior == 0.0
+            && straddle < BLEND_STRADDLE_FRACTION
+            && one_colour(&mut claimed) < ONE_COLOUR;
         BlendEvidence {
             blend,
             chord_off,
             interior,
             straddle,
+            scattered,
         }
     }
 
@@ -834,7 +813,7 @@ impl BlendEvidence {
     fn is_coverage(&self) -> bool {
         self.blend
             && self.interior < BLEND_INTERIOR_FRACTION
-            && self.straddle >= BLEND_STRADDLE_FRACTION
+            && (self.straddle >= BLEND_STRADDLE_FRACTION || self.scattered)
     }
 }
 

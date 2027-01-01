@@ -10,7 +10,7 @@
 //! stacked emitter already avoids it wherever one face contains the other (the outer one
 //! is painted whole underneath); this handles the rest.
 //!
-//! The lower face's outline is moved off each such edge by a fraction of a pixel into the
+//! The lower face's outline is moved off each such edge by up to [`UNDERLAP`] into the
 //! upper face, which is painted over it later and hides the extra exactly. The junctions at
 //! the ends of the run stay where they are -- a third face meets the two there -- and the
 //! reach tapers in from them. Measured with `bench/seam_eval.py` against the same document
@@ -30,13 +30,14 @@
 //! ([`Overrides`]) and the emitter writes the document again with them
 //! ([`crate::pathdata::fmt_ring_with`]). All geometry is in the traced image's pixels. The
 //! moves are offsets of curves: a line or a cubic's control polygon moved along its
-//! normals, with mitred corners ([`displace_run`]); a circular arc replaced by the
-//! concentric arc ([`move_arc`]); a span whose ends must stay bowed by its sagitta
+//! normals, with mitred corners ([`displace_run`]); an arc replaced by the arc of the grown
+//! or shrunk ellipse ([`move_arc`]); a span whose ends must stay bowed by its sagitta
 //! ([`bulge`]). Every candidate is checked at a few probe parameters ([`PROBES`]) to have
 //! moved outward, and against the two faces' own interiors, before it is accepted.
 
 use inkvec_core::math::DetMath;
 use std::collections::HashMap;
+use std::sync::OnceLock;
 
 use inkvec_core::Point;
 use inkvec_fit::curves::{arc_ellipse_center, Segment};
@@ -44,21 +45,38 @@ use inkvec_fit::structural::eval_segment;
 use inkvec_fit::FittedPath;
 
 use crate::faces::FaceRings;
-use crate::rings::point_in_ring;
 
-/// How far a lower face reaches under an upper one, in pixels of the traced image.
+mod rows;
+use rows::Rows;
+
+/// The most a lower face reaches under an upper one, in pixels of the traced image.
 ///
 /// The seam weight left at an edge pixel is at most `(1 - r)^2 / 4` for a reach of `r`
-/// output pixels, so half a pixel takes the worst seam at the traced size from 25% of the
-/// ground to 6%, and anything drawn at 2x or more to nothing.
-pub(crate) const UNDERLAP: f64 = 0.5;
+/// output pixels. A drawing is mostly seen smaller than it was traced, and `r` shrinks with
+/// it: 4 px of a 512 px picture are one pixel at 128. Until 2026-12-28 the reach was half a
+/// pixel, which leaves 6% of the ground at the traced size and 19% at a quarter of it, and
+/// thin light lines crossed the jacket of `noto-emoji/emoji_u1f3c2_1f3fd` wherever two of its
+/// shadings meet. How much of it an edge gets is [`displace`]'s to say.
+pub(crate) const UNDERLAP: f64 = 4.0;
+
+/// The least reach worth asking for, px.
+const LEAST: f64 = 0.25;
+
+/// Reaches up to this, px, are hidden where their middle is; a longer one has to be all along
+/// ([`Run::hidden`]), and does not go under a face that something is punched out of.
+const SHORT: f64 = 0.5;
+
+/// The traced pixels in one of the screen's, over which the seam left is added up: drawn at
+/// twice the traced size down to a quarter of it ([`seam_left`]).
+const SIZES: [f64; 4] = [0.5, 1.0, 2.0, 4.0];
 
 /// Room left between the reach and the upper face's far boundary, whose own anti-aliased
 /// pixels would otherwise show the lower colour through them.
 const CLEARANCE: f64 = 0.5;
 
-/// Length of a tapered end, in reaches: the lower face comes off the junction point at
-/// under 5 degrees. Shorter tapers mend more of the seam next to a junction but add a
+/// Length of a tapered end, in reaches of at most [`SHORT`], so six pixels: the lower face comes
+/// off the junction point at under 5 degrees for that reach, and more steeply for a longer one,
+/// whose seam would else be open along 48 px. It is under the upper face all the way. Shorter tapers mend more of the seam next to a junction but add a
 /// vertex to more lines: at 4 reaches the parameter count on the gate's screen set rose
 /// 3.3%, at 12 it rises 1.8% for 0.9x the seam pixels removed.
 const TAPER: f64 = 12.0;
@@ -73,15 +91,40 @@ const FAINT_SEAM: f32 = 0.12;
 /// when it is more than twice this far inside.
 const FLAT_TOL: f64 = 0.01;
 
-/// The reach, overridable (`INKVEC_UNDERLAP`, 0 to switch it off) for A/B measurement.
-pub(crate) fn underlap_width() -> f64 {
+/// The reach: [`UNDERLAP`], or [`SHORT`] in a drawing that is only read back at the size of the
+/// picture it was made from (`draft`, see [`crate::undo`]). Overridable (`INKVEC_UNDERLAP`, 0
+/// to switch it off) for A/B measurement.
+pub(crate) fn underlap_width(draft: bool) -> f64 {
     inkvec_core::env::number("INKVEC_UNDERLAP")
         .filter(|v| *v >= 0.0)
-        .unwrap_or(UNDERLAP)
+        .unwrap_or(if draft { SHORT } else { UNDERLAP })
 }
 
 /// Replacement geometry for `(face, edge)`: the edge as that face traverses it, moved.
 pub(crate) type Overrides = HashMap<(usize, usize), FittedPath>;
+
+/// How far all of an edge has moved from `was` to `is`, px: as far as its span that moved least. For
+/// a whole shape, which has only its size to give.
+pub(crate) fn least_move(was: &FittedPath, is: &FittedPath) -> f64 {
+    if was.segments.len() != is.segments.len() {
+        return 0.0;
+    }
+    let (mut a, mut b, mut least) = (was.start, is.start, f64::INFINITY);
+    for (s, t) in was.segments.iter().zip(&is.segments) {
+        let (Some((p, along)), Some((q, _))) = (midpoint(a, s), midpoint(b, t)) else {
+            return 0.0;
+        };
+        // Across the edge only: a longer side has its middle elsewhere along it, too.
+        let by = sub(q, p);
+        least = least.min((by.x * along.y - by.y * along.x).abs());
+        (a, b) = (s.end(), t.end());
+    }
+    if least.is_finite() {
+        least
+    } else {
+        0.0
+    }
+}
 
 /// What the underlap needs to know about the document.
 pub(crate) struct Faces<'a> {
@@ -101,9 +144,14 @@ pub(crate) struct Faces<'a> {
     pub lower_ok: &'a [bool],
     /// The face paints opaque everywhere, so it hides what is under it.
     pub upper_ok: &'a [bool],
+    /// The faces punched out of each face.
+    pub holes: &'a [Vec<usize>],
     /// How far the ground under these two faces is from their mean colour (RGB, 0..1 per
     /// channel): four times the most a seam between them can show.
-    pub contrast: &'a dyn Fn(usize, usize) -> f32,
+    pub contrast: &'a (dyn Fn(usize, usize) -> f32 + Sync),
+    /// `under(v, u)`: `v` is already painted whole beneath `u` (an ancestor in the stack),
+    /// where no seam can form and nothing moves.
+    pub under: &'a (dyn Fn(usize, usize) -> bool + Sync),
 }
 
 // Plane-vector helpers on `Point`: sum, difference, scalar multiple, dot product, and the
@@ -148,7 +196,9 @@ fn oriented(fitted: &[FittedPath], (k, rev): (usize, bool)) -> FittedPath {
 /// itself: 0.55 px on a cubic turning 74 degrees over 78 px (`noto-emoji/emoji_u1f3c4_1f3fe`,
 /// a cubic between two extrema). Where the curve bulges into the lower face, its middle lies
 /// that far inside the polygon, so a span moved the full half pixel outward still read as
-/// cutting into the lower face, and the whole run went unmended.
+/// cutting into the lower face, and the whole run went unmended. The cover's strayed as far
+/// the other way, 3.7 px on a curve of 290 px that bulges out of it, and a span the cover
+/// hides read as showing.
 fn fine_ring(ring: &[(usize, bool)], fitted: &[FittedPath]) -> Vec<Point> {
     let mut out = Vec::new();
     for &e in ring {
@@ -198,27 +248,21 @@ fn flat_steps(a: Point, s: &Segment) -> usize {
     }
 }
 
-/// The distance from `q` to the closed polygon `r`, px.
-fn ring_distance(q: Point, r: &[Point]) -> f64 {
-    let n = r.len();
-    (0..n)
-        .map(|k| {
-            let (a, b) = (r[k], r[(k + 1) % n]);
-            let ab = sub(b, a);
-            let l2 = dot(ab, ab);
-            let t = if l2 > 0.0 {
-                (dot(sub(q, a), ab) / l2).clamp(0.0, 1.0)
-            } else {
-                0.0
-            };
-            q.dist(add(a, scale(ab, t)))
-        })
-        .fold(f64::INFINITY, f64::min)
+/// The distance from `q` to the chord from `a` to `b`, px.
+fn to_chord(q: Point, a: Point, b: Point) -> f64 {
+    let ab = sub(b, a);
+    let l2 = dot(ab, ab);
+    let t = if l2 > 0.0 {
+        (dot(sub(q, a), ab) / l2).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    q.dist(add(a, scale(ab, t)))
 }
 
 /// The signed shoelace area of a closed polygon, px²: `Σ_k (x_k·y_(k+1) - x_(k+1)·y_k) / 2`.
 /// Its sign gives the ring's winding, which fixes which side of each edge is the face's.
-fn signed_area(r: &[Point]) -> f64 {
+pub(crate) fn signed_area(r: &[Point]) -> f64 {
     let n = r.len();
     (0..n)
         .map(|k| {
@@ -343,6 +387,12 @@ const PROBES: [f64; 7] = [0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875];
 /// `b_i`, and the move is accepted when that has a non-negative outward component at every
 /// probe. The mitred inner points are `delta·(n_a + n_b)/(1 + n_a·n_b)`, the point `delta`
 /// from both adjacent legs (see [`displace_run`]).
+///
+/// An end that stays is a junction. The other end's move alone would fade along the whole
+/// curve, to a sixth of itself three quarters of the way: over 130 px of hair on
+/// `noto-emoji/emoji_u1f468_1f3ff_200d_1f393` the page showed through the last forty. So the
+/// inner control point beside a junction moves too, by the `4/3·delta` of [`bulge`] or as far
+/// as leaves the junction no steeper than a taper does.
 fn move_cubic(
     q: [Point; 4],
     ds: Point,
@@ -361,10 +411,26 @@ fn move_cubic(
         let (_, tan) = cubic_at(q, t);
         tan.is_none_or(|tn| dot(m, normal(tn)) >= 0.0)
     };
+    // The curve with its inner control points moved by `m1` and `m2`, those beside a junction
+    // by its bow first.
+    let bow = |end: Point, a: Point, b: Point| {
+        let far = (4.0 / 3.0 * delta).min(a.dist(b) / TAPER);
+        let stays = end.x == 0.0 && end.y == 0.0;
+        unit(sub(b, a))
+            .filter(|_| stays)
+            .map(|t| scale(normal(t), far))
+    };
+    let bows = (bow(ds, q[0], q[1]), bow(de, q[2], q[3]));
+    let moved = |m1: Point, m2: Point| {
+        let bowed = (bows.0.unwrap_or(m1), bows.1.unwrap_or(m2));
+        let fits = |m: &(Point, Point)| PROBES.iter().all(|&t| outward(ds, m.0, m.1, de, t));
+        let (m1, m2) = [bowed, (m1, m2)].into_iter().find(fits)?;
+        Some(Segment::Cubic(add(q[1], m1), add(q[2], m2), add(q[3], de)))
+    };
     let (t0, t1) = (cubic_at(q, 0.0).1, cubic_at(q, 1.0).1);
     let gentle = matches!((t0, t1), (Some(a), Some(b)) if dot(a, b) >= 0.5);
-    if gentle && PROBES.iter().all(|&t| outward(ds, ds, de, de, t)) {
-        return Some(Segment::Cubic(add(q[1], ds), add(q[2], de), add(q[3], de)));
+    if let Some(moved) = gentle.then(|| moved(ds, de)).flatten() {
+        return Some(moved);
     }
     let legs = [
         unit(sub(q[1], q[0])),
@@ -378,20 +444,21 @@ fn move_cubic(
         let (na, nb) = (normal(a), normal(b));
         scale(add(na, nb), delta / (1.0 + dot(na, nb)).max(0.5))
     };
-    let (d1, d2) = (mitre(l1, l2), mitre(l2, l3));
-    PROBES
-        .iter()
-        .all(|&t| outward(ds, d1, d2, de, t))
-        .then(|| Segment::Cubic(add(q[1], d1), add(q[2], d2), add(q[3], de)))
+    moved(mitre(l1, l2), mitre(l2, l3))
 }
 
-/// A circular arc starting at `a` with its ends moved by `ds` and `de`: the concentric arc,
-/// its radius grown or shrunk by the mean of the two moves, through the moved ends. Exact
-/// when both ends move the full reach along the arc's own normal, which is what a smooth
-/// join hands it; otherwise a close neighbour of that offset, so it is checked the way a
+/// An arc starting at `a` with its ends moved by `ds` and `de`: the concentric arc, both
+/// radii grown or shrunk by the mean `g` of the two moves, through the moved ends. For a
+/// circle that is exact when both ends move the full reach along the arc's own normal,
+/// which is what a smooth join hands it. For an ellipse it is never the offset curve, which
+/// is no ellipse, but it lies between the two: where the normal makes the angle `t` with the
+/// first axis the tangent is `|(rx cos t, ry sin t)|` from the centre, and growing both radii
+/// by `g` adds between `g·min(rx, ry)/max(rx, ry)` and, by the triangle inequality, `g`.
+///
+/// Ends that moved otherwise give a close neighbour of that, so it is checked the way a
 /// moved cubic is. `None` unless every probe along it moved outward, by no more than twice
 /// the reach, and the arc still sweeps the same way -- an arc whose ends went off the
-/// offset circle can swing its centre and cut into the lower face.
+/// grown ellipse can swing its centre and cut into the lower face.
 fn move_arc(
     a: Point,
     seg: &Segment,
@@ -411,9 +478,6 @@ fn move_arc(
     else {
         return None;
     };
-    if !seg.is_circular() {
-        return None;
-    }
     let f = arc_ellipse_center(a, rx, ry, phi, large_arc, sweep, end);
     if f.delta == 0.0 {
         return None;
@@ -421,20 +485,20 @@ fn move_arc(
     let (mid, t) = midpoint(a, seg)?;
     let away = dot(sub(mid, f.c), normal(t)) > 0.0;
     let grow = 0.5 * (ds.x.det_hypot(ds.y) + de.x.det_hypot(de.y));
-    let rad = if away { f.rx + grow } else { f.rx - grow };
-    if rad <= 2.0 * grow {
+    let [rx, ry] = [f.rx, f.ry].map(|r| if away { r + grow } else { r - grow });
+    if rx.min(ry) <= 2.0 * grow {
         return None;
     }
     let (a2, e2) = (add(a, ds), add(end, de));
     let moved = Segment::Arc {
-        rx: rad,
-        ry: rad,
+        rx,
+        ry,
         phi,
         large_arc,
         sweep,
         end: e2,
     };
-    let g = arc_ellipse_center(a2, rad, rad, phi, large_arc, sweep, e2);
+    let g = arc_ellipse_center(a2, rx, ry, phi, large_arc, sweep, e2);
     if g.delta == 0.0 || g.delta.signum() != f.delta.signum() {
         return None;
     }
@@ -469,8 +533,8 @@ fn move_segment(
 }
 
 /// A segment whose two ends stay put, bowed out by `r` at its middle: a cubic's inner
-/// control points moved together, a circular arc through the same ends with a sagitta `r`
-/// larger or smaller. Neither adds a number to the path. `None` for a line, which cannot bow
+/// control points moved together, an arc through the same ends with a sagitta `r` larger or
+/// smaller. Neither adds a number to the path. `None` for a line, which cannot bow
 /// without one, or where the bow would not point outward all along.
 ///
 /// For the cubic: moving both inner control points by a vector `k` moves the curve by
@@ -482,6 +546,9 @@ fn move_segment(
 /// (the middle's distance from the chord) becomes `s ± r`; the radius through both ends
 /// with that sagitta is `R = (c²/4 + s²) / (2s)`. Refused when the new sagitta is under
 /// 0.05 px or reaches half the chord, where the short arc would stop being the short arc.
+/// An ellipse's arc is the same thing after stretching its second axis until it is a circle.
+/// There the middle still moves straight away from the chord, which is no longer along the
+/// normal once stretched back, so it moves further by what that loses.
 fn bulge(a: Point, seg: &Segment, r: f64, normal: &dyn Fn(Point) -> Point) -> Option<Segment> {
     match *seg {
         Segment::Line(_) => None,
@@ -507,7 +574,7 @@ fn bulge(a: Point, seg: &Segment, r: f64, normal: &dyn Fn(Point) -> Point) -> Op
             sweep,
             end,
         } => {
-            if !seg.is_circular() || large_arc {
+            if large_arc {
                 return None;
             }
             let f = arc_ellipse_center(a, rx, ry, phi, large_arc, sweep, end);
@@ -515,8 +582,25 @@ fn bulge(a: Point, seg: &Segment, r: f64, normal: &dyn Fn(Point) -> Point) -> Op
                 return None;
             }
             let (mid, t) = midpoint(a, seg)?;
-            let chord = a.dist(end);
-            let sag = mid.dist(scale(add(a, end), 0.5));
+            let circular = seg.is_circular();
+            // The frame in which the ellipse is a circle, and back.
+            let ((sp, cp), flat) = (f.phi.det_sin_cos(), f.ry / f.rx);
+            let round = |p: Point| match circular {
+                true => p,
+                false => Point::new(cp * p.x + sp * p.y, (cp * p.y - sp * p.x) / flat),
+            };
+            let back = |p: Point| {
+                let y = p.y * flat;
+                Point::new(cp * p.x - sp * y, sp * p.x + cp * y)
+            };
+            let (ra, re, rm) = (round(a), round(end), round(mid));
+            let chord = ra.dist(re);
+            let foot = scale(add(ra, re), 0.5);
+            let sag = rm.dist(foot);
+            let r = match circular {
+                true => r,
+                false => r / dot(back(unit(sub(rm, foot))?), normal(t)).abs().max(0.1),
+            };
             // Outward away from the centre deepens the bow; towards it flattens it. The
             // short arc with the same sweep flag stays on the same side of the chord.
             let s2 = if dot(sub(mid, f.c), normal(t)) > 0.0 {
@@ -530,7 +614,7 @@ fn bulge(a: Point, seg: &Segment, r: f64, normal: &dyn Fn(Point) -> Point) -> Op
             let rad = (0.25 * chord * chord + s2 * s2) / (2.0 * s2);
             Some(Segment::Arc {
                 rx: rad,
-                ry: rad,
+                ry: if circular { rad } else { rad * flat },
                 phi,
                 large_arc: false,
                 sweep,
@@ -544,9 +628,13 @@ fn bulge(a: Point, seg: &Segment, r: f64, normal: &dyn Fn(Point) -> Point) -> Op
 /// straight span at either end of the run gains a vertex a few reaches in from the
 /// junction, so it reaches full depth there rather than only at its far end: a spoke of a
 /// pie tapers over six pixels, not fifty. Only where the upper face is thick enough there
-/// to hide it.
+/// to hide it; one that comes to a point at the junction is so further in, and the taper is
+/// twice as long or four times. (Along the flat side of a lens, 212 px on
+/// `noto-emoji/emoji_u1f468_1f3ff_200d_1f393`, the page showed from end to end.) A run that is a
+/// whole ring (`looped`) has no junction to come off.
 fn spans(
     paths: &[FittedPath],
+    looped: bool,
     delta: f64,
     normal: &dyn Fn(Point) -> Point,
     inside_u: &dyn Fn(Point) -> bool,
@@ -556,9 +644,21 @@ fn spans(
     for (i, p) in paths.iter().enumerate() {
         segs.extend(p.segments.iter().map(|s| (s.clone(), i)));
     }
-    let taper = TAPER * delta;
-    let hidden_at = |at: Point, along: Point| {
-        unit(along).is_some_and(|t| inside_u(add(at, scale(normal(t), delta + CLEARANCE))))
+    if looped {
+        return segs;
+    }
+    // Where the taper off the junction `j` ends on the straight way to `far`, `side` being
+    // the way out from it. Halfway there it is half as far out.
+    let knee = |j: Point, far: Point, side: Point| {
+        let (l, along) = (j.dist(far), unit(sub(far, j))?);
+        let hides = |t: f64, out: f64| {
+            let at = add(j, scale(along, t));
+            inside_u(add(at, scale(side, out + CLEARANCE)))
+        };
+        std::iter::successors(Some(TAPER * delta.min(SHORT)), |t| Some(2.0 * t))
+            .take_while(|t| l > 3.0 * t)
+            .find(|t| hides(*t, delta) && hides(0.5 * t, 0.5 * delta))
+            .map(|t| add(j, scale(along, t)))
     };
     if let Some(&(Segment::Line(p), e)) = segs.last() {
         let a = if segs.len() >= 2 {
@@ -566,17 +666,13 @@ fn spans(
         } else {
             j0
         };
-        let l = a.dist(p);
-        let at = add(p, scale(sub(a, p), taper / l.max(1e-9)));
-        if l > 3.0 * taper && hidden_at(at, sub(p, a)) {
+        if let Some(at) = unit(sub(p, a)).and_then(|t| knee(p, a, normal(t))) {
             let n = segs.len();
             segs.insert(n - 1, (Segment::Line(at), e));
         }
     }
     if let Some(&(Segment::Line(p), e)) = segs.first() {
-        let l = j0.dist(p);
-        let at = add(j0, scale(sub(p, j0), taper / l.max(1e-9)));
-        if l > 3.0 * taper && hidden_at(at, sub(p, j0)) {
+        if let Some(at) = unit(sub(p, j0)).and_then(|t| knee(j0, p, normal(t))) {
             segs.insert(0, (Segment::Line(at), e));
         }
     }
@@ -589,31 +685,39 @@ fn spans(
 ///
 /// `sgn` is the sign of the lower ring's signed area and fixes the outward normal
 /// `n(t) = sgn·(t.y, -t.x)` of a unit tangent `t`; `inside_u` and `inside_v` test a point
-/// against the upper and the lower face. `arcs_move` says whether an arc's ends may move
-/// with the run.
+/// against the upper and the lower face.
 ///
-/// Each span first gets its own reach: the full `delta`, half of it, or nothing, the
-/// largest for which a point that far out plus [`CLEARANCE`] from its middle is still in
-/// the upper face. Each interior vertex then moves along the mitre of the two spans'
+/// Each span first gets its own reach: the full `delta`, a half of it as often as need be
+/// down to [`LEAST`], or nothing, the
+/// largest for which its middle, moved, is still [`CLEARANCE`] inside the upper face. Each
+/// interior vertex then moves along the mitre of the two spans'
 /// normals `n1`, `n2`: the point at distance `a` from both offset lines is
 /// `a·(n1 + n2)/(1 + n1·n2)`, with the denominator floored at 0.5 so a sharp corner moves
 /// at most `2a`; `a` is the smaller of the two spans' reaches, halved or dropped if the
 /// corner would not be hidden. Spans whose ends both stay [`bulge`]; the others move
-/// ([`move_segment`]), and one that cuts into the lower face sinks the whole run.
+/// ([`move_segment`]).
+///
+/// A span that cannot move so, or that would cut into the lower face, is asked for half its
+/// reach, half of that, and then keeps its ends where they are and bows if it can. Its
+/// neighbours taper to it. Until then one such span left the whole run as it was, and the
+/// ground showed all along it (round the thumb of `twemoji/1f91c-1f3fe`).
+///
+/// A run that is a whole ring (`looped`) has no pinned ends, and the vertex where it begins moves
+/// like every other: a shape inside its own outline.
 fn displace_run(
     paths: &[FittedPath],
+    looped: bool,
     sgn: f64,
     delta: f64,
     inside_u: &dyn Fn(Point) -> bool,
     inside_v: &dyn Fn(Point) -> bool,
-    arcs_move: bool,
 ) -> Option<Vec<FittedPath>> {
     // Outward normal: the lower face lies to the left of travel when its ring's signed
     // area is positive.
     let normal = |t: Point| scale(Point::new(t.y, -t.x), sgn);
     let j0 = paths[0].start;
 
-    let segs = spans(paths, delta, &normal, inside_u);
+    let segs = spans(paths, looped, delta, &normal, inside_u);
 
     let m = segs.len();
     let mut verts = Vec::with_capacity(m + 1);
@@ -626,7 +730,7 @@ fn displace_run(
         .collect::<Option<_>>()?;
 
     // It has to be hidden, so each span reaches only as far as the upper face beside it is
-    // thick enough to cover with room to spare: the whole reach, half, or not at all. A
+    // thick enough to cover with room to spare: the whole reach, some half of it, or none. A
     // span that cannot move pins its ends and its neighbours taper to it, rather than one
     // thin stretch -- the tail of an outline where it meets another -- costing the run.
     let reach: Vec<f64> = (0..m)
@@ -634,35 +738,34 @@ fn displace_run(
             let Some((mid, t)) = midpoint(verts[i], &segs[i].0) else {
                 return 0.0;
             };
-            [delta, 0.5 * delta]
-                .into_iter()
-                .find(|&a| inside_u(add(mid, scale(normal(t), a + CLEARANCE))))
+            // A line off a junction is only half as far out at its middle.
+            let tapers = !looped && (i == 0 || i + 1 == m) && matches!(segs[i].0, Segment::Line(_));
+            let share = if tapers { 0.5 } else { 1.0 };
+            halves(delta, once(delta))
+                .find(|&a| inside_u(add(mid, scale(normal(t), share * a + CLEARANCE))))
                 .unwrap_or(0.0)
         })
         .collect();
-    let zero = Point::new(0.0, 0.0);
-    let is_arc = |i: usize| matches!(segs[i].0, Segment::Arc { .. });
-    // The run's ends are junctions and stay. An arc's ends move with their neighbours to
-    // the concentric arc when `arcs_move`; otherwise they stay and the arc bows instead.
-    let mut disp = vec![zero; m + 1];
-    for i in 1..m {
-        if !arcs_move && (is_arc(i - 1) || is_arc(i)) {
-            continue;
+    let run = Run {
+        looped,
+        segs: &segs,
+        verts: &verts,
+        tans: &tans,
+        reach: &reach,
+        normal: &normal,
+        inside_u,
+        inside_v,
+    };
+    // Every pass that fails holds one span more, so there is a last one.
+    let mut hold = vec![0; m];
+    let moved = loop {
+        match run.moved(&hold) {
+            Ok(moved) => break moved,
+            Err(i) => hold[i] += 1,
         }
-        // A mitred offset at a corner between two spans, never more than twice the reach.
-        let (n1, n2) = (normal(tans[i - 1].1), normal(tans[i].0));
-        let s = 1.0 + dot(n1, n2);
-        let mitre = scale(add(n1, n2), 1.0 / s.max(0.5));
-        let a = reach[i - 1].min(reach[i]);
-        disp[i] = [a, 0.5 * a]
-            .into_iter()
-            .filter(|&a| a > 0.0)
-            .map(|a| scale(mitre, a))
-            .find(|d| {
-                let l = d.x.det_hypot(d.y);
-                unit(*d).is_some_and(|dir| inside_u(add(verts[i], scale(dir, l + CLEARANCE))))
-            })
-            .unwrap_or(zero);
+    };
+    if moved.iter().all(Option::is_none) {
+        return None;
     }
 
     let mut out: Vec<FittedPath> = paths
@@ -673,89 +776,271 @@ fn displace_run(
             closed: p.closed,
         })
         .collect();
-    let still = |d: Point| d.x == 0.0 && d.y == 0.0;
-    let mut changed = false;
-    for i in 0..m {
-        let (ds, de) = (disp[i], disp[i + 1]);
-        let (seg, e) = &segs[i];
-        // Either way it must not cut into the lower face's own side of the edge. A bow that
-        // would is left out; a moved span that would sinks the run, its ends having moved.
-        let cuts = |s: &Segment| midpoint(add(verts[i], ds), s).is_none_or(|(m, _)| inside_v(m));
-        let moved = if still(ds) && still(de) {
-            (reach[i] > 0.0)
-                .then(|| bulge(verts[i], seg, reach[i], &normal))
-                .flatten()
-                .filter(|b| !cuts(b))
-        } else {
-            let moved = move_segment(verts[i], seg, ds, de, reach[i], &normal)?;
-            if cuts(&moved) {
-                return None;
-            }
-            Some(moved)
-        };
-        let Some(moved) = moved else {
-            out[*e].segments.push(seg.clone());
-            continue;
-        };
-        changed = true;
-        out[*e].segments.push(moved);
-    }
-    if !changed {
-        return None;
+    for (moved, (seg, e)) in moved.into_iter().zip(&segs) {
+        out[*e].segments.push(moved.unwrap_or_else(|| seg.clone()));
     }
     // Every edge after the first starts where the previous one now ends.
     for i in 1..out.len() {
         let prev_end = out[i - 1].end();
         out[i].start = prev_end;
     }
+    if looped {
+        out[0].start = out[out.len() - 1].end();
+    }
     Some(out)
 }
 
-/// The edges each lower face has to move, and where to.
-///
-/// `under(v, u)` says `v` is already painted whole beneath `u` (an ancestor in the stack),
-/// where no seam can form and nothing moves.
-///
-/// For every painted lower face `v` and each ring it draws (of at least 1 px² area), each
-/// edge is paired with the face across it when that face `u` is the edge's only other
-/// owner, may be reached under, is painted later, is not already above `v`'s paint, and
-/// the pair's seam would show ([`FAINT_SEAM`]). Maximal runs of consecutive edges with the
-/// same `u` are moved together by [`displace_run`], trying the full reach and then half,
-/// each first with arcs' ends moving and then with them pinned; the first that succeeds is
-/// kept. `delta <= 0` moves nothing.
-pub(crate) fn underlap(f: &Faces, under: &dyn Fn(usize, usize) -> bool, delta: f64) -> Overrides {
+/// `a`, half of it, and so on while it is at least `least`. None of nothing.
+fn halves(a: f64, least: f64) -> impl Iterator<Item = f64> {
+    std::iter::successors(Some(a), |a| Some(0.5 * a)).take_while(move |a| *a > 0.0 && *a >= least)
+}
+
+/// The least of the halves of a reach `a` to try: [`LEAST`], but a small one is halved once.
+fn once(a: f64) -> f64 {
+    LEAST.min(0.5 * a)
+}
+
+/// [`displace_run`] by `most`, or by whichever of its halves leaves less of the seam
+/// ([`seam_left`]): a straight edge between two junctions may be too short for its two
+/// tapers, and a cover may be too thin for it. [`LEAST`] is for where
+/// nothing else moves.
+fn displace(
+    paths: &[FittedPath],
+    looped: bool,
+    sgn: f64,
+    most: f64,
+    inside_u: &dyn Fn(Point) -> bool,
+    inside_v: &dyn Fn(Point) -> bool,
+) -> Option<Vec<FittedPath>> {
+    let mut best: Option<(f64, Vec<FittedPath>)> = None;
+    for d in halves(most, LEAST) {
+        if d < SHORT && best.is_some() {
+            break;
+        }
+        let Some(moved) = displace_run(paths, looped, sgn, d, inside_u, inside_v) else {
+            continue;
+        };
+        let least = best.as_ref().map_or(f64::INFINITY, |b| b.0);
+        let left = seam_left(paths, &moved, least);
+        if left < least {
+            best = Some((left, moved));
+        }
+    }
+    best.map(|b| b.1)
+}
+
+/// What is left of the seam along the edges `was` when they reach to `is`: `(1 - r/s)^2` of
+/// its length where the reach is `r`, for each of [`SIZES`] `s`. Counted no further than `most`.
+fn seam_left(was: &[FittedPath], is: &[FittedPath], most: f64) -> f64 {
+    let line = |p: &FittedPath| {
+        let mut out = vec![p.start];
+        for s in &p.segments {
+            let a = out[out.len() - 1];
+            let n = flat_steps(a, s);
+            out.extend((1..=n).map(|i| eval_segment(s, a, i as f64 / n as f64)));
+        }
+        out
+    };
+    let to = |q: Point, line: &[Point]| {
+        (line.windows(2))
+            .map(|w| to_chord(q, w[0], w[1]))
+            .fold(f64::INFINITY, f64::min)
+    };
+    let mut left = 0.0;
+    for (was, is) in was.iter().zip(is) {
+        let (was, is) = (line(was), line(is));
+        for w in was.windows(2) {
+            // A straight side is one chord, and its taper is not the same all along.
+            let l = w[0].dist(w[1]);
+            let n = (l / 4.0).ceil().clamp(1.0, 32.0);
+            if left >= most {
+                return left;
+            }
+            for i in 0..n as usize {
+                let at = add(w[0], scale(sub(w[1], w[0]), (i as f64 + 0.5) / n));
+                let r = to(at, &is);
+                left += l / n
+                    * SIZES
+                        .map(|s| (1.0 - r / s).max(0.0).powi(2))
+                        .iter()
+                        .sum::<f64>();
+            }
+        }
+    }
+    left
+}
+
+/// A run and what there is to know of its spans: see [`displace_run`].
+struct Run<'a> {
+    /// The run is a whole ring: its first vertex is its last one.
+    looped: bool,
+    segs: &'a [(Segment, usize)],
+    /// Where span `i` starts, and the run's end.
+    verts: &'a [Point],
+    /// The unit tangents at a span's two ends.
+    tans: &'a [(Point, Point)],
+    reach: &'a [f64],
+    normal: &'a dyn Fn(Point) -> Point,
+    inside_u: &'a dyn Fn(Point) -> bool,
+    inside_v: &'a dyn Fn(Point) -> bool,
+}
+
+impl Run<'_> {
+    /// How far each vertex moves. The run's ends are junctions and stay, unless it is a ring.
+    fn shifts(&self, hold: &[u8]) -> Vec<Point> {
+        let (m, zero) = (self.segs.len(), Point::new(0.0, 0.0));
+        let normal = self.normal;
+        // Half its reach each time it is held back, and in the end its ends stay.
+        let reach = |i: usize| {
+            halves(self.reach[i], once(self.reach[i]))
+                .nth(usize::from(hold[i]))
+                .unwrap_or(0.0)
+        };
+        let mut disp = vec![zero; m + 1];
+        for i in usize::from(!self.looped)..m {
+            let before = (i + m - 1) % m;
+            // A mitred offset at a corner between two spans, never more than twice the reach.
+            let (n1, n2) = (normal(self.tans[before].1), normal(self.tans[i].0));
+            let s = 1.0 + dot(n1, n2);
+            let mitre = scale(add(n1, n2), 1.0 / s.max(0.5));
+            let a = reach(before).min(reach(i));
+            let hidden = |d: &Point| {
+                let l = d.x.det_hypot(d.y);
+                unit(*d).is_some_and(|dir| {
+                    (self.inside_u)(add(self.verts[i], scale(dir, l + CLEARANCE)))
+                })
+            };
+            disp[i] = halves(a, once(a))
+                .map(|a| scale(mitre, a))
+                .find(hidden)
+                .unwrap_or(zero);
+        }
+        if self.looped {
+            disp[m] = disp[0];
+        }
+        disp
+    }
+
+    /// Whether the upper face covers span `i` moved to `is`, which starts at `a`, all along,
+    /// with [`CLEARANCE`] to spare. Asked where it moved more than [`SHORT`] only: near a
+    /// junction the cover is as thin as it likes, and so is the reach.
+    ///
+    /// That is enough. Nothing is punched out of the cover, so what lies between its edge and a curve inside
+    /// it lies inside it too.
+    fn hidden(&self, i: usize, a: Point, is: &Segment) -> bool {
+        const AROUND: [(f64, f64); 4] = [(1.0, 0.0), (0.0, 1.0), (-1.0, 0.0), (0.0, -1.0)];
+        let (from, was) = (self.verts[i], &self.segs[i].0);
+        self.reach[i] <= SHORT
+            || PROBES.iter().all(|&t| {
+                let (p, q) = (eval_segment(was, from, t), eval_segment(is, a, t));
+                p.dist(q) <= SHORT + 1e-9
+                    || AROUND.iter().all(|&(x, y)| {
+                        (self.inside_u)(Point::new(q.x + CLEARANCE * x, q.y + CLEARANCE * y))
+                    })
+            })
+    }
+
+    /// Every span moved, `None` for one that stays; or the first that has to be held back
+    /// further. A bow that would cut into the lower face's own side is only left out.
+    fn moved(&self, hold: &[u8]) -> Result<Vec<Option<Segment>>, usize> {
+        let disp = self.shifts(hold);
+        let still = |d: Point| d.x == 0.0 && d.y == 0.0;
+        let one = |i: usize| {
+            let (ds, de, seg) = (disp[i], disp[i + 1], &self.segs[i].0);
+            let (a, reach) = (self.verts[i], self.reach[i]);
+            let cuts =
+                |s: &Segment| midpoint(add(a, ds), s).is_none_or(|(m, _)| (self.inside_v)(m));
+            if still(ds) && still(de) {
+                let bow = |r| bulge(a, seg, r, self.normal);
+                let fits = |b: &Segment| !cuts(b) && self.hidden(i, a, b);
+                return Ok(halves(reach, reach.min(SHORT)).filter_map(bow).find(fits));
+            }
+            move_segment(a, seg, ds, de, reach, self.normal)
+                .filter(|s| !cuts(s) && self.hidden(i, add(a, ds), s))
+                .map(Some)
+                .ok_or(i)
+        };
+        (0..self.segs.len()).map(one).collect()
+    }
+}
+
+/// The edges each lower face has to move, and where to: [`Underlap::face`] of every painted
+/// face, in the order they are painted in. `delta <= 0` moves nothing.
+pub(crate) fn underlap(f: &Faces, delta: f64) -> Overrides {
     let mut out = Overrides::new();
     if delta <= 0.0 {
         return out;
     }
-    let mut owners: HashMap<usize, Vec<usize>> = HashMap::new();
-    for (i, face) in f.order.iter().enumerate() {
-        for ring in face {
-            for &(e, _) in ring {
-                owners.entry(e).or_default().push(i);
-            }
+    let lap = Underlap::new(f, delta);
+    for v in 0..f.order.len() {
+        let zv = f.z.get(v).copied().flatten();
+        let above = |u: usize| f.z.get(u).copied().flatten() > zv;
+        if zv.is_some() {
+            out.extend(lap.face(v, &above));
         }
     }
-    for v in 0..f.order.len() {
-        let Some(zv) = f.z.get(v).copied().flatten() else {
-            continue;
-        };
+    out
+}
+
+/// The faces, with what every face's underlap needs of all of them.
+pub(crate) struct Underlap<'a> {
+    faces: &'a Faces<'a>,
+    /// The faces whose rings hold each edge.
+    owners: HashMap<usize, Vec<usize>>,
+    /// Per face, the rings that bound it ([`fine_ring`]), once it has to hide another.
+    covers: Vec<OnceLock<Vec<Rows>>>,
+    /// How far to reach, px.
+    delta: f64,
+}
+
+impl<'a> Underlap<'a> {
+    /// `faces`, reaching `delta` px.
+    pub(crate) fn new(faces: &'a Faces<'a>, delta: f64) -> Self {
+        let mut owners: HashMap<usize, Vec<usize>> = HashMap::new();
+        for (i, face) in faces.order.iter().enumerate() {
+            for ring in face {
+                for &(e, _) in ring {
+                    owners.entry(e).or_default().push(i);
+                }
+            }
+        }
+        Self {
+            faces,
+            owners,
+            covers: faces.order.iter().map(|_| OnceLock::new()).collect(),
+            delta,
+        }
+    }
+
+    /// The rings that bound face `u`, to hide others under.
+    fn cover(&self, u: usize) -> &[Rows] {
+        self.covers[u].get_or_init(|| {
+            (self.faces.outer[u].iter())
+                .map(|&k| Rows::new(fine_ring(&self.faces.order[u][k], self.faces.fitted)))
+                .collect()
+        })
+    }
+
+    /// The edges face `v` has to move, and where to, under the faces painted `above` it.
+    ///
+    /// For each ring it draws (of at least 1 px² area), each edge is paired with the face
+    /// across it when that face `u` is the edge's only other owner, may be reached under, is
+    /// painted later, is not already above `v`'s paint, and the pair's seam would show
+    /// ([`FAINT_SEAM`]). Maximal runs of consecutive edges with the same `u` are moved
+    /// together by [`displace`].
+    pub(crate) fn face(&self, v: usize, above: &dyn Fn(usize) -> bool) -> Overrides {
+        let (f, owners, delta) = (self.faces, &self.owners, self.delta);
+        let mut out = Overrides::new();
         if !f.lower_ok.get(v).copied().unwrap_or(false) {
-            continue;
+            return out;
         }
         for &k in &f.drawn[v] {
             let ring = &f.order[v][k];
             let n = ring.len();
-            if n < 2 {
-                continue;
-            }
             let area = signed_area(&f.pts[v][k]);
             if area.abs() < 1.0 {
                 continue;
             }
-            // The lower face itself, not the nesting's coarse polygon of it ([`fine_ring`]);
-            // a point on its outline is not inside.
-            let fine_v = fine_ring(ring, f.fitted);
             // The upper face across each edge, where that edge needs mending.
             let need: Vec<Option<usize>> = ring
                 .iter()
@@ -765,231 +1050,66 @@ pub(crate) fn underlap(f: &Faces, under: &dyn Fn(usize, usize) -> bool, delta: f
                         return None;
                     }
                     let u = *own.iter().find(|&&o| o != v)?;
-                    let zu = f.z.get(u).copied().flatten()?;
                     (f.upper_ok.get(u).copied().unwrap_or(false)
-                        && zu > zv
-                        && !under(v, u)
+                        && above(u)
+                        && !(f.under)(v, u)
                         && (f.contrast)(v, u) >= FAINT_SEAM)
                         .then_some(u)
                 })
                 .collect();
-            let starts: Vec<usize> = (0..n)
-                .filter(|&p| need[p].is_some() && need[(p + n - 1) % n] != need[p])
-                .collect();
-            for &s in &starts {
-                let Some(u) = need[s] else { continue };
-                let mut len = 1;
-                while len < n && need[(s + len) % n] == need[s] {
-                    len += 1;
-                }
+            let (looped, runs) = runs(&need);
+            if runs.is_empty() {
+                continue;
+            }
+            // Both faces themselves, not the nesting's coarse polygons of them ([`fine_ring`]);
+            // a point on its outline is not inside.
+            let fine_v = Rows::new(fine_ring(ring, f.fitted));
+            for (s, len, u) in runs {
                 let positions: Vec<usize> = (0..len).map(|i| (s + i) % n).collect();
                 let paths: Vec<FittedPath> = positions
                     .iter()
                     .map(|&p| oriented(f.fitted, ring[p]))
                     .collect();
-                if paths.iter().any(|p| p.segments.is_empty()) {
+                if paths.iter().any(|p| p.segments.is_empty())
+                    || looped && paths[0].start.dist(paths[n - 1].end()) > 1e-9
+                {
                     continue;
                 }
-                let inside_u =
-                    |q: Point| f.outer[u].iter().any(|&ko| point_in_ring(q, &f.pts[u][ko]));
-                let inside_v = |q: Point| {
-                    point_in_ring(q, &fine_v) && ring_distance(q, &fine_v) > 2.0 * FLAT_TOL
+                let cover = self.cover(u);
+                let inside_u = |q: Point| cover.iter().any(|r| r.inside(q));
+                let inside_v = |q: Point| fine_v.inside(q) && !fine_v.near(q, 2.0 * FLAT_TOL);
+                let most = match f.holes.get(u).is_none_or(Vec::is_empty) {
+                    true => delta,
+                    false => delta.min(SHORT),
                 };
-                // An arc's ends first move with the run; where that cannot be done
-                // safely anywhere in it, the run is tried again with them pinned.
-                for (d, arcs_move) in [
-                    (delta, true),
-                    (delta, false),
-                    (0.5 * delta, true),
-                    (0.5 * delta, false),
-                ] {
-                    let r = displace_run(&paths, area.signum(), d, &inside_u, &inside_v, arcs_move);
-                    if let Some(moved) = r {
-                        for (i, &p) in positions.iter().enumerate() {
-                            out.insert((v, ring[p].0), moved[i].clone());
-                        }
-                        break;
-                    }
+                let sgn = area.signum();
+                let moved = displace(&paths, looped, sgn, most, &inside_u, &inside_v);
+                for (&p, path) in positions.iter().zip(moved.into_iter().flatten()) {
+                    out.insert((v, ring[p].0), path);
                 }
             }
         }
+        out
     }
-    out
+}
+
+/// The runs of edges round a ring that have one upper face, each as where it starts, how many
+/// edges it has and that face; and whether the ring is one face all round, such as the outline
+/// of a shape around its inside, which is one run from its first edge.
+fn runs(need: &[Option<usize>]) -> (bool, Vec<(usize, usize, usize)>) {
+    let n = need.len();
+    let looped = need[0].is_some() && need.iter().all(|u| *u == need[0]);
+    let begins = |&s: &usize| match looped {
+        true => s == 0,
+        false => need[s] != need[(s + n - 1) % n],
+    };
+    let long = |s: usize| (1..n).take_while(|l| need[(s + l) % n] == need[s]).count() + 1;
+    let runs = (0..n)
+        .filter(begins)
+        .filter_map(|s| Some((s, long(s), need[s]?)))
+        .collect();
+    (looped, runs)
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn line_path(a: Point, b: Point) -> FittedPath {
-        FittedPath {
-            start: a,
-            segments: vec![Segment::Line(b)],
-            closed: false,
-        }
-    }
-
-    /// Two 40-pixel-tall rectangles side by side, the lower one on the left: its shared
-    /// edge moves right, into the upper one, tapering in from the two junctions.
-    #[test]
-    fn a_long_shared_edge_moves_into_the_upper_face_and_tapers_to_its_ends() {
-        // The left face walks its ring counter-clockwise in y-up terms, so the shared edge
-        // x = 4 runs upward from (4,0) to (4,40) with the face on its left.
-        let shared = line_path(Point::new(4.0, 0.0), Point::new(4.0, 40.0));
-        let inside_u = |q: Point| q.x > 4.0 && q.x < 8.0 && q.y > 0.0 && q.y < 40.0;
-        let inside_v = |q: Point| q.x > 0.0 && q.x < 4.0 && q.y > 0.0 && q.y < 40.0;
-        let moved = displace_run(&[shared], 1.0, 0.5, &inside_u, &inside_v, true).unwrap();
-        let ends: Vec<Point> = moved[0].segments.iter().map(|s| s.end()).collect();
-        assert_eq!(moved[0].start, Point::new(4.0, 0.0));
-        assert_eq!(ends.len(), 3, "{ends:?}");
-        assert!(ends[0].dist(Point::new(4.5, 6.0)) < 1e-9, "{ends:?}");
-        assert!(ends[1].dist(Point::new(4.5, 34.0)) < 1e-9, "{ends:?}");
-        assert!(ends[2].dist(Point::new(4.0, 40.0)) < 1e-9, "{ends:?}");
-    }
-
-    /// A face too thin to hide the reach is left alone.
-    #[test]
-    fn nothing_moves_under_a_face_too_thin_to_hide_it() {
-        let shared = line_path(Point::new(4.0, 0.0), Point::new(4.0, 40.0));
-        let inside_u = |q: Point| q.x > 4.0 && q.x < 4.6 && q.y > 0.0 && q.y < 40.0;
-        let inside_v = |q: Point| q.x > 0.0 && q.x < 4.0 && q.y > 0.0 && q.y < 40.0;
-        assert!(displace_run(&[shared], 1.0, 0.5, &inside_u, &inside_v, true).is_none());
-    }
-
-    /// An arc keeps its ends and bows out by the reach at its middle: still one arc, with
-    /// the same ends and a larger sagitta.
-    #[test]
-    fn an_arc_between_two_junctions_bows_into_the_upper_face() {
-        // Quarter circle of radius 10 about the origin from (10,0) to (0,10), sweep=true
-        // (increasing angle). The lower face is the disc, whose ring runs this way with
-        // positive signed area, so the upper face lies outside the circle.
-        let arc = FittedPath {
-            start: Point::new(10.0, 0.0),
-            segments: vec![Segment::Arc {
-                rx: 10.0,
-                ry: 10.0,
-                phi: 0.0,
-                large_arc: false,
-                sweep: true,
-                end: Point::new(0.0, 10.0),
-            }],
-            closed: false,
-        };
-        let inside_u = |q: Point| {
-            let r = q.x.hypot(q.y);
-            r > 10.0 && r < 20.0
-        };
-        let inside_v = |q: Point| q.x.hypot(q.y) < 10.0;
-        let moved = displace_run(&[arc], 1.0, 0.5, &inside_u, &inside_v, true).unwrap();
-        let segs = &moved[0].segments;
-        assert_eq!(segs.len(), 1, "{segs:?}");
-        assert!(matches!(segs[0], Segment::Arc { end, .. } if end == Point::new(0.0, 10.0)));
-        let (mid, _) = midpoint(Point::new(10.0, 0.0), &segs[0]).unwrap();
-        assert!((mid.x.hypot(mid.y) - 10.5).abs() < 1e-9, "{mid:?}");
-    }
-
-    /// Where an arc meets a line smoothly, their shared point moves with the run and the
-    /// arc becomes the concentric one through it. Pinning it -- which is what arcs used to
-    /// do -- left the reach tapering to nothing there, and on the Noto princess's hair that
-    /// stub of unmended edge was the one hairline the gradient faces still showed.
-    #[test]
-    fn a_smooth_join_with_an_arc_moves_with_the_run() {
-        // Quarter circle of radius 10 from (10,0) to (0,10), then the line tangent to it
-        // there, which runs in -x to (-30,10).
-        let run = FittedPath {
-            start: Point::new(10.0, 0.0),
-            segments: vec![
-                Segment::Arc {
-                    rx: 10.0,
-                    ry: 10.0,
-                    phi: 0.0,
-                    large_arc: false,
-                    sweep: true,
-                    end: Point::new(0.0, 10.0),
-                },
-                Segment::Line(Point::new(-30.0, 10.0)),
-            ],
-            closed: false,
-        };
-        // Lower face inside (the disc and the band under the line); upper face outside.
-        let inside_v = |q: Point| {
-            if q.x >= 0.0 {
-                q.x.hypot(q.y) < 10.0 && q.y > 0.0
-            } else {
-                q.x > -30.0 && q.y > 0.0 && q.y < 10.0
-            }
-        };
-        let inside_u = |q: Point| {
-            let outer = if q.x >= 0.0 {
-                q.x.hypot(q.y) < 20.0
-            } else {
-                q.x > -30.0 && q.y < 20.0
-            };
-            outer && !inside_v(q) && q.y > 0.0
-        };
-        let run_copy = run.clone();
-        let moved = displace_run(&[run], 1.0, 0.5, &inside_u, &inside_v, true).unwrap();
-        let segs = &moved[0].segments;
-        let Segment::Arc { rx, end, .. } = segs[0] else {
-            panic!("{segs:?}");
-        };
-        assert!((rx - 10.25).abs() < 1e-9, "{segs:?}");
-        assert!(end.dist(Point::new(0.0, 10.5)) < 1e-9, "{segs:?}");
-        // Pinned, the join stays where it was.
-        let pinned = displace_run(&[run_copy], 1.0, 0.5, &inside_u, &inside_v, false).unwrap();
-        assert_eq!(pinned[0].segments[0].end(), Point::new(0.0, 10.0));
-    }
-
-    /// A cubic pinned at both ends bows by moving its two inner control points: its middle
-    /// moves exactly the reach, its ends not at all, and it gains no numbers.
-    #[test]
-    fn a_cubic_between_two_junctions_bows_without_new_points() {
-        let a = Point::new(0.0, 0.0);
-        let seg = Segment::Cubic(
-            Point::new(10.0, 1.0),
-            Point::new(20.0, 1.0),
-            Point::new(30.0, 0.0),
-        );
-        // Lower face below (y < curve), walked left to right with it on the right: sgn -1.
-        let normal = |t: Point| scale(Point::new(t.y, -t.x), -1.0);
-        let b = bulge(a, &seg, 0.5, &normal).unwrap();
-        let (m0, _) = midpoint(a, &seg).unwrap();
-        let (m1, _) = midpoint(a, &b).unwrap();
-        assert!((m1.y - m0.y - 0.5).abs() < 1e-9 && (m1.x - m0.x).abs() < 1e-9);
-        assert_eq!(b.end(), Point::new(30.0, 0.0));
-    }
-
-    /// The lower face's polygon follows a long, far-turning cubic to within `FLAT_TOL`, where
-    /// the nesting's four points per curve leave its middle half a pixel off.
-    #[test]
-    fn the_lower_face_is_flattened_close_to_its_curves() {
-        // The cubic of `noto-emoji/emoji_u1f3c4_1f3fe` between two extrema, closed by a line.
-        let a = Point::new(183.43, 207.42);
-        let cubic = Segment::Cubic(
-            Point::new(187.34, 194.13),
-            Point::new(198.76, 163.49),
-            Point::new(239.90, 163.49),
-        );
-        let path = FittedPath {
-            start: a,
-            segments: vec![cubic.clone(), Segment::Line(a)],
-            closed: true,
-        };
-        let fine = fine_ring(&[(0, false)], std::slice::from_ref(&path));
-        let mid = eval_segment(&cubic, a, 0.5);
-        assert!(
-            ring_distance(mid, &fine) <= FLAT_TOL,
-            "{}",
-            ring_distance(mid, &fine)
-        );
-        let coarse = crate::rings::ring_points(&vec![(0, false)], std::slice::from_ref(&path));
-        assert!(
-            ring_distance(mid, &coarse) > 0.3,
-            "{}",
-            ring_distance(mid, &coarse)
-        );
-        // A point on the outline is not inside it; one well inside is.
-        assert!(!(point_in_ring(mid, &fine) && ring_distance(mid, &fine) > 2.0 * FLAT_TOL));
-        assert!(point_in_ring(Point::new(200.0, 190.0), &fine));
-    }
-}
+mod tests;

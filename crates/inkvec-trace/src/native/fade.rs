@@ -16,6 +16,8 @@
 use crate::color::Palette;
 use crate::gradient;
 
+mod cut;
+
 /// A face whose opacity varies across it: a glow, a soft shadow, a vignette, a flame's
 /// halo. Written as one gradient carrying `stop-color` and `stop-opacity` at each stop.
 #[derive(Debug, Clone, PartialEq)]
@@ -29,26 +31,13 @@ pub struct Fade {
     pub alpha: gradient::FillModel,
 }
 
-/// A model's stops in order, `(offset, colour)`: one stop for a flat fill.
-pub(crate) fn model_stops(m: &gradient::FillModel) -> Vec<(f64, [f32; 3])> {
-    match m {
-        gradient::FillModel::Flat(c) => vec![(0.0, *c)],
-        gradient::FillModel::Linear { c0, c1, mids, .. }
-        | gradient::FillModel::Radial { c0, c1, mids, .. } => {
-            let mut v = vec![(0.0, *c0)];
-            v.extend(mids.iter().copied());
-            v.push((1.0, *c1));
-            v
-        }
-    }
-}
-
 /// `m` with its stop colours replaced, in order; offsets and geometry kept.
 ///
-/// `cols` must hold one colour per stop of `m` ([`model_stops`]); a shorter slice panics.
+/// `cols` must hold one colour per stop of `m` ([`gradient::FillModel::stops`]); a shorter slice panics.
 fn restop(m: &gradient::FillModel, cols: &[[f32; 3]]) -> gradient::FillModel {
     match m {
         gradient::FillModel::Flat(_) => gradient::FillModel::Flat(cols[0]),
+        gradient::FillModel::Glazed { base, .. } => restop(base, cols),
         gradient::FillModel::Linear { mids, .. } | gradient::FillModel::Radial { mids, .. } => {
             let k = mids.len();
             m.with_stops(
@@ -64,21 +53,19 @@ fn restop(m: &gradient::FillModel, cols: &[[f32; 3]]) -> gradient::FillModel {
 }
 
 impl Fade {
+    /// Colour and opacity at pixel `p` of an image `w` wide.
+    fn at(&self, p: usize, w: usize) -> ([f32; 3], f32) {
+        let (x, y) = ((p % w) as f64, (p / w) as f64);
+        (self.color.color_at(x, y), self.alpha.color_at(x, y)[0])
+    }
+
     /// The lowest opacity the profile reaches: at a fade's rim, where it meets the ground.
     ///
     /// The minimum over the opacity model's stops (channel 0 of each grey stop), capped at
     /// 1. Between stops the profile is linear, so the minimum is always at a stop.
     pub fn rim_alpha(&self) -> f32 {
         let stops = |m: &gradient::FillModel| -> Vec<f32> {
-            match m {
-                gradient::FillModel::Flat(c) => vec![c[0]],
-                gradient::FillModel::Linear { c0, c1, mids, .. }
-                | gradient::FillModel::Radial { c0, c1, mids, .. } => {
-                    let mut v = vec![c0[0], c1[0]];
-                    v.extend(mids.iter().map(|m| m.1[0]));
-                    v
-                }
-            }
+            m.stops().into_iter().map(|(_, c)| c[0]).collect()
         };
         stops(&self.alpha).into_iter().fold(1.0f32, f32::min)
     }
@@ -91,8 +78,8 @@ impl Fade {
     /// the true `s(t)·a(t) + 1 − a(t)` is quadratic in `t` and the linear stop-to-stop
     /// ramp is its chord.
     pub fn over_white(&self) -> gradient::FillModel {
-        let a_stops = model_stops(&self.alpha);
-        let c_stops = model_stops(&self.color);
+        let a_stops = self.alpha.stops();
+        let c_stops = self.color.stops();
         let cols: Vec<[f32; 3]> = a_stops
             .iter()
             .enumerate()
@@ -174,7 +161,7 @@ pub(super) fn fit_colour_stops(
     alpha: &[f32],
     w: usize,
 ) -> gradient::FillModel {
-    let offs: Vec<f64> = model_stops(alpha_model).iter().map(|s| s.0).collect();
+    let offs: Vec<f64> = alpha_model.stops().iter().map(|s| s.0).collect();
     let m = offs.len();
     let mut a = vec![vec![0.0f64; m]; m];
     let mut b = vec![[0.0f64; 3]; m];
@@ -275,8 +262,8 @@ pub(super) fn fade_chi2(
 /// and opacity). Radial: 3 for a circle or 5 for an ellipse (`aspect != 1`), plus the same
 /// stop count.
 pub(super) fn alpha_params(m: &gradient::FillModel) -> f64 {
-    match m {
-        gradient::FillModel::Flat(_) => 1.0,
+    match m.base() {
+        gradient::FillModel::Flat(_) | gradient::FillModel::Glazed { .. } => 1.0,
         gradient::FillModel::Linear { mids, .. } => 4.0 + 2.0 + 2.0 * mids.len() as f64,
         gradient::FillModel::Radial { aspect, mids, .. } => {
             let geom = if *aspect == 1.0 { 3.0 } else { 5.0 };
@@ -309,6 +296,7 @@ pub(super) fn fit_opacity(
         .into_iter()
         .filter(|f| match &f.model {
             gradient::FillModel::Flat(_) => true,
+            gradient::FillModel::Glazed { .. } => false,
             gradient::FillModel::Linear { interp, .. }
             | gradient::FillModel::Radial { interp, .. } => {
                 !flat_only && *interp == gradient::Interp::Srgb
@@ -376,6 +364,9 @@ pub(super) fn merge_fades(
         .max(label_ink.len())
         .max(pal.len());
     let ink_of = |l: usize, label_ink: &[usize]| label_ink.get(l).copied().unwrap_or(l);
+    let opacity = |l: usize, label_ink: &[usize]| {
+        (pal.alpha.get(ink_of(l, label_ink)).copied()).unwrap_or(1.0)
+    };
 
     let pm = straight_colour_sums(labels, rgb, alpha, w * h, n_labels);
 
@@ -387,8 +378,8 @@ pub(super) fn merge_fades(
     // pixels, opacity and colour both, so the fill it replaces does not matter.
     let wash: Vec<bool> = (0..n_labels)
         .map(|l| {
-            let a = pal.alpha.get(ink_of(l, label_ink)).copied().unwrap_or(1.0);
-            (0.05..OPAQUE_BAND).contains(&a) && straight_colour(&pm[l]).is_some()
+            (0.05..OPAQUE_BAND).contains(&opacity(l, label_ink))
+                && straight_colour(&pm[l]).is_some()
         })
         .collect();
     if !wash.iter().any(|&b| b) {
@@ -396,6 +387,9 @@ pub(super) fn merge_fades(
     }
 
     let (cluster, clusters) = wash_clusters(labels, &wash, w, h);
+    let mut clear: Vec<bool> = (labels.iter())
+        .map(|&l| opacity(l as usize, label_ink) < 0.05)
+        .collect();
 
     let grey: Vec<[f32; 3]> = alpha.iter().map(|&a| [a, a, a]).collect();
     let mut fade_of: Vec<Option<Fade>> = vec![None; n_labels];
@@ -411,21 +405,6 @@ pub(super) fn merge_fades(
         lambda,
         dbg,
     };
-    if dbg {
-        let translucent_gradient = (0..n_labels)
-            .filter(|&l| {
-                let a = pal.alpha.get(ink_of(l, label_ink)).copied().unwrap_or(1.0);
-                (0.05..OPAQUE_BAND).contains(&a)
-                    && fills_by_label.get(l).is_some_and(|f| f.model.is_gradient())
-            })
-            .count();
-        eprintln!(
-            "  fades: {} washes, {} translucent labels with a colour gradient, {} clusters",
-            wash.iter().filter(|&&b| b).count(),
-            translucent_gradient,
-            clusters.len()
-        );
-    }
     for (cid, px) in clusters.iter().enumerate() {
         let mut bands: Vec<u16> = px.iter().map(|&p| labels[p]).collect();
         bands.sort_unstable();
@@ -433,18 +412,39 @@ pub(super) fn merge_fades(
         // One band is enough: a single region whose opacity ramps is a fade on its own.
         if px.len() < 16 || next >= u16::MAX as usize {
             if dbg {
-                eprintln!(
-                    "  fade cluster {cid}: {} band(s), {} px -- too small",
-                    bands.len(),
-                    px.len()
-                );
+                eprintln!("  fade cluster {cid}: {} px -- too small", px.len());
             }
             continue;
         }
         let cid = cid as u32;
-        let Some((fade, union_chi2, union, n_stops)) =
-            fit.try_fade(cid, px, &cluster, &bands, labels, &pm)
-        else {
+        let one = fit.try_fade(cid, px, &cluster, &bands, labels, &pm);
+        // Several shapes, each with a fade of its own?
+        let area = with_holes(px, &clear, alpha, (w, h));
+        let whole = one.as_ref().map(|q| (&q.0, px.as_slice()));
+        if let Some(parts) = cut_area(&fit, &area, labels, &pm, whole) {
+            for (paint, px) in parts {
+                if next >= u16::MAX as usize {
+                    break;
+                }
+                let (ink, model) = paint_of(&paint, &px, labels, label_ink, pal);
+                pad_fills(fills_by_label, pal, next);
+                label_ink.extend(label_ink.len()..=next);
+                label_ink[next] = ink;
+                fills_by_label[next].model = model;
+                fade_of.resize(next + 1, None);
+                if let cut::Paint::Fade(fade) = paint {
+                    fade_of[next] = Some(fade);
+                }
+                for &p in &px {
+                    labels[p] = next as u16;
+                    // No longer there for the next area to take.
+                    clear[p] = false;
+                }
+                next += 1;
+            }
+            continue;
+        }
+        let Some((fade, union_chi2, union, n_stops)) = one else {
             continue;
         };
         let id = next;
@@ -462,14 +462,9 @@ pub(super) fn merge_fades(
             params: alpha_params(&fade.alpha) + 3.0 * n_stops,
             cost: union,
         };
-        if label_ink.len() <= id {
-            let len = label_ink.len();
-            label_ink.extend(len..=id);
-        }
+        label_ink.extend(label_ink.len()..=id);
         label_ink[id] = first_ink;
-        if fade_of.len() <= id {
-            fade_of.resize(id + 1, None);
-        }
+        fade_of.resize(id + 1, None);
         fade_of[id] = Some(fade);
     }
 
@@ -527,7 +522,7 @@ impl FadeFit<'_> {
             return None;
         }
         let color_model = fit_colour_stops(&alpha_model, px, rgb, alpha, w);
-        let n_stops = model_stops(&alpha_model).len() as f64;
+        let n_stops = alpha_model.stops().len() as f64;
         let union_chi2 = fade_chi2(px, rgb, alpha, sigma, |p| {
             let (x, y) = ((p % w) as f64, (p / w) as f64);
             (color_model.color_at(x, y), alpha_model.color_at(x, y)[0])
@@ -634,6 +629,114 @@ fn wash_clusters(labels: &[u16], wash: &[bool], w: usize, h: usize) -> (Vec<u32>
         clusters.push(px);
     }
     (cluster, clusters)
+}
+
+/// The palette's ink for the pixels `px` painted with `paint`, and their fill over white.
+fn paint_of(
+    paint: &cut::Paint,
+    px: &[usize],
+    labels: &[u16],
+    label_ink: &[usize],
+    pal: &Palette,
+) -> (usize, gradient::FillModel) {
+    let ink_at = |p: usize| {
+        let l = labels[p] as usize;
+        label_ink.get(l).copied().unwrap_or(l)
+    };
+    let opacity = |i: usize| pal.alpha.get(i).copied().unwrap_or(1.0);
+    match paint {
+        cut::Paint::Fade(fade) => (ink_at(px[0]), fade.over_white()),
+        // Of one opacity, so one of the palette's.
+        cut::Paint::Wash(s, a) => {
+            let off = |i: usize| (opacity(i) - a).abs();
+            let ink = (px.iter())
+                .map(|&p| ink_at(p))
+                .min_by(|&i, &j| off(i).total_cmp(&off(j)).then(i.cmp(&j)))
+                .unwrap_or(0);
+            let a = opacity(ink);
+            (ink, gradient::FillModel::Flat(s.map(|v| v * a + 1.0 - a)))
+        }
+    }
+}
+
+/// The see-through area `px` (ascending) and the pieces of the clear ground beside it, `clear` per
+/// pixel, that do not reach the picture's edge: a bubble's shading has faded to nothing there.
+/// One that is a gap instead has an edge around it, and is cut off again.
+///
+/// Of a small bubble the palette may call a part of the shading clear too, and the ring would have
+/// a gap: such a pixel is taken back if it holds half the opacity of one beside it, as one does
+/// that the shape covers by half.
+fn with_holes(px: &[usize], clear: &[bool], alpha: &[f32], (w, h): (usize, usize)) -> Vec<usize> {
+    let mut left = clear.to_vec();
+    px.iter().for_each(|&p| left[p] = false);
+    let mut out = px.to_vec();
+    let mut at = 0;
+    while at < out.len() {
+        for q in gradient::bands::recut::around(out[at], w, h) {
+            if left[q] && alpha[q] >= 0.05 && 2.0 * alpha[q] >= alpha[out[at]] {
+                left[q] = false;
+                out.push(q);
+            }
+        }
+        at += 1;
+    }
+    for beside in out.clone() {
+        for first in gradient::bands::recut::around(beside, w, h) {
+            if !std::mem::replace(&mut left[first], false) {
+                continue;
+            }
+            let (mut hole, mut at, mut inner) = (vec![first], 0, true);
+            while at < hole.len() {
+                let p = hole[at];
+                at += 1;
+                inner &= p % w > 0 && p % w + 1 < w && p >= w && p + w < w * h;
+                for q in gradient::bands::recut::around(p, w, h) {
+                    if std::mem::replace(&mut left[q], false) {
+                        hole.push(q);
+                    }
+                }
+            }
+            if inner {
+                out.extend(hole);
+            }
+        }
+    }
+    out.sort_unstable();
+    out
+}
+
+/// The see-through area `area` (ascending) as [`cut::cut`] paints it, if that costs less than
+/// its bands do, or the one fade found for all of it.
+fn cut_area(
+    fit: &FadeFit,
+    area: &[usize],
+    labels: &[u16],
+    pm: &[([f64; 3], f64)],
+    whole: Option<(&Fade, &[usize])>,
+) -> Option<Vec<(cut::Paint, Vec<usize>)>> {
+    let mut of: std::collections::BTreeMap<u16, Vec<usize>> = Default::default();
+    area.iter()
+        .for_each(|&p| of.entry(labels[p]).or_default().push(p));
+    let regions = of
+        .values()
+        .map(|px| cut::pieces(px, fit.w, fit.h).len())
+        .sum();
+    let bands: std::collections::BTreeMap<u16, ([f32; 3], f32)> = (of.iter())
+        .map(|(&l, px)| {
+            let mut a: Vec<f32> = px.iter().map(|&p| fit.alpha[p]).collect();
+            let mid = a.len() / 2;
+            let a = *a.select_nth_unstable_by(mid, |x, y| x.total_cmp(y)).1;
+            (l, (straight_colour(&pm[l as usize]).unwrap_or([1.0; 3]), a))
+        })
+        .collect();
+    let Some((fade, px)) = whole else {
+        return cut::cut(fit, area, |p| bands[&labels[p]], regions);
+    };
+    let old = |p: usize| match px.binary_search(&p) {
+        Ok(_) => fade.at(p, fit.w),
+        Err(_) => bands[&labels[p]],
+    };
+    cut::cut(fit, area, old, 1)
 }
 
 /// The separate washes' cost for one cluster `px`: each band one opacity (its median

@@ -9,6 +9,7 @@
 *.gif binary
 *.ico binary
 *.onnx binary
+*.bin binary
 *.pt binary
 *.zip binary
 *.tar.gz binary

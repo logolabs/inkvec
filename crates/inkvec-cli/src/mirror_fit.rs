@@ -89,9 +89,8 @@ const SAME: f64 = 1e-6;
 const MIN_POINTS: usize = 4;
 
 /// Largest angle, in degrees, between a cubic's end tangent at an axis crossing and the
-/// axis normal for [`polish_joins`] to try making the join smooth. The fitter's own
-/// threshold for a smooth join (`G1_BREAK_DEGREES` in `inkvec_fit::multimodel`) is ten
-/// degrees; a turn larger than that at the axis is a corner the artist drew.
+/// axis normal for [`polish_joins`] to try making the join smooth. A larger turn at the axis
+/// is a corner the artist drew.
 const SNAP_DEGREES: f64 = 10.0;
 
 /// The exactly symmetric fit of `poly` under `mirrors` (the mirrors that carry this
@@ -162,16 +161,24 @@ fn fit_side(
         .collect();
     let mut part = fit(&half, &further, cfg, fit_plain).unwrap_or_else(|| fit_plain(&half));
     let (first, last) = (half.points[0], half.points[half.points.len() - 1]);
-    if part.segments.is_empty() || part.start.dist(first) > SAME || end_of(&part).dist(last) > SAME
-    {
-        return None;
-    }
     // The fitter works on a centred copy and translates back, which can move an end by a
     // rounding error; put the ends back exactly, so a crossing is exactly on the axis and
-    // its reflection is itself.
-    part.start = first;
+    // its reflection is itself. A fitter that knows better where the outline crosses the axis
+    // may have moved that end along it.
+    let back = |at: Point, end: Point, crossing: bool| {
+        if at.dist(end) <= SAME {
+            Some(end)
+        } else {
+            Some(onto_axis(at, m)).filter(|p| crossing && p.dist(at) <= SAME)
+        }
+    };
+    if part.segments.is_empty() {
+        return None;
+    }
+    part.start = back(part.start, first, poly.closed)?;
+    let to = back(end_of(&part), last, true)?;
     if let Some(s) = part.segments.last_mut() {
-        set_end(s, last);
+        set_end(s, to);
     }
     let path = assemble(&part, m, poly);
     Some(polish_joins(path, part, m, poly, cfg))
@@ -409,7 +416,9 @@ fn assemble(part: &FittedPath, m: Mirror, poly: &Polyline) -> FittedPath {
     segments.extend(back.segments);
     if !poly.closed {
         if let (Some(last), Some(&end)) = (segments.last_mut(), poly.points.last()) {
-            set_end(last, end);
+            if last.end().dist(end) <= SAME {
+                set_end(last, end);
+            }
         }
     }
     FittedPath {

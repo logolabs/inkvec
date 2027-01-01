@@ -1,0 +1,21 @@
+# Not a member of the workspace above: it pins the exact `resvg` that `resvg_py` 0.5.0 carries,
+# which the engine has no use for.
+[package]
+name = "inkvec-raster"
+version = "0.0.0"
+edition = "2021"
+publish = false
+license = "Apache-2.0"
+description = "Draws an SVG straight into the regression gate's memory"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+resvg = { version = "=0.48.1", default-features = false }
+
+[profile.release]
+codegen-units = 1
+lto = "thin"
+
+[workspace]

@@ -7,6 +7,8 @@
 //! ([`OVERSAMPLE_KEEP`], [`flat_error`]) took that file past its length budget; it is
 //! re-exported there.
 
+use crate::share;
+
 /// Mean absolute round-trip error, in 8-bit levels, above which a downsample has lost
 /// something.
 ///
@@ -52,6 +54,9 @@ const OVERSAMPLE_TOL: f64 = 3.0;
 /// margins above on both sides.
 const OVERSAMPLE_KEEP: f64 = 0.5;
 
+/// What one channel of one pixel takes [`flat_error`], ns.
+const CHANNEL_NS: u64 = 4;
+
 /// The mean absolute error of the best single colour for this image, in 8-bit levels: the
 /// per-channel median `m_c`, and `Σ_p Σ_c |rgb_p,c − m_c| · 255 / (3 · width · height)`.
 ///
@@ -63,17 +68,17 @@ const OVERSAMPLE_KEEP: f64 = 0.5;
 /// O(n) time (selection, not a sort) and 4n bytes of scratch per channel.
 fn flat_error(rgb: &[[f32; 3]], width: usize, height: usize) -> f64 {
     let n = width * height;
-    let mut err = 0.0f64;
-    let mut v: Vec<f32> = Vec::with_capacity(n);
-    for c in 0..3 {
-        v.clear();
-        v.extend(rgb[..n].iter().map(|p| p[c]));
+    // The channels are independent; their sums are added in channel order.
+    let channel = |c: usize| -> f64 {
+        let mut v: Vec<f32> = rgb[..n].iter().map(|p| p[c]).collect();
         let (_, med, _) = v.select_nth_unstable_by(n / 2, |a, b| a.total_cmp(b));
         let med = *med as f64;
-        err += rgb[..n]
-            .iter()
-            .map(|p| (p[c] as f64 - med).abs())
-            .sum::<f64>();
+        rgb[..n].iter().map(|p| (p[c] as f64 - med).abs()).sum()
+    };
+    let sums = share::map(3, n as u64 * CHANNEL_NS, channel);
+    let mut err = 0.0f64;
+    for s in sums {
+        err += s;
     }
     err * 255.0 / (n * 3) as f64
 }
@@ -127,26 +132,7 @@ pub fn oversample_factor(rgb: &[[f32; 3]], width: usize, height: usize) -> usize
             break;
         }
         // Box down, bilinear back, and compare against what we started with.
-        let mut small = vec![[0.0f32; 3]; sw * sh];
-        for y in 0..sh {
-            for x in 0..sw {
-                let mut acc = [0.0f64; 3];
-                for dy in 0..k {
-                    for dx in 0..k {
-                        let p = rgb[(y * k + dy) * width + (x * k + dx)];
-                        for c in 0..3 {
-                            acc[c] += p[c] as f64;
-                        }
-                    }
-                }
-                let n = (k * k) as f64;
-                small[y * sw + x] = [
-                    (acc[0] / n) as f32,
-                    (acc[1] / n) as f32,
-                    (acc[2] / n) as f32,
-                ];
-            }
-        }
+        let small = box_down(rgb, width, height, k);
         let err = round_trip_error(rgb, width, height, &small, k);
         if err >= OVERSAMPLE_TOL {
             break;
@@ -161,6 +147,40 @@ pub fn oversample_factor(rgb: &[[f32; 3]], width: usize, height: usize) -> usize
     best
 }
 
+/// The image averaged over `k x k` blocks, `width / k` by `height / k` of them (trailing
+/// columns and rows are dropped). A block reads its own pixels only, so the rows of blocks
+/// are shared between threads.
+fn box_down(rgb: &[[f32; 3]], width: usize, height: usize, k: usize) -> Vec<[f32; 3]> {
+    use rayon::prelude::*;
+    let (sw, sh) = (width / k, height / k);
+    let mut small = vec![[0.0f32; 3]; sw * sh];
+    let average = |(y, row): (usize, &mut [[f32; 3]])| {
+        for (x, out) in row.iter_mut().enumerate() {
+            let mut acc = [0.0f64; 3];
+            for dy in 0..k {
+                for dx in 0..k {
+                    let p = rgb[(y * k + dy) * width + (x * k + dx)];
+                    for c in 0..3 {
+                        acc[c] += p[c] as f64;
+                    }
+                }
+            }
+            let n = (k * k) as f64;
+            *out = [
+                (acc[0] / n) as f32,
+                (acc[1] / n) as f32,
+                (acc[2] / n) as f32,
+            ];
+        }
+    };
+    if share::worth(width * height, 2) {
+        small.par_chunks_mut(sw).enumerate().for_each(average);
+    } else {
+        small.chunks_mut(sw).enumerate().for_each(average);
+    }
+    small
+}
+
 /// One bilinear tap along an axis: the two neighbours and the weight of the second, for
 /// the pixel centre `x` of a full-size axis read from a small one of `sn` samples.
 #[inline]
@@ -170,14 +190,22 @@ fn tap(x: usize, k: usize, sn: usize) -> (usize, usize, f64) {
     (x0, (x0 + 1).min(sn - 1), f - x0 as f64)
 }
 
+/// What restoring one pixel takes, ns.
+const RESTORE_NS: u64 = 13;
+
+/// Pixels [`round_trip_error`] works out at a time when it shares them between threads: 6 MB
+/// of differences, and few enough stops for adding them up.
+const ERROR_PIXELS: usize = 1 << 18;
+
 /// [`oversample_factor`]'s round-trip error for block size `k`: `small` (the `k × k`
 /// box average, `width / k` by `height / k`) restored bilinearly to full size, its mean
 /// absolute difference from `rgb` in 8-bit levels.
 ///
 /// Each column's taps depend on its `x` alone and each row's on its `y` alone, so they
 /// are worked out once per column and once per row rather than once per pixel: the same
-/// expressions on the same values, so the same taps, and the sum runs over the pixels and
-/// channels in the order it always did.
+/// expressions on the same values, so the same taps. The differences are worked out
+/// [`ERROR_PIXELS`] at a time on every core and added up by one thread, over the pixels
+/// and channels in the order they always were, so the sum has the same bits.
 fn round_trip_error(
     rgb: &[[f32; 3]],
     width: usize,
@@ -185,19 +213,36 @@ fn round_trip_error(
     small: &[[f32; 3]],
     k: usize,
 ) -> f64 {
+    use rayon::prelude::*;
     let (sw, sh) = (width / k, height / k);
     let cols: Vec<(usize, usize, f64)> = (0..width).map(|x| tap(x, k, sw)).collect();
-    let mut err = 0.0f64;
-    for y in 0..height {
+    let restore = |y: usize, row: &mut [[f64; 3]]| {
         let (y0, y1, ty) = tap(y, k, sh);
-        for (x, &(x0, x1, tx)) in cols.iter().enumerate() {
+        for (x, (&(x0, x1, tx), out)) in cols.iter().zip(row).enumerate() {
             for c in 0..3 {
                 let a =
                     small[y0 * sw + x0][c] as f64 * (1.0 - tx) + small[y0 * sw + x1][c] as f64 * tx;
                 let b =
                     small[y1 * sw + x0][c] as f64 * (1.0 - tx) + small[y1 * sw + x1][c] as f64 * tx;
-                err += (a * (1.0 - ty) + b * ty - rgb[y * width + x][c] as f64).abs();
+                out[c] = (a * (1.0 - ty) + b * ty - rgb[y * width + x][c] as f64).abs();
             }
+        }
+    };
+    let block = (ERROR_PIXELS / width).clamp(1, height);
+    let shared = share::worth(block * width, RESTORE_NS);
+    let block = if shared { block } else { 1 };
+    let mut err = 0.0f64;
+    let mut diffs = vec![[0.0f64; 3]; block * width];
+    for first in (0..height).step_by(block) {
+        let rows = &mut diffs[..block.min(height - first) * width];
+        if shared {
+            let rows = rows.par_chunks_mut(width).enumerate();
+            rows.for_each(|(r, row)| restore(first + r, row));
+        } else {
+            restore(first, rows);
+        }
+        for d in rows.iter().flatten() {
+            err += d;
         }
     }
     err * 255.0 / (width * height * 3) as f64
@@ -319,5 +364,70 @@ mod tests {
         // Even count, two values: any point between the middle two gives the same sum.
         let half = [[0.0f32; 3], [0.0; 3], [1.0; 3], [1.0; 3]];
         assert!((flat_error(&half, 4, 1) - 255.0 / 2.0).abs() < 1e-9);
+    }
+
+    /// Averaged a row of blocks per thread, the small image is the one-row-at-a-time loop's,
+    /// bit for bit, also when the sides are not multiples of `k`.
+    #[test]
+    fn blocks_averaged_in_parallel_equal_the_loop() {
+        let (w, h) = (67usize, 61usize);
+        let img: Vec<[f32; 3]> = (0..w * h)
+            .map(|i| [7919, 104729, 1299709].map(|m| (i * m % 997) as f32 / 997.0))
+            .collect();
+        for k in [2usize, 4, 8] {
+            let (sw, sh) = (w / k, h / k);
+            let mut want = vec![[0.0f32; 3]; sw * sh];
+            for y in 0..sh {
+                for x in 0..sw {
+                    let mut acc = [0.0f64; 3];
+                    for dy in 0..k {
+                        for dx in 0..k {
+                            let p = img[(y * k + dy) * w + (x * k + dx)];
+                            for c in 0..3 {
+                                acc[c] += p[c] as f64;
+                            }
+                        }
+                    }
+                    want[y * sw + x] = acc.map(|a| (a / (k * k) as f64) as f32);
+                }
+            }
+            for threads in [1, 2, 16] {
+                let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build();
+                let got = pool
+                    .expect("a pool")
+                    .install(|| share::always(|| box_down(&img, w, h, k)));
+                let bits = |v: &[[f32; 3]]| -> Vec<[u32; 3]> {
+                    v.iter().map(|p| p.map(f32::to_bits)).collect()
+                };
+                assert_eq!(bits(&got), bits(&want), "k {k}, {threads} threads");
+            }
+        }
+    }
+
+    /// Measured a channel per thread, the flat error is that of the channels in turn, bit
+    /// for bit.
+    #[test]
+    fn flat_error_by_channel_in_parallel_equals_the_channels_in_turn() {
+        let img = disc_on_white(61, 17.3, 1.7);
+        let img: Vec<[f32; 3]> = (img.iter().enumerate())
+            .map(|(i, p)| [p[0], p[1] * 0.71, p[2] * (i % 97) as f32 / 97.0])
+            .collect();
+        let mut err = 0.0f64;
+        let mut v: Vec<f32> = Vec::new();
+        for c in 0..3 {
+            v.clear();
+            v.extend(img.iter().map(|p| p[c]));
+            let (_, med, _) = v.select_nth_unstable_by(img.len() / 2, |a, b| a.total_cmp(b));
+            let med = *med as f64;
+            err += img.iter().map(|p| (p[c] as f64 - med).abs()).sum::<f64>();
+        }
+        let want = err * 255.0 / (img.len() * 3) as f64;
+        for threads in [1, 2, 16] {
+            let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build();
+            let got = pool
+                .expect("a pool")
+                .install(|| share::always(|| flat_error(&img, 61, 61)));
+            assert_eq!(got.to_bits(), want.to_bits(), "{threads} threads");
+        }
     }
 }

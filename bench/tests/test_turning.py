@@ -36,6 +36,13 @@ class TurningTests(unittest.TestCase):
         arc = '<path d="M0,0 A50,50 0 0,1 10,0"/>'
         self.assertLess(turning(arc), 0.2)
 
+    def test_sheets_of_fill_in_a_clip_are_not_outlines(self):
+        sheet = '<rect x="-1.5" y="-1.5" width="66" height="66" fill="url(#g)"/>'
+        clipped = (f'<clipPath id="a-clip">{SQUARE}</clipPath>'
+                   f'<g id="a" clip-path="url(#a-clip)">{sheet}{sheet}</g>')
+        self.assertAlmostEqual(turning(clipped), turning(SQUARE))
+        self.assertNotAlmostEqual(turning(sheet + SQUARE), turning(SQUARE))
+
     def test_a_sawtooth_turns_more_than_the_straight_edge_it_follows(self):
         straight = '<path d="M0,0 L40,0"/>'
         saw = '<path d="M0,0 L5,1 L10,0 L15,1 L20,0 L25,1 L30,0 L35,1 L40,0"/>'

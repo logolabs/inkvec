@@ -13,17 +13,18 @@ Cholesky), `bvh.rs` (nearest-piece search), `grid.rs` (bucket grid and ray walks
 (merges, the splits run backwards). The decision and the SVG elements:
 `crates/inkvec-cli/src/ribbons.rs`.
 **Entry points:** `ribbon::fit_face()` (`crates/inkvec-trace/src/ribbon.rs:327`), called per
-candidate face by `ribbons::choose()` (`crates/inkvec-cli/src/ribbons.rs:173`), which
-`ribbons::stage()` (`crates/inkvec-cli/src/ribbons.rs:79`) runs unless
+candidate face by `ribbons::choose()` (`crates/inkvec-cli/src/ribbons.rs:175`), which
+`ribbons::stage()` (`crates/inkvec-cli/src/ribbons.rs:92`) runs unless
 `--no-detect-strokes` / `Options::detect_strokes = false` (`crates/inkvec-cli/src/args.rs:199`,
 `crates/inkvec/src/options.rs:112`) switches it off; for the benchmarks `INKVEC_RIBBONS=0`
 switches it off and `INKVEC_RIBBONS=1` on (`crates/inkvec-cli/src/ribbons.rs:70`).
 **Pipeline position:** Quality mode, colour output only (not `--mode fast`, not
 `--monochrome`): after every boundary is fitted, repaired and mirrored and every face's
-fill and transparency are settled, before the document is written
-(`crates/inkvec-cli/src/pipeline.rs:438`). The emitter drops the faces written as strokes
-from the fill tree and paints the strokes on top (`crates/inkvec-cli/src/emit.rs:181`,
-`write_ribbons`, `crates/inkvec-cli/src/emit.rs:1310`).
+fill and transparency are settled, before the document is written, beside the refit of the
+curves to the pixels ([chapter 16](16-refit.md)), whose result it does not read
+(`crates/inkvec-cli/src/pipeline.rs:433`). The emitter drops the faces written as strokes
+from the fill tree and paints the strokes on top (`crates/inkvec-cli/src/emit.rs:173`,
+`write_ribbons`, `crates/inkvec-cli/src/emit.rs:1415`).
 
 ## What problem this solves
 
@@ -37,6 +38,10 @@ the same currency the fitter uses — with a fidelity bound on top.
 
 ## The passes, for one face (`fit_face`, `ribbon.rs:327`)
 
+0. **Rings at rest** (`calm`, `ribbon.rs`). Which strokes there are is read from rings without the zigzag
+   that a codec leaves: each point goes towards its neighbours by at most twice what it is doubted
+   beyond 0.05 px. The one stroke of `lucide/omega` as a JPEG was read as five before. On a clean
+   picture no point is doubted that much, and the solve below always uses the points as measured.
 1. **Boundary and width by pairing** (`boundary.rs`). The face's rings after the boundary
    solve, with inward normals voted against the face mask. Every boundary point walks
    along its inward normal to the far side (`Boundary::across`, `boundary.rs:247`, a ray
@@ -78,7 +83,12 @@ the same currency the fitter uses — with a fidelity bound on top.
    every control point and the half-width against the boundary residual
    `r_p = (d(p, C) - h)/σ_p` (see the solve below), then up to `MAX_SPLITS` = 12
    (`refine.rs:858`) splits of the segment carrying the most residual, each kept only when
-   the description length falls.
+   the description length falls. Most readings lose, and fitting them well first took
+   half the time of the stroke stage on logos, so one boundary point in eight (`THIN`; from 384 points on) is asked
+   beforehand: if even those cannot be met within the decision's fidelity bound, meeting all of
+   them is hopeless and the reading ends there. A number then costs an eighth, too, so that it
+   buys the same. All 492 drawings compared (five icon families; 128 px, 512 px and JPEG) came
+   out byte for byte as before.
 7. **Merges** (`merge::merges`, `refine/merge.rs:91`). The splits run backwards: every
    joint of a centreline is offered the segments that could replace the two it joins
    (`joint`, `refine/merge.rs:362`) -- the line through their outer ends; an arc on
@@ -101,8 +111,10 @@ the same currency the fitter uses — with a fidelity bound on top.
 8. **Score and checks** (`score::score`, `score.rs:154`; `uncovered`, `ribbon.rs:432`;
    `refine::drawable`, `refine.rs:1182`): the chi-squared of the strokes' painted outline
    against every boundary point, the face's interior pixels checked as painted
-   (`MAX_UNCOVERED` = 0.2% of its pixels, `ribbon.rs:425`), and no cusp (no
-   micro-segment or hairpin under miter joins).
+   (`MAX_UNCOVERED` = 0.2% of its pixels, `ribbon.rs:425`), no cusp (no
+   micro-segment or hairpin under miter joins), and no miter tip more than `MAX_STRAY_TIP` =
+   1.5 px outside the face (`has_stray_tip`): the score measures from the boundary to the
+   paint, and a spike past the boundary is on no boundary point's way.
 
 Passes 3-8 run with round joins and round caps first; when the round fit leaves a point
 more than `MITER_TRIGGER` = 0.25 px out (`ribbon.rs:415`) the face is also read under miter
@@ -170,7 +182,9 @@ For each opaque, flat-filled, not transparent face of 16 px² to half the image:
 `k_stroke < k_vanish`, and `χ²_stroke - χ²_outline <= FIT_MARGIN_SD·sqrt(2N)` on its `N`
 boundary points, `FIT_MARGIN_SD` = 2 (`ribbons.rs:291`; `decide`, `ribbons.rs:257`): the
 strokes must fit as well as the outline within two standard deviations of a chi-squared
-statistic. Each centreline is its own element, as stroke icon sets draw them: a `<path>`, or
+statistic. A stroke must also be as wide as its face, to 15 % (`drop_scribbles`, `ribbons.rs:344`),
+unless another stroke of the picture has its width: a pen that is thin enough covers any shape by
+scribbling, and a nose became a W that way. Each centreline is its own element, as stroke icon sets draw them: a `<path>`, or
 a stroked `<circle>`/`<ellipse>`/`<rect>` for a centreline that is a whole primitive. One
 element carries `fill="none" stroke=… stroke-width=… stroke-linecap=… stroke-linejoin=…`
 itself; several go in one `<g>` that carries them (`element`, `ribbons.rs:500`). One path
@@ -178,14 +192,14 @@ per centreline rather than one compound path costs no numbers (a subpath's move-
 path's) and keeps a reader that walks a path's points as one line from reading the pen
 lifts between strokes as turns.
 
-**Faces that leave with it** (`absorbed_by`, `crates/inkvec-cli/src/ribbons.rs:430`). On an
+**Faces that leave with it** (`absorbed_by`, `crates/inkvec-cli/src/ribbons.rs:432`). On an
 opaque page the inside of a stroked ring is a face of its own, painted the page's colour on
 top of the ring's filled disc. Once the ring is a stroke, that face paints what already
 shows: the face the ring sits in is painted across all of its area underneath. So a child
 the candidate alone encloses, painted exactly the colour of the face the candidate sits in
 (flat, opaque, the same `#rrggbb`), leaves with it, and its outline counts in `k_vanish`.
 The emitter drops it only where its nearest painted ancestor after the drop still has its
-colour and nothing is punched out of it (`crates/inkvec-cli/src/emit.rs:188`). Lucide
+colour and nothing is punched out of it (`crates/inkvec-cli/src/emit.rs:180`). Lucide
 `closed-caption` on white: a black rounded rectangle under a white one (12 parameters)
 becomes one stroked rectangle (7), as the artist drew it.
 
@@ -202,6 +216,7 @@ becomes one stroked rectangle (7), as the artist drew it.
 | `MITER_TRIGGER` | 0.25 px | `ribbon.rs:415` | round fits of round art sit at 0.05-0.3 px |
 | `BUTT_TRIGGER` | 0.1 w | `ribbon.rs:411` | a butt end fitted round misses by up to 0.2 w |
 | `MAX_UNCOVERED` | 0.002 | `ribbon.rs:425` | a blob read as a ring of stroke paints a hole |
+| `MAX_STRAY_TIP` | 1.5 px | `ribbon.rs:435` | a miter tip painted outside the face; 497 of 561 on 300 images are within it, the 49 past 2 px were not strokes |
 | `MAX_PRE_RMS` | 0.15 w | `ribbon.rs:460` | a blob read as a stroke starts a quarter of a width out |
 | `CHAIN_SAMPLES_PER_WIDTH` | 8 | `ribbon.rs:624` | 4 cost 5% more parameters at 512 px |
 | `COARSE_STRIDE`, `COARSE_DECLINE` | 8, 1.25 | `ribbon.rs:627`, `ribbon.rs:647` | calibrated on every reading (see the code) |
@@ -210,14 +225,18 @@ becomes one stroked rectangle (7), as the artist drew it.
 | `MAX_VARS` | 400 | `refine.rs:101` | |
 | `FLAT_TOL` | 0.02 px | `refine.rs:547` | chords stand in for segments only in the search |
 | `MAX_SPLITS`, `SCREEN_KAPPA` | 12, 0.25 | `refine.rs:858`, `refine.rs:872` | see `SCREEN_KAPPA`'s measurement |
+| `CLEAN`, `ROUNDS` | 0.05 px, 4 | `ribbon.rs` | `calm`: clean pictures are left as they are |
+| `THIN`, `THIN_LEAST` | 8, 48 | `refine.rs` | no drawing of 492 changes |
 | `ROW_CAP` | 20 | `refine/normal.rs:88` | half-width plus two segments' variables |
-| `MITER_MIN_SEG`, `MITER_MAX_TURN_COS` | 0.5 px, -0.866 | `refine.rs:1067`, `refine.rs:1070` | renderers draw short or hairpin miters otherwise |
+| `MITER_MIN_SEG`, `MITER_MAX_TURN_COS` | 0.5 px, -0.866 | `refine/drawable.rs` | renderers draw short or hairpin miters otherwise |
 | `MITER_LIMIT` | 4 | `join.rs:39` | SVG's default `stroke-miterlimit` |
 | `MAX_MERGE_TRIALS` | 12 | `refine/merge.rs:25` | merges solved per face; one kept unsolved is free |
 | `MERGE_SLACK` | 1 | `refine/merge.rs:33` | the local estimate may sit at twice the price saved; the solve buys back part |
 | `HALF_TURN_BAND_DEGREES` | 15° | `refine/merge.rs:44` | at 165° a radius rounded to 0.005 px moves the arc 0.04 px |
 | `MAX_SWEEP_DEGREES` | 350° | `refine/merge.rs:48` | closer to a full turn the centreline is a circle |
-| `FIT_MARGIN_SD` | 2 | `ribbons.rs:291` | the gear and `wxt` (see the code) |
+| `FIT_MARGIN_SD` | 2 | `ribbons.rs:386` | the gear and `wxt` (see the code) |
+| `WIDTH_OFF` | 0.15 | `ribbons.rs:336` | 1,434 of 1,456 strokes are within 0.09; scribbles are off by 0.20 to 0.64 |
+| `ONE_PEN` | 0.02 | `ribbons.rs:339` | two strokes of one pen |
 
 ## Measured (2026-10-04, switch on, judged as the gate judges)
 

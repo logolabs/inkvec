@@ -24,8 +24,6 @@ pub struct Settings {
     pub power: f64,
     /// Times each path is cut.
     pub passes: u32,
-    /// Subtracted from every x so the frame's left edge is x = 0.
-    pub x0: f64,
 }
 
 /// Largest sagitta written as a straight G1, millimetres.
@@ -45,9 +43,9 @@ fn shoelace(v: &[(Pt, f64)]) -> f64 {
         / 2.0
 }
 
-/// `X… Y…` for a point, shifted left by `x0`, to three decimals (a micrometre).
-fn xy(p: Pt, x0: f64) -> String {
-    format!("X{:.3} Y{:.3}", p[0] - x0, p[1])
+/// `X… Y…` for a point, to three decimals (a micrometre).
+fn xy(p: Pt) -> String {
+    format!("X{:.3} Y{:.3}", p[0], p[1])
 }
 
 /// The move from `a` to `b` along the edge `bulge` describes.
@@ -57,13 +55,13 @@ fn xy(p: Pt, x0: f64) -> String {
 /// centre given as the offset `I J` from the start, found as in [`crate::biarc`]:
 /// `θ = 4 atan β`, `r = L / (2 sin(θ/2))`, and the centre `r cos(θ/2)` to the left of the
 /// chord's midpoint.
-fn edge(a: Pt, b: Pt, bulge: f64, x0: f64) -> String {
+fn edge(a: Pt, b: Pt, bulge: f64) -> String {
     let (cx, cy) = (b[0] - a[0], b[1] - a[1]);
     let len = cx.det_hypot(cy);
     // An arc whose sagitta is below what the rounding can say is a line; sent as an arc,
     // its huge radius only invites the controller's radius check to disagree.
     if (bulge * len / 2.0).abs() < SAGITTA_AS_LINE_MM {
-        return format!("G1 {}", xy(b, x0));
+        return format!("G1 {}", xy(b));
     }
     let theta = 4.0 * bulge.det_atan();
     let r = len / (2.0 * (theta / 2.0).det_sin());
@@ -75,7 +73,7 @@ fn edge(a: Pt, b: Pt, bulge: f64, x0: f64) -> String {
     format!(
         "{} {} I{:.3} J{:.3}",
         if bulge > 0.0 { "G3" } else { "G2" },
-        xy(b, x0),
+        xy(b),
         centre[0] - a[0],
         centre[1] - a[1]
     )
@@ -104,19 +102,19 @@ pub fn write(cam: &[CamSheet], s: &Settings) -> String {
         closed.sort_by(|a, b| shoelace(a).total_cmp(&shoelace(b)));
         for _ in 0..s.passes.max(1) {
             for v in &closed {
-                line(&format!("G0 {}", xy(v[0].0, s.x0)));
+                line(&format!("G0 {}", xy(v[0].0)));
                 line(&format!("S{:.0}", s.power));
                 for (k, &(a, bulge)) in v.iter().enumerate() {
                     let b = v[(k + 1) % v.len()].0;
-                    line(&edge(a, b, bulge, s.x0));
+                    line(&edge(a, b, bulge));
                 }
                 line("S0");
             }
             for l in &sheet.open {
-                line(&format!("G0 {}", xy(l[0], s.x0)));
+                line(&format!("G0 {}", xy(l[0])));
                 line(&format!("S{:.0}", s.power));
                 for &p in &l[1..] {
-                    line(&format!("G1 {}", xy(p, s.x0)));
+                    line(&format!("G1 {}", xy(p)));
                 }
                 line("S0");
             }
@@ -141,14 +139,13 @@ mod tests {
                 [30.0 + 5.0 * t.cos(), 5.0 + 5.0 * t.sin()]
             })
             .collect()]];
-        let cam = dxf::cam_sheets(&[("Cut".into(), &disc)], &[], 0.05, 10.0);
+        let cam = dxf::cam_sheets(&[("Cut".into(), &disc)], &[], 0.05, [0.0, 10.0]);
         let g = write(
             &cam,
             &Settings {
                 feed_mm_min: 1200.0,
                 power: 800.0,
                 passes: 2,
-                x0: 0.0,
             },
         );
         let is_arc = |l: &&str| l.starts_with("G2 ") || l.starts_with("G3 ");

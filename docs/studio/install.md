@@ -32,13 +32,12 @@ its own way.
   will run.
 
 A short splash screen covers start-up, then the main window opens on the **Vectorize** tab with an
-empty stage: a drop area, **Open an image**, and four sample images to try.
+empty stage: a drop area, **Open an image**, a small picture beside its trace (move the pointer over it to
+slide between the two), and five sample images to try.
 
-![The empty Vectorize tab on first launch, with the introduction card and the samples](../../studio/public/guide/img/first-run.webp)
+![The empty Vectorize tab on first launch, with the drop area, a picture beside its trace, and the samples](../../studio/public/guide/img/first-run.webp)
 
-On the very first launch a card above the drop area explains what happens when an image is
-opened. **Got it** hides it for good. The next page, [Getting started](getting-started.md), goes
-through the same thing with a sample.
+The next page, [Getting started](getting-started.md), opens a sample and goes on from there.
 
 ## What the app sends over the network
 

@@ -4,9 +4,10 @@
 //! solutions, and exact values of the path evaluators.
 //!
 //! Reference values here are derived by hand from the objective `0.5·chi² + λ·params`
-//! plus the break terms (`λ·min(1, (angle/10°)²)`), not read back from the code.
+//! plus the break terms (`λ·min(1, (angle/3°)²)`), not read back from the code.
 
 use super::*;
+use crate::curves::PARAMS_ARC;
 
 const DEG: f64 = std::f64::consts::PI / 180.0;
 
@@ -82,7 +83,7 @@ fn open_l_is_two_lines_costing_exactly_five_lambda() {
     .concat();
     for lambda in [1.0, 3.5] {
         let poly = Polyline::with_uniform_sigma(pts.clone(), 0.05, false);
-        let fit = optimal_multimodel_impl(&poly, &cfg(lambda), &Limits::capped(usize::MAX), false);
+        let fit = optimal_multimodel_impl(&poly, &cfg(lambda), &Limits::capped(usize::MAX));
         assert_eq!(fit.vertices, vec![0, 10, 20]);
         assert_eq!(fit.kinds, vec![SegKind::Line, SegKind::Line]);
         assert!(
@@ -110,7 +111,7 @@ fn closed_square_is_four_lines_costing_exactly_twelve_lambda() {
         pts.extend_from_slice(&side[..12]);
     }
     let poly = Polyline::with_uniform_sigma(pts, 0.05, true);
-    let fit = optimal_multimodel_impl(&poly, &cfg(2.0), &Limits::capped(usize::MAX), false);
+    let fit = optimal_multimodel_impl(&poly, &cfg(2.0), &Limits::capped(usize::MAX));
     let mut corners: Vec<usize> = fit.vertices.clone();
     corners.sort_unstable();
     corners.dedup();
@@ -119,19 +120,22 @@ fn closed_square_is_four_lines_costing_exactly_twelve_lambda() {
     assert!(close(fit.cost, 24.0, 1e-9), "cost {}", fit.cost);
 }
 
-/// A quarter circle sampled exactly is one arc, priced at its five parameters and
-/// nothing else: the residual about the true circle is zero and an open run's ends are
+/// A quarter circle sampled exactly is one arc, priced as one and nothing else: the residual about the true circle is zero and an open run's ends are
 /// not joins, so no break is charged.
 #[test]
-fn open_quarter_circle_is_one_arc_costing_five_lambda() {
+fn open_quarter_circle_is_one_arc_and_costs_no_more() {
     let mut pts = vec![Point::new(0.0, 0.0)];
     pts.extend(arc_after(Point::new(0.0, 0.0), 0.0, 10.0, 90.0, 12));
     let poly = Polyline::with_uniform_sigma(pts, 0.02, false);
     let lambda = 2.0;
-    let fit = optimal_multimodel_impl(&poly, &cfg(lambda), &Limits::capped(usize::MAX), false);
+    let fit = optimal_multimodel_impl(&poly, &cfg(lambda), &Limits::capped(usize::MAX));
     assert_eq!(fit.vertices, vec![0, 12]);
     assert_eq!(fit.kinds, vec![SegKind::Arc]);
-    assert!(close(fit.cost, 5.0 * lambda, 1e-6), "cost {}", fit.cost);
+    assert!(
+        close(fit.cost, PARAMS_ARC * lambda, 1e-6),
+        "cost {}",
+        fit.cost
+    );
     match fit.path.segments[..] {
         [Segment::Arc {
             rx,
@@ -161,13 +165,14 @@ fn line_into_tangent_arc_breaks_at_the_tangent_point() {
     pts.extend(arc_after(Point::new(0.0, 0.0), 0.0, 10.0, 90.0, 16));
     let poly = Polyline::with_uniform_sigma(pts, 0.005, false);
     let lambda = 2.0;
-    let fit = optimal_multimodel_impl(&poly, &cfg(lambda), &Limits::capped(usize::MAX), false);
+    let fit = optimal_multimodel_impl(&poly, &cfg(lambda), &Limits::capped(usize::MAX));
     assert_eq!(fit.vertices, vec![0, 10, 26]);
     assert_eq!(fit.kinds, vec![SegKind::Line, SegKind::Arc]);
-    // 2λ + 5λ plus whatever the tangent estimator's small disagreement at a curvature
+    // The two prices plus whatever the tangent estimator's small disagreement at a curvature
     // jump charges; it is a small fraction of one corner.
+    let price = (PARAMS_LINE + PARAMS_ARC) * lambda;
     assert!(
-        fit.cost >= 7.0 * lambda - 1e-9 && fit.cost < 7.3 * lambda,
+        fit.cost >= price - 1e-9 && fit.cost < price + 0.3 * lambda,
         "cost {}",
         fit.cost
     );
@@ -243,7 +248,7 @@ fn closed_costs(pts: &[Point], sigma: f64, lambda: f64) -> (f64, f64) {
     let want = brute_force_closed(&poly, &c);
     assert!(want.is_finite(), "no finite segmentation");
     (
-        optimal_multimodel_impl(&poly, &c, &Limits::capped(usize::MAX), false).cost,
+        optimal_multimodel_impl(&poly, &c, &Limits::capped(usize::MAX)).cost,
         want,
     )
 }
@@ -324,13 +329,13 @@ fn above_the_point_cap_the_program_runs_on_the_decimated_grid() {
     let poly = Polyline::with_uniform_sigma(pts, 0.02, false);
     let lambda = 1.5;
     let fit = with_dp_max_points(16, || {
-        optimal_multimodel_impl(&poly, &cfg(lambda), &Limits::capped(usize::MAX), false)
+        optimal_multimodel_impl(&poly, &cfg(lambda), &Limits::capped(usize::MAX))
     });
     assert_eq!(fit.vertices, vec![0, 39]);
     assert_eq!(fit.kinds, vec![SegKind::Line]);
     assert!(close(fit.cost, 2.0 * lambda, 1e-9), "cost {}", fit.cost);
     // Without the cap the same input is not one free line: the off-axis points cost.
-    let full = optimal_multimodel_impl(&poly, &cfg(lambda), &Limits::capped(usize::MAX), false);
+    let full = optimal_multimodel_impl(&poly, &cfg(lambda), &Limits::capped(usize::MAX));
     assert!(full.cost > 2.0 * lambda + 0.1, "full cost {}", full.cost);
 }
 
@@ -343,7 +348,7 @@ fn a_span_cap_is_never_decimated() {
         .collect();
     let poly = Polyline::with_uniform_sigma(pts.clone(), 0.1, false);
     let fit = with_dp_max_points(16, || {
-        optimal_multimodel_impl(&poly, &cfg(1.0), &Limits::capped(1), false)
+        optimal_multimodel_impl(&poly, &cfg(1.0), &Limits::capped(1))
     });
     assert_eq!(fit.vertices, (0..40).collect::<Vec<_>>());
     assert_eq!(fit.path.segments.len(), 39);
@@ -433,9 +438,9 @@ fn forcing_nothing_is_the_capped_or_free_program() {
 
 // --- segment_cost_direct -----------------------------------------------------------
 
-/// Hand-priced spans: an exact line costs `2λ`; a join end whose polyline tangent is 5°
-/// off the chord adds `λ·(5/10)²`; a span out of range or of zero length is infinite,
-/// as is a cubic without an interior point; an exact circular arc costs `5λ`.
+/// Hand-priced spans: an exact line costs `2λ`; a join end whose polyline tangent is 1.5°
+/// off the chord adds `λ·(1.5/3)²`; a span out of range or of zero length is infinite,
+/// as is a cubic without an interior point; an exact circular arc costs its price.
 #[test]
 fn segment_cost_direct_prices_hand_built_spans() {
     let pts = run(Point::new(0.0, 0.0), Point::new(8.0, 0.0), 8);
@@ -443,7 +448,7 @@ fn segment_cost_direct_prices_hand_built_spans() {
     let lambda = 1.7;
     let c = cfg(lambda);
     let mut t = vec![(dir(0.0), dir(0.0)); 9];
-    t[2].1 = dir(5.0);
+    t[2].1 = dir(1.5);
     t[6].0 = dir(-10.0);
     let tan = tangents(t);
     let line = |i, j, joins| segment_cost_direct(&poly, &tan, i, j, SegKind::Line, &c, joins);
@@ -472,7 +477,7 @@ fn segment_cost_direct_prices_hand_built_spans() {
             .collect(),
     );
     let arc = segment_cost_direct(&apoly, &atan, 0, 8, SegKind::Arc, &c, true);
-    assert!(close(arc, 5.0 * lambda, 1e-6), "arc {arc}");
+    assert!(close(arc, PARAMS_ARC * lambda, 1e-6), "arc {arc}");
 }
 
 // --- polish_arms ---------------------------------------------------------------------

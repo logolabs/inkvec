@@ -76,10 +76,11 @@ pub struct Args {
     pub output: Option<PathBuf>,
     /// Chord tolerance, in standard deviations of the measurement uncertainty.
     pub tau: f64,
-    /// The positional precision, in pixels, that a coordinate is priced at: it sets the MDL
-    /// cost of one coordinate as `lambda = ln(extent / precision)` nats, with `extent` the
-    /// traced raster's longer side in px. It does not set the digits the emitter writes,
-    /// which are fixed at two decimals (`EMIT_DECIMALS`).
+    /// How far the drawing may stray from the measured edges for the sake of fewer numbers, in
+    /// pixels. At [`Args::PRECISION`], the default, as far as the measurements themselves are in
+    /// doubt; at half of it half as far, for more numbers; at twice, twice as far
+    /// (`units::leeway`). It does not set the digits the emitter writes, which are fixed at two
+    /// decimals (`EMIT_DECIMALS`).
     pub precision: f64,
     /// Discard features below this area, in px².
     pub min_area: f64,
@@ -122,7 +123,7 @@ pub struct Args {
     /// smaller.
     pub minify: bool,
     /// Post-fit passes that trade parameters for structure an artist can edit:
-    /// G1-smooth joins, axis-aligned and equal-length handles, aligned nodes, and
+    /// G1-smooth joins, axis-aligned and equal-length handles, and
     /// self-symmetric rings locked into exact mirrors. Fidelity stays within the
     /// same tolerance; only structure and parameters move.
     pub editability: bool,
@@ -148,15 +149,43 @@ pub struct Args {
     /// given.
     pub quiet: bool,
     /// Treat the intake as lossily compressed, so the palette's noise guard runs even
-    /// though the edges are sharp. `Auto` reads the container: JPEG and lossy WebP are
-    /// lossy, PNG/GIF/BMP/TIFF are not. Set it `On` for a PNG that was once a JPEG --
+    /// though the edges are sharp. `Auto` reads the container, JPEG and lossy WebP being
+    /// lossy, and asks the pixels whether they are noisy. Set it `On` for a PNG that was once a JPEG --
     /// a re-saved screenshot, an export from a chat app -- where the file no longer
     /// admits what was done to it.
     pub lossy: inkvec_sr::Mode,
+    /// How the JPEG being traced was made, read from the file by [`crate::resolve_lossy`]:
+    /// what its codec does to a drawing can then be undone (see [`crate::undo`]).
+    pub codec: Option<crate::undo::jpeg::Codec>,
+    /// Trace a resized picture or a JPEG with the marks that the resize or the codec left in
+    /// it, instead of undoing them first (see [`crate::undo`]).
+    pub no_undo: bool,
+    /// Ask the small network in `inkvec_subpixel` where inside a pixel each ink lies, when
+    /// shapes finer than a pixel are looked for.
+    pub subpixel_net: bool,
     /// Set by the restorer pre-pass, never on the command line: the raster being traced came
     /// out of the restorer, so the codec damage `lossy` stands for is gone (see
     /// `inkvec_trace::ColorOptions::restored`).
     pub restored: bool,
+    /// Set by [`crate::undo`], never on the command line: the marks of the JPEG codec were
+    /// taken out of the raster being traced (see `inkvec_trace::ColorOptions::undone`).
+    pub undone: bool,
+    /// Set by [`crate::undo`], never on the command line: how far off the colours of a picture
+    /// may still be that was a JPEG (see `inkvec_trace::ColorOptions::codec_noise`).
+    pub codec_noise: Option<std::sync::Arc<inkvec_trace::CodecNoise>>,
+    /// Set by [`crate::undo`], never on the command line: whether the pixels are what a renderer
+    /// makes, or were put back to that (see `inkvec_trace::ColorOptions::exact_pixels`).
+    pub exact_pixels: inkvec_trace::Exact,
+    /// Set by the intake, never on the command line: how many pixels of the raster, to a side,
+    /// one pixel of the drawing was spread over, in a picture that was enlarged and is traced as
+    /// it is. `precision` was multiplied by it.
+    pub enlarged: f64,
+    /// Set by the intake, never on the command line: what `lambda_scale` was multiplied by, how
+    /// many more pixels to a side the raster has than its drawing needs.
+    pub surplus: f64,
+    /// Set by [`crate::undo`], never on the command line: this trace is only to see what was
+    /// done to the picture, and the drawing it gives is not kept.
+    pub draft: bool,
     /// Whether to run the super-resolution pre-pass before tracing: never, always,
     /// or `Auto` to trace, measure the fit, and clean and retrace only if the trace
     /// disagrees with the input where it claims to be flat.
@@ -215,12 +244,11 @@ pub struct Args {
     /// plainer and cheaper, below it more detailed. 1.0 leaves every fit exactly as it is.
     pub lambda_scale: f64,
     /// What one Bézier segment costs the MDL objective, in parameters. A line costs two.
-    /// The default, 6, is why traced output is far less curved than hand-drawn artwork; a
-    /// lower price buys more curves and fewer straight segments, at some cost in file size.
-    /// `None` leaves the fit's own price (6, or `INKVEC_PARAMS_CUBIC`) exactly as it is.
+    /// A lower price buys more curves and fewer straight segments, a higher one the reverse.
+    /// `None` leaves the fit's own price, 3 ([`inkvec_fit::cost`] says why), exactly as it is.
     pub bezier_cost: Option<f64>,
     /// The turn at a join, in degrees, that is charged as a full corner. `None` leaves the
-    /// fit's own angle (10, or `INKVEC_G1_BREAK`) exactly as it is.
+    /// fit's own angle, 3, exactly as it is.
     pub corner_angle: Option<f64>,
     /// Detect and regularize repeating glyphs/shapes via affine moment normalization.
     pub harmonize: bool,
@@ -243,6 +271,9 @@ pub struct Args {
 }
 
 impl Args {
+    /// What `precision` is unless asked for, px.
+    pub const PRECISION: f64 = 0.1;
+
     /// The restorer pre-pass's mode: `restore` when it was given, else the mode's default,
     /// `Auto` in Quality mode when this build can restore (a network compiled in, or a
     /// `restore_command`) and `Off` otherwise. Fast and balanced keep `Off` unless asked: a
@@ -273,7 +304,7 @@ impl Default for Args {
             input: PathBuf::new(),
             output: None,
             tau: 2.0,
-            precision: 0.1,
+            precision: Self::PRECISION,
             min_area: 2.0,
             margin: 0.0,
             content_units: false,
@@ -299,7 +330,16 @@ impl Default for Args {
             merge_colors: Vec::new(),
             quiet: true,
             lossy: inkvec_sr::Mode::Auto,
+            codec: None,
+            no_undo: false,
+            subpixel_net: false,
             restored: false,
+            undone: false,
+            codec_noise: None,
+            exact_pixels: inkvec_trace::Exact::No,
+            enlarged: 1.0,
+            surplus: 1.0,
+            draft: false,
             sr: inkvec_sr::Mode::Off,
             sr_threshold: inkvec_sr::detect::DEGRADED_RESIDUAL,
             sr_scale: 2,
@@ -375,10 +415,13 @@ OPTIONS:
                                      Inputs over 1024 px on the longer side trace
                                      as fast, where the extra steps buy little.
                                      Ignores the same options as fast
-        --tau <f>           Chord tolerance in standard deviations   [default: 2.0]
-        --precision <f>     Sets the MDL cost of a coordinate: lambda = ln(extent/precision).
-                            It does not set the digits the emitter writes; output
-                            coordinates are fixed at 2 decimals        [default: 0.1]
+        --tau <f>           Chord tolerance in standard deviations, for outlines drawn
+                            through their points (INKVEC_AREAS=0)     [default: 2.0]
+        --precision <f>     How far the drawing may stray from the measured edges for the
+                            sake of fewer coordinates, in pixels. 0.1 is as far as the
+                            measurements are in doubt; 0.05 follows them twice as
+                            closely, 0.2 half as closely. It does not set the digits
+                            written; those are fixed at 2 decimals     [default: 0.1]
         --min-area <f>      Discard features below this area, in px^2  [default: 2.0]
         --margin <f>        Transparent margin around the output, as a fraction of the
                             larger side; the viewBox grows, the geometry does not move
@@ -437,6 +480,18 @@ OPTIONS:
                             thinnest strokes drop under 3 px -- and the SVG is still
                             written at the size that came in. Native renders, 2x upscales
                             and sharp art with a soft glow or shadow are never reduced
+        --no-undo           Trace a picture that was scaled down, or saved as a JPEG, as it
+                            arrived. By default (in quality mode) the marks that the
+                            scaling filter or the JPEG left beside the edges are taken out
+                            first: the picture is traced once, the trace goes through the
+                            same filter and codec, and what they add to it is subtracted.
+                            Pictures that nothing was done to are not touched. With this
+                            option no shapes finer than a pixel are looked for either (thin
+                            gaps and lines), because that takes pixels known to be untouched
+        --subpixel-net      Ask a small network (built in, 36 kB) on which side of a pixel
+                            each colour lies where shapes are finer than a pixel, such as
+                            the gaps between fingers. Off by default. How much of each
+                            colour a pixel holds stays what the picture shows
         --cutout            Carry the input's transparency into the output. A face the
                             source drew transparent becomes a hole in the faces above it
                             rather than a patch of white; one drawn at a single opacity
@@ -458,7 +513,7 @@ OPTIONS:
                             the same thing. Nothing is rounded and nothing moves -- the
                             same picture, pixel for pixel, about a third smaller
         --editability       Post-fit passes for artists: G1-smooth joins, axis-aligned
-                            and equal-length handles, aligned nodes, and self-symmetric
+                            and equal-length handles, and self-symmetric
                             rings locked into exact mirrors. Every pass is guarded to the
                             same fidelity tolerance; parameters move so structure can too
         --content-units     Scale the fit tolerances (sigma, precision, lambda) with the
@@ -513,9 +568,9 @@ OPTIONS:
                             detailed one                              [default: 1.0]
         --bezier-cost <f>   What one Bézier segment costs the MDL objective, in parameters
                             (a line costs 2). Lower draws more curves and fewer straight
-                            segments, at some cost in file size. 2 to 12  [default: 6]
-        --corner-angle <f>  The turn at a join, in degrees, charged as a full corner.
-                            Higher keeps gentler bends smooth. 1 to 60    [default: 10]
+                            segments. 2 to 12                         [default: 3]
+        --corner-angle <f>  Corners that turn by less than this many degrees are drawn
+                            round wherever the picture allows it. 1 to 60 [default: 3]
         --no-harmonize      Disable repeating shape harmonization (on by default)
         --harmonize         Explicitly enable repeating shape harmonization
         --harmonize-threshold <f> Shape equivalence IoU threshold     [default: 0.92]
@@ -536,7 +591,8 @@ SUPER-RESOLUTION PRE-PASS:
     artist's to 6.8x. On CLEAN input it is three times worse than not using it,
     which is why `auto` measures before deciding.
 
-        --lossy <mode>      auto  read the container: JPEG/lossy WebP -> on (default)
+        --lossy <mode>      auto  on for a JPEG or lossy WebP, and for noise, which
+                                  is averaged away first (default)
                             on    the source was compressed, whatever the file says
                             off   trust the pixels
         --sr <mode>         off   never (default)
@@ -649,6 +705,8 @@ pub(crate) fn parse_args_from(mut it: impl Iterator<Item = String>) -> Result<Ar
             "--no-background" => a.no_background = true,
             "--no-unblock" => a.no_unblock = true,
             "--no-soft-intake" => a.no_soft_intake = true,
+            "--no-undo" => a.no_undo = true,
+            "--subpixel-net" => a.subpixel_net = true,
             "--simplify-faint" => a.simplify_faint = true,
             "--layers" => a.layers = true,
             "--cutout" => a.cutout = true,
@@ -678,8 +736,7 @@ pub(crate) fn parse_args_from(mut it: impl Iterator<Item = String>) -> Result<Ar
             "--bezier-cost" => a.bezier_cost = Some(parse_value(&mut it, "--bezier-cost")?),
             "--corner-angle" => a.corner_angle = Some(parse_value(&mut it, "--corner-angle")?),
             "--stroke-balance" => a.stroke_balance = parse_value(&mut it, "--stroke-balance")?,
-            "--harmonize" => a.harmonize = true,
-            "--no-harmonize" => a.harmonize = false,
+            "--harmonize" | "--no-harmonize" => a.harmonize = flag == "--harmonize",
             "--harmonize-threshold" => {
                 a.harmonize_threshold = parse_value(&mut it, "--harmonize-threshold")?
             }
@@ -980,6 +1037,7 @@ mod tests {
             --no-background \
             --no-unblock \
             --no-soft-intake \
+            --no-undo --subpixel-net \
             --simplify-faint \
             --layers \
             --minify \
@@ -1019,7 +1077,9 @@ mod tests {
         assert!(a.strict);
         assert_eq!(a.uncertainty, Some(PathBuf::from("unc.svg")));
         assert_eq!(a.uncertainty_k, 2.5);
-        assert!(a.no_background && a.no_unblock && a.no_soft_intake && a.simplify_faint);
+        assert!(a.no_background && a.no_unblock && a.no_soft_intake && a.no_undo);
+        assert!(a.subpixel_net);
+        assert!(a.simplify_faint && !a.undone);
         assert!(a.layers && a.minify && a.editability && a.bilevel);
         assert!(matches!(a.lossy, inkvec_sr::Mode::Auto));
         assert!(matches!(a.sr, inkvec_sr::Mode::Auto));

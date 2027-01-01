@@ -87,7 +87,7 @@ impl Mirror {
 
     /// The pixel that pixel `(x, y)` reflects to (possibly outside the image).
     #[inline]
-    fn pixel(self, x: i64, y: i64) -> (i64, i64) {
+    pub(crate) fn pixel(self, x: i64, y: i64) -> (i64, i64) {
         match self {
             Mirror::V(k) => (k - x, y),
             Mirror::H(k) => (x, k - y),
@@ -134,6 +134,7 @@ impl Pairing {
 }
 
 /// The mirrors a label map actually has, and how the boundaries pair off under them.
+#[derive(Default)]
 pub struct Symmetry {
     /// The mirrors found in the label map.
     pub mirrors: Vec<Mirror>,
@@ -183,7 +184,7 @@ impl Symmetry {
 ///
 /// Only the two centred mirrors, `V(w − 1)` and `H(h − 1)`, can hold (see below), and each
 /// is tested on every pixel. A pixel whose label has no ink entry compares as "no ink".
-fn mirrors_of(labels: &[u16], ink: &[usize], w: usize, h: usize) -> Vec<Mirror> {
+pub(crate) fn mirrors_of(labels: &[u16], ink: &[usize], w: usize, h: usize) -> Vec<Mirror> {
     let at = |x: i64, y: i64| -> Option<usize> {
         if x < 0 || y < 0 || x >= w as i64 || y >= h as i64 {
             return None;
@@ -234,8 +235,9 @@ fn mirrors_of(labels: &[u16], ink: &[usize], w: usize, h: usize) -> Vec<Mirror> 
 /// has no meaningful endpoints: the extractor starts its walk at whichever crack it reached
 /// first, and that choice is not mirror-equivariant. So a ring and its reflection agree only
 /// up to where the walk began and which way round it went, and the pairing has to recover
-/// both. This runs on the lattice points the extractor produced, where every coordinate is
-/// an exact half-integer, so the comparison is exact and needs no tolerance.
+/// both. On the lattice points the extractor produced every coordinate is an exact
+/// half-integer and the tolerance never matters; on the outlines of [`crate::fine`], which are
+/// symmetric by construction, it covers the last bits of their arithmetic.
 ///
 /// For each edge, its points are reflected and looked for among the edges of the same
 /// length and openness: for a closed edge at every rotation of the candidate whose point
@@ -244,8 +246,9 @@ fn mirrors_of(labels: &[u16], ink: &[usize], w: usize, h: usize) -> Vec<Mirror> 
 /// an empty one) finds no partner, since a mirror that pairs only some boundaries is not
 /// acted on.
 fn pair_edges(map: &PlanarMap, m: Mirror) -> Option<Vec<Option<Pairing>>> {
-    // Exact key for a lattice point: coordinates are half-integers, so doubling is integral.
-    let key = |p: Point| -> (i64, i64) { ((p.x * 2.0).round() as i64, (p.y * 2.0).round() as i64) };
+    /// Points this close are one point, in pixels.
+    const ROUNDING: f64 = 1e-6;
+    let same = |a: Point, b: Point| (a.x - b.x).abs() < ROUNDING && (a.y - b.y).abs() < ROUNDING;
     // Every edge indexed by its first point and length, which is enough to shortlist.
     let mut by_len: HashMap<usize, Vec<usize>> = HashMap::new();
     for (k, e) in map.edges.iter().enumerate() {
@@ -257,7 +260,7 @@ fn pair_edges(map: &PlanarMap, m: Mirror) -> Option<Vec<Option<Pairing>>> {
         if n == 0 {
             return None;
         }
-        let refl: Vec<(i64, i64)> = e.points.iter().map(|&p| key(m.point(p))).collect();
+        let refl: Vec<Point> = e.points.iter().map(|&p| m.point(p)).collect();
         let cands = by_len.get(&n)?;
         let mut found = None;
         'cand: for &c in cands {
@@ -265,16 +268,16 @@ fn pair_edges(map: &PlanarMap, m: Mirror) -> Option<Vec<Option<Pairing>>> {
             if q.closed != e.closed || q.points.len() != n {
                 continue;
             }
-            let qk: Vec<(i64, i64)> = q.points.iter().map(|&p| key(p)).collect();
+            let q = &q.points;
             // Where in `q` the reflected first point sits, and which way it then runs.
             let starts: Vec<usize> = if e.closed {
-                (0..n).filter(|&i| qk[i] == refl[0]).collect()
+                (0..n).filter(|&i| same(q[i], refl[0])).collect()
             } else {
                 // An open boundary can only meet its partner end to end.
                 [0, n - 1]
                     .iter()
                     .copied()
-                    .filter(|&i| qk[i] == refl[0])
+                    .filter(|&i| same(q[i], refl[0]))
                     .collect()
             };
             for s in starts {
@@ -297,7 +300,7 @@ fn pair_edges(map: &PlanarMap, m: Mirror) -> Option<Vec<Option<Pairing>>> {
                             continue;
                         }
                     }
-                    if (0..n).all(|i| qk[idx(i)] == refl[i]) {
+                    if (0..n).all(|i| same(q[idx(i)], refl[i])) {
                         found = Some(Pairing {
                             edge: c,
                             rev,
@@ -321,13 +324,8 @@ fn pair_edges(map: &PlanarMap, m: Mirror) -> Option<Vec<Option<Pairing>>> {
 pub fn detect(map: &PlanarMap, labels: &[u16], ink: &[usize]) -> Symmetry {
     let (w, h) = (map.width, map.height);
     if w == 0 || h == 0 || labels.len() < w * h {
-        return Symmetry {
-            mirrors: Vec::new(),
-            partner: Vec::new(),
-        };
+        return Symmetry::default();
     }
-    let mut mirrors = Vec::new();
-    let mut partner = Vec::new();
     let timing = inkvec_core::env::flag("INKVEC_TIMING");
     let t0 = inkvec_core::clock::Instant::now();
     let found = mirrors_of(labels, ink, w, h);
@@ -338,7 +336,14 @@ pub fn detect(map: &PlanarMap, labels: &[u16], ink: &[usize]) -> Symmetry {
             found.len()
         );
     }
-    for m in found {
+    pair(map, found)
+}
+
+/// How the boundaries of `map` pair off under `mirrors`, without those that leave one alone.
+pub(crate) fn pair(map: &PlanarMap, mirrors: Vec<Mirror>) -> Symmetry {
+    let timing = inkvec_core::env::flag("INKVEC_TIMING");
+    let mut sym = Symmetry::default();
+    for m in mirrors {
         let t1 = inkvec_core::clock::Instant::now();
         let p = pair_edges(map, m);
         if timing {
@@ -349,11 +354,11 @@ pub fn detect(map: &PlanarMap, labels: &[u16], ink: &[usize]) -> Symmetry {
             );
         }
         if let Some(p) = p {
-            mirrors.push(m);
-            partner.push(p);
+            sym.mirrors.push(m);
+            sym.partner.push(p);
         }
     }
-    Symmetry { mirrors, partner }
+    sym
 }
 
 /// The 90th percentile of the paired points' disagreement, in standard deviations, above

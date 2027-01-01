@@ -21,12 +21,12 @@ interface EngineSummary {
   n: number;
   de_mean: number;
   de_median: number;
-  dists: number;
-  dino: number;
+  dists: number | null;
+  dino: number | null;
   geometry_mean: number;
   geometry_median: number;
   coordinates: number;
-  seconds_median: number;
+  seconds_median: number | null;
 }
 
 interface CaseMetrics {
@@ -77,6 +77,9 @@ const SHORT: Record<string, string> = {
   "vtracer-1.0-default": "VTracer 1.0",
   "vtracer-default": "VTracer 0.6",
 };
+
+/** The release the new traces are compared with is listed as `inkvec-<version>`. */
+const short = (e: string) => SHORT[e] ?? e.replace(/^inkvec-/, "Inkvec ");
 
 type Layer = "fill" | "wire" | "anchor" | "handle";
 
@@ -139,7 +142,7 @@ export function showcaseScreen(close: () => void): HTMLElement {
 
 function content(d: ShowcaseData): HTMLElement {
   let cur = d.sets[0].cases[0];
-  let other = "vtracer-1.0-simplify";
+  let other = d.gallery_engines.find((e) => e !== "inkvec") ?? "inkvec";
   let layer: Layer = "fill";
   let token = 0;
 
@@ -185,14 +188,14 @@ function content(d: ShowcaseData): HTMLElement {
       chips,
       h("span.sc-legend.faint", null, h("i.sc-dot.a"), "anchor", h("i.sc-dot.hd"), "control point"),
       chip(`Inkvec dE00 ${us.de1024.toFixed(3)}`, true),
-      chip(`${SHORT[other]} dE00 ${them.de1024.toFixed(3)}`),
+      chip(`${short(other)} dE00 ${them.de1024.toFixed(3)}`),
       chip(`Inkvec ${us.paths} paths · ${us.coordinates} coordinates · ${kb(us.bytes)}`, true),
-      chip(`${SHORT[other]} ${them.paths} paths · ${them.coordinates} coordinates · ${kb(them.bytes)}`),
+      chip(`${short(other)} ${them.paths} paths · ${them.coordinates} coordinates · ${kb(them.bytes)}`),
       chip(`The artist's file: ${c.artist.paths} paths · ${c.artist.coordinates} coordinates`),
     );
     const body = await loadCase(c.key);
     if (mine !== token) return;
-    viewer.set(body.input, body.svg.inkvec, body.svg[other], "Inkvec", SHORT[other] ?? other);
+    viewer.set(body.input, body.svg.inkvec, body.svg[other], "Inkvec", short(other));
     viewer.layer(layer);
   };
 
@@ -249,7 +252,7 @@ function content(d: ShowcaseData): HTMLElement {
     "div.sc-tools",
     null,
     h("span.eyebrow", null, "Compare with"),
-    seg(others.map((e) => [e, SHORT[e] ?? e]), () => other, (k) => { other = k; void show(); }),
+    seg(others.map((e) => [e, short(e)]), () => other, (k) => { other = k; void show(); }),
     h("span.eyebrow", null, "Show"),
     seg(
       [["fill", "Fill"], ["wire", "Wireframe"], ["anchor", "Anchors"], ["handle", "Handles"]],
@@ -266,6 +269,8 @@ function content(d: ShowcaseData): HTMLElement {
   const wins = d.best_de_wins.inkvec ?? 0;
   const bwins = d.brands.best_de_wins.inkvec ?? 0;
   const cwins = d.corpus.best_de_wins.inkvec ?? 0;
+  const logos = d.brands.engines.find((e) => e.id === "inkvec");
+  const was = d.brands.engines.find((e) => e.id.startsWith("inkvec-"));
   return h(
     "div.sc-page",
     null,
@@ -287,7 +292,7 @@ function content(d: ShowcaseData): HTMLElement {
       h(
         "p.faint",
         null,
-        `${d.cases} benchmark cases (real icons, emoji, synthetic probes and real brand logos; selection fixed from the seed ${d.seed}), each rendered from its source SVG at ${d.size} px, traced by every engine from that raster and scored against the render: CIEDE2000 colour difference, DISTS and DINOv3 perceptual similarity, and geometry against the artist's own file (1.00× is exactly the artist's number of parameters). Inkvec had the lowest colour difference on ${wins} of ${d.cases}; in the other sets, on ${bwins} of ${d.brands.cases} brand logos and ${cwins} of ${d.corpus.cases} more icons and emoji.`,
+        `${d.cases} benchmark cases (real icons, emoji, synthetic probes and real brand logos; selection fixed from the seed ${d.seed}), each rendered from its source SVG at ${d.size} px, traced by every engine from that raster and scored against the render: CIEDE2000 colour difference, ${every(d.engines, (e) => e.dino) ? "DISTS and DINOv3 perceptual similarity, " : ""}and geometry against the artist's own file (1.00× is exactly the artist's number of parameters). Inkvec had the lowest colour difference on ${wins} of ${d.cases}; in the other sets, on ${bwins} of ${d.brands.cases} brand logos and ${cwins} of ${d.corpus.cases} more icons and emoji.`,
       ),
       ink
         ? h(
@@ -295,8 +300,14 @@ function content(d: ShowcaseData): HTMLElement {
             null,
             bignum("median colour difference", ink.de_median.toFixed(3), "dE00; under 1 is invisible"),
             bignum("geometry vs the artist", `${ink.geometry_mean.toFixed(2)}×`, `mean; median ${ink.geometry_median.toFixed(2)}×`),
-            bignum("DINOv3 similarity", ink.dino.toFixed(4), "1 is identical"),
-            bignum("seconds per case", ink.seconds_median.toFixed(2), "median, native command line"),
+            logos && was
+              ? bignum(
+                  `brand logos, against ${was.id.slice("inkvec-".length)}`,
+                  `${(was.de_mean / logos.de_mean).toFixed(1)}× closer`,
+                  `mean dE00 ${was.de_mean.toFixed(3)} then, ${logos.de_mean.toFixed(3)} now`,
+                )
+              : null,
+            bignum("lowest colour difference", `${wins + bwins + cwins} of ${d.cases + d.brands.cases + d.corpus.cases}`, "pictures, against Trazor and VTracer"),
           )
         : null,
       table(`${d.cases} benchmark cases, re-run at ${d.size} px`, d.engines),
@@ -305,7 +316,7 @@ function content(d: ShowcaseData): HTMLElement {
       h(
         "p.faint.sc-note",
         null,
-        `Means over the cases except seconds (median). Every case is rendered at ${d.size} px on white, traced by every engine from that raster and scored at 1024 px: the pictures and the tables are the same traces. Inkvec was traced by the build named above; the other engines have not changed. The benchmark of record is the ${d.date} run at 512 px (out/${d.run}/results.json, bench/crosscompare_competitors.py); these tables re-run its cases at ${d.size} px, where a logo's fine detail survives. The brand logos beyond the first twenty, and the third set, were picked by the seed ${d.pick_seed} alone (hash order, a quota per kind), not by how any engine traces them. Computed by tools/showcase_data.py. `,
+        `Means over the cases${every(d.engines, (e) => e.seconds_median) ? " except seconds (median)" : ""}. Every case is rendered at ${d.size} px on white, traced by every engine from that raster and scored at 1024 px: the pictures and the tables are the same traces. Inkvec was traced by the build named above; the other engines have not changed. The benchmark of record is the ${d.date} run at 512 px (out/${d.run}/results.json, bench/crosscompare_competitors.py); these tables re-run its cases at ${d.size} px, where a logo's fine detail survives. The brand logos beyond the first twenty, and the third set, were picked by the seed ${d.pick_seed} alone (hash order, a quota per kind), not by how any engine traces them. Computed by tools/showcase_data.py. `,
         h("a", { href: "#", onclick: (e: Event) => { e.preventDefault(); void openExternal("https://github.com/logolabs/inkvec#results"); } }, "Method and every case"),
       ),
       h(
@@ -318,16 +329,26 @@ function content(d: ShowcaseData): HTMLElement {
   );
 }
 
+const every = (rows: EngineSummary[], of: (e: EngineSummary) => number | null) => rows.every((e) => of(e) != null);
+
+/** The tables' columns. One is shown when every engine in the table has it. */
+const COLUMNS: [string, (e: EngineSummary) => number | null, (v: number) => string][] = [
+  ["mean dE00", (e) => e.de_mean, (v) => v.toFixed(3)],
+  ["median dE00", (e) => e.de_median, (v) => v.toFixed(3)],
+  ["DISTS", (e) => e.dists, (v) => v.toFixed(4)],
+  ["DINO", (e) => e.dino, (v) => v.toFixed(4)],
+  ["geometry", (e) => e.geometry_mean, (v) => `${v.toFixed(2)}×`],
+  ["coordinates", (e) => e.coordinates, (v) => Math.round(v).toString()],
+  ["seconds", (e) => e.seconds_median, (v) => v.toFixed(2)],
+];
+
 function table(caption: string, rows: EngineSummary[]): HTMLElement {
+  const columns = COLUMNS.filter(([, of]) => every(rows, of));
   return h(
     "table.sc-table",
     null,
     h("caption", null, caption),
-    h(
-      "thead",
-      null,
-      h("tr", null, ...["Engine", "mean dE00", "median dE00", "DISTS", "DINO", "geometry", "coordinates", "seconds"].map((t) => h("th", null, t))),
-    ),
+    h("thead", null, h("tr", null, h("th", null, "Engine"), ...columns.map(([name]) => h("th", null, name)))),
     h(
       "tbody",
       null,
@@ -336,13 +357,7 @@ function table(caption: string, rows: EngineSummary[]): HTMLElement {
           `tr${e.id === "inkvec" ? ".win" : ""}`,
           null,
           h("td", null, e.name),
-          h("td.num", null, e.de_mean.toFixed(3)),
-          h("td.num", null, e.de_median.toFixed(3)),
-          h("td.num", null, e.dists.toFixed(4)),
-          h("td.num", null, e.dino.toFixed(4)),
-          h("td.num", null, `${e.geometry_mean.toFixed(2)}×`),
-          h("td.num", null, Math.round(e.coordinates).toString()),
-          h("td.num", null, e.seconds_median.toFixed(2)),
+          ...columns.map(([, of, show]) => h("td.num", null, show(of(e) as number))),
         ),
       ),
     ),

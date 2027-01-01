@@ -10,8 +10,8 @@ use inkvec_core::progress;
 
 use crate::color::{self, Palette};
 use crate::{
-    absorb_blend_slivers, coverage, despeckle, diag, gradient, reassign_blend_pixels, regularize,
-    ColorOptions, Rgba, Stopwatch,
+    absorb_blend_slivers, coverage, despeckle, diag, gradient, native, reassign_blend_pixels,
+    regularize, ColorOptions, Rgba, Stopwatch,
 };
 
 /// The pixel noise `σ` the palette starts from, estimated on the luminance of `rgb`.
@@ -156,7 +156,8 @@ impl IntakeGates {
 }
 
 /// Stages 2 and 3 of the Quality pipeline: the MDL palette, then the nearest ink per
-/// pixel. Marks `palette` on `sw` and opens `labels`.
+/// pixel; and on a lossy intake what the codec left alone, whose colours the palette takes
+/// first ([`color::plateaus`]). Marks `palette` on `sw` and opens `labels`.
 pub(crate) fn quality_palette_and_labels(
     img: &Rgba,
     rgb: &[[f32; 3]],
@@ -164,7 +165,9 @@ pub(crate) fn quality_palette_and_labels(
     sigma_noise: f64,
     gates: &IntakeGates,
     sw: &mut Stopwatch,
-) -> (Palette, Vec<u16>) {
+) -> (Palette, Vec<u16>, Option<color::plateaus::Plateaus>) {
+    let lossy = opts.lossy_intake && !opts.restored;
+    let plateaus = lossy.then(|| color::plateaus::Plateaus::of(rgb, img.width, img.height));
     // The image's distinct colours, numbered once for the palette and the labels.
     let ids = color::distinct::ColourIds::of_rgb(rgb);
     let pal = color::extract_palette_mdl_ids(
@@ -180,42 +183,18 @@ pub(crate) fn quality_palette_and_labels(
             noise_sigmas: gates.noise_sigmas,
             same_ink_de00: gates.same_ink_de00,
         },
+        plateaus.as_ref().map_or(&[], |p| &p.colours),
     );
     sw.mark("palette");
     progress::note(|| format!("{} inks", pal.colors.len()));
     progress::begin("labels");
     let labels = color::label_image_ids(rgb, &ids, &pal);
     drop(ids);
-    (pal, labels)
-}
-
-/// The `INKVEC_LOSSY_REGULARIZE` experiment: re-label a lossy intake with
-/// `regularize::labels`. Returns the noise level the trace goes on with.
-pub(crate) fn lossy_regularize(
-    rgb: &[[f32; 3]],
-    labels: &mut [u16],
-    img: &Rgba,
-    pal: &Palette,
-    sigma_noise: f64,
-) -> f64 {
-    let mut sigma_noise = sigma_noise;
-    let sigma_lossy = sigma_noise.max(regularize::residual_sigma(
-        rgb, labels, img.width, img.height, pal,
-    ));
-    let changed = regularize::labels(rgb, labels, img.width, img.height, pal, sigma_lossy);
-    if !inkvec_core::env::flag("INKVEC_LOSSY_KEEP_NOISE") {
-        sigma_noise = sigma_lossy;
-    }
-    eprintln!(
-        "  lossy regularization: {changed} label updates, noise {:.2}/255",
-        sigma_lossy * 255.0
-    );
-    sigma_noise
+    (pal, labels, plateaus)
 }
 
 /// The noise level once there are labels to measure it against (raised, never lowered,
-/// and only on a soft intake), then in a `research` build the `INKVEC_INK_IDEA`
-/// experiment, which reads both levels. Returns the noise level the trace goes on with.
+/// and only on a soft intake). Returns the noise level the trace goes on with.
 pub(crate) fn settle_noise(
     rgb: &[[f32; 3]],
     labels: &mut [u16],
@@ -251,7 +230,7 @@ pub(crate) fn settle_noise(
     // signal and this is how we find out whether it can gate itself. Without the diagnostic,
     // a shut gate and a clean build read neither number, so neither is computed (on a 2048 px
     // render the two passes cost 50 ms), and the gated branch reuses this measurement.
-    let measure = soft_intake || diag::on() || cfg!(feature = "research");
+    let measure = soft_intake || diag::on();
     let measured_always = if measure {
         regularize::residual_sigma(rgb, labels, img.width, img.height, pal)
     } else {
@@ -287,36 +266,6 @@ pub(crate) fn settle_noise(
             );
             sigma_noise = measured;
         }
-    }
-
-    // EXPERIMENT: five ink-grouping rules (`ink_ideas`). Compiled only with the `research`
-    // feature, and inert even then unless INKVEC_INK_IDEA is set. Placed after the
-    // measured-sigma step so every rule sees the same labels and the same noise level the
-    // shipped trace goes on to use.
-    #[cfg(feature = "research")]
-    if let Some(idea) = inkvec_core::env::text("INKVEC_INK_IDEA") {
-        let distinct = |ls: &[u16]| ls.iter().collect::<std::collections::HashSet<_>>().len();
-        let inks_before = distinct(labels);
-        let t0 = std::time::Instant::now();
-        let changed = crate::ink_ideas::apply(
-            idea,
-            rgb,
-            labels,
-            pal,
-            &crate::ink_ideas::Ctx {
-                w: img.width,
-                h: img.height,
-                sigma: sigma_noise,
-                measured_sigma: measured_always,
-                edge_width: gates.edge_width,
-            },
-        );
-        crate::diag!(
-            "inks",
-            "idea={idea} relabelled={changed} inks={inks_before}->{} ms={}",
-            distinct(labels),
-            t0.elapsed().as_millis()
-        );
     }
     sigma_noise
 }
@@ -479,21 +428,7 @@ impl<'a> LabelStages<'a> {
     /// and every label gets its fitted fill. Returns `(fills_by_label, label_ink)`, both
     /// empty when `opts.gradients` is off.
     pub(crate) fn merge_bands(&self, labels: &mut [u16]) -> (Vec<gradient::FillFit>, Vec<usize>) {
-        let (img, opts) = (self.img, self.opts);
-        if opts.gradients {
-            gradient::merge_gradient_bands_with_ink(
-                labels,
-                self.rgb,
-                img.width,
-                img.height,
-                self.pal,
-                self.sigma_noise,
-                gradient::bic_lambda(img.width * img.height),
-                opts.deadline,
-            )
-        } else {
-            (Vec::new(), Vec::new())
-        }
+        self.merge_bands_guarded(labels, None)
     }
 
     /// [`Self::merge_bands`] with a veto on which palette entries may share a fill
@@ -515,6 +450,7 @@ impl<'a> LabelStages<'a> {
                 gradient::bic_lambda(img.width * img.height),
                 opts.deadline,
                 same_class,
+                opts.codec_noise.as_deref().is_some_and(|c| c.draft),
             )
         } else {
             (Vec::new(), Vec::new())
@@ -529,11 +465,10 @@ impl<'a> LabelStages<'a> {
         labels: &mut [u16],
         fills_by_label: &mut Vec<gradient::FillFit>,
         label_ink: &mut Vec<usize>,
-        detail_sigma: Option<f64>,
     ) -> Option<usize> {
         let (img, opts) = (self.img, self.opts);
         if opts.gradients && !inkvec_core::env::flag("INKVEC_NO_CARVE") {
-            Some(gradient::carve_residual_features_with_detail_noise(
+            Some(gradient::carve_residual_features(
                 labels,
                 self.rgb,
                 img.width,
@@ -544,7 +479,6 @@ impl<'a> LabelStages<'a> {
                 self.sigma_noise,
                 gradient::bic_lambda(img.width * img.height),
                 opts.min_region.max(2),
-                detail_sigma,
                 crate::codec_band(opts),
             ))
         } else {
@@ -597,6 +531,37 @@ pub(crate) fn fitted_residual(
         (chi2 / n as f64).sqrt() * sigma_noise * 255.0
     } else {
         0.0
+    }
+}
+
+/// The faces of a picture: which one every pixel belongs to, and each one's paint.
+pub(crate) struct Faces {
+    /// The face of every pixel, row by row.
+    pub(crate) labels: Vec<u16>,
+    /// Each face's fitted fill.
+    pub(crate) fill: Vec<gradient::FillFit>,
+    /// Each face's ink, by its place in the palette.
+    pub(crate) color: Vec<usize>,
+    /// Each face's opacity where it meets the ground, when transparency is traced.
+    pub(crate) alpha: Option<Vec<f32>>,
+    /// Each face's fade, where it has one; empty when transparency is not traced natively.
+    pub(crate) fade: Vec<Option<native::Fade>>,
+}
+
+impl Faces {
+    /// Faces of a picture whose transparency is not traced natively.
+    pub(crate) fn opaque(
+        labels: Vec<u16>,
+        fill: Vec<gradient::FillFit>,
+        color: Vec<usize>,
+    ) -> Self {
+        Self {
+            labels,
+            fill,
+            color,
+            alpha: None,
+            fade: Vec::new(),
+        }
     }
 }
 

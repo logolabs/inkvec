@@ -70,6 +70,10 @@ pub(super) const OFFSET_STEPS: usize = 1000;
 /// in 98.2 % and 94.4 %.
 const MM_ROUNDS: usize = 3;
 
+/// Knots whose sums of squares are this close, as a part of `Σw|y|²`, are told apart by the full
+/// solve. Rounding moves [`BinnedProfile::explained`] by far less.
+const NEAR_TIE: f64 = 1e-8;
+
 /// One bin's weighted moments: `Σw, Σwt, Σwt²`, `Σw·y` and `Σw·t·y` per channel, and
 /// `Σw·|y|²`, with the colour `y` centred on its weighted mean.
 type Moments = [f64; 10];
@@ -182,15 +186,56 @@ impl BinnedProfile {
         Some((sse, x[..nodes.len()].to_vec()))
     }
 
+    /// What the piece between grid positions `lo` and `hi` adds to the normal equations of
+    /// [`Self::solve_centered`]: to its two nodes' diagonals and to the entry that couples them,
+    /// and to its two nodes' right-hand sides.
+    #[inline(always)]
+    fn piece(&self, lo: usize, hi: usize) -> ([f64; 3], [[f64; 3]; 2]) {
+        let (p, q) = (&self.prefix[lo], &self.prefix[hi]);
+        let s: [f64; 9] = std::array::from_fn(|k| q[k] - p[k]);
+        let (ta, tb) = (tau(lo), tau(hi));
+        let r = 1.0 / (tb - ta);
+        let r2 = r * r;
+        (
+            [
+                (tb * tb * s[0] - 2.0 * tb * s[1] + s[2]) * r2,
+                (ta * ta * s[0] - 2.0 * ta * s[1] + s[2]) * r2,
+                ((ta + tb) * s[1] - ta * tb * s[0] - s[2]) * r2,
+            ],
+            [
+                std::array::from_fn(|k| (tb * s[3 + k] - s[6 + k]) * r),
+                std::array::from_fn(|k| (s[6 + k] - ta * s[3 + k]) * r),
+            ],
+        )
+    }
+
     /// The grid position in `lo ..= hi`, not already in `fixed`, whose knot added to `fixed`
     /// leaves the least weighted sum of squares, with that fit; the lowest position on a
     /// tie. `None` when every candidate is singular or none remains.
+    ///
+    /// The normal equations couple each node with the next one only. So every node but the new
+    /// one can be eliminated towards it from both ends, and the sum of squares read off what
+    /// each elimination explains ([`Self::explained`]), without solving for any colour. Only the
+    /// positions that come within rounding of the best ([`NEAR_TIE`]) are solved, in order and as
+    /// the sum of squares was always worked out, so the choice is that of solving them all.
     fn scan(&self, fixed: &[usize], lo: usize, hi: usize) -> Option<KnotFit> {
+        let explained: Vec<f64> = (lo..=hi)
+            .map(|j| {
+                if fixed.contains(&j) {
+                    f64::NEG_INFINITY
+                } else {
+                    self.explained(fixed, j)
+                }
+            })
+            .collect();
+        let most = explained.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        let near = most - NEAR_TIE * self.prefix[OFFSET_STEPS + 1][9];
         let mut best: Option<(f64, KnotFit)> = None;
         let len = fixed.len() + 3;
         let mut nodes = [0; MAX_NODES];
-        for j in lo..=hi {
-            if fixed.contains(&j) {
+        for (j, &e) in (lo..=hi).zip(&explained) {
+            // Not a number is no reason to skip one.
+            if e < near || fixed.contains(&j) {
                 continue;
             }
             nodes[0] = 0;
@@ -209,6 +254,37 @@ impl BinnedProfile {
             self.restore_mean(&mut fit.x[..len]);
             fit
         })
+    }
+
+    /// `Σ x·b` of the profile through `fixed` and `j`: what it takes off `Σw|y|²`.
+    fn explained(&self, fixed: &[usize], j: usize) -> f64 {
+        const RIDGE: f64 = 1e-9;
+        let square = |v: &[f64; 3]| v[0] * v[0] + v[1] * v[1] + v[2] * v[2];
+        // Each side: its nodes from the far end towards `j`, eliminated one after the other.
+        let side = |nodes: &mut dyn Iterator<Item = usize>, after: bool| {
+            let (mut diag, mut rhs, mut sum) = (RIDGE, [0.0; 3], 0.0);
+            let mut at = if after { OFFSET_STEPS + 1 } else { 0 };
+            for next in nodes.chain(std::iter::once(j)) {
+                let (d, b) = self.piece(at.min(next), at.max(next));
+                let (here, there) = if after { (1, 0) } else { (0, 1) };
+                diag += d[here];
+                (0..3).for_each(|k| rhs[k] += b[here][k]);
+                let r = 1.0 / diag;
+                sum += square(&rhs) * r;
+                let f = d[2] * r;
+                diag = d[there] - f * d[2];
+                rhs = std::array::from_fn(|k| b[there][k] - f * rhs[k]);
+                if next != j {
+                    diag += RIDGE;
+                }
+                at = next;
+            }
+            (diag, rhs, sum)
+        };
+        let (d0, b0, s0) = side(&mut fixed.iter().copied().filter(|&k| k < j), false);
+        let (d1, b1, s1) = side(&mut fixed.iter().rev().copied().filter(|&k| k > j), true);
+        let rhs = std::array::from_fn(|k| b0[k] + b1[k]);
+        s0 + s1 + square(&rhs) / (d0 + d1 + RIDGE)
     }
 }
 
@@ -432,6 +508,33 @@ mod tests {
                 at_scan <= brute.0 * (1.0 + 1e-9),
                 "scan {j} ({at_scan}) vs brute {brute:?}"
             );
+        }
+    }
+
+    /// The scan picks, bit for bit, what solving every position picks: with a knot fixed on
+    /// either side or none, and with stretches of the profile that hold no sample.
+    #[test]
+    fn the_scan_chooses_as_if_every_position_were_solved() {
+        let mut st = 77u64;
+        for case in 0..60 {
+            let (mut t, c, w) = problem(80 + 40 * (case % 5), 0.4, 0.3, &mut st);
+            if case % 3 == 0 {
+                (t.iter_mut()).for_each(|t| *t = if *t < 0.5 { 0.2 * *t } else { *t });
+            }
+            let prof = BinnedProfile::new(&t, &c, &w);
+            let fixed: &[usize] = [&[][..], &[250], &[700]][case % 3];
+            let mut want: Option<(f64, usize)> = None;
+            for j in (40..=960).filter(|j| !fixed.contains(j)) {
+                let mut nodes = [&[0, j, OFFSET_STEPS + 1], fixed].concat();
+                nodes.sort_unstable();
+                if let Some((sse, _)) = prof.solve_centered(&nodes) {
+                    if want.is_none_or(|w| sse < w.0) {
+                        want = Some((sse, j));
+                    }
+                }
+            }
+            let got = prof.scan(fixed, 40, 960).map(|f| f.j);
+            assert_eq!(got, want.map(|w| w.1), "case {case}");
         }
     }
 

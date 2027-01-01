@@ -366,3 +366,17 @@ fn test_scatter_vertex_and_parallel() {
     assert_eq!(grad[1].x, 0.0);
     assert_eq!(grad[1].y, 0.0);
 }
+
+/// The two shortcuts are the library's functions on every coordinate, halves and their
+/// neighbours included.
+#[test]
+fn whole_numbers_are_the_librarys() {
+    let halves = (-40..=40).map(|i| f64::from(i) * 0.5);
+    let spread = (0..20_000u32).map(|i| f64::from(i * 7919 % 20_011) * 0.997 - 9_975.0);
+    for v in halves.chain(spread) {
+        for v in [v.next_down(), v, v.next_up()] {
+            assert_eq!(ceil(v), v.ceil(), "{v:e}");
+            assert_eq!(nearest(v), v.round(), "{v:e}");
+        }
+    }
+}

@@ -9,6 +9,7 @@
 //! to a neighbour's ink), gradient band merging, residual carving and fade recovery, and, in
 //! `finish_color_trace_alpha`, the global boundary solve and order-first decoding.
 
+use crate::front_end::Faces;
 use crate::{coverage, gradient, ColorOptions, ColorTrace, Palette, Rgba, Stopwatch};
 
 /// Trace an image with transparency natively, the fast way: inks carry an opacity and the
@@ -129,7 +130,7 @@ fn trace(
                 "lossy intake: {halos} halo components and {specks} halo specks given back"
             );
         }
-        runs.merge_same_inks(&inks, lossy.then_some(crate::color::SOFT_SAME_INK_DE00));
+        runs.merge_same_inks(&inks, lossy.then_some(opts.colour_step));
     }
     sw.mark("slivers");
     inkvec_core::progress::begin("despeckle");
@@ -152,16 +153,10 @@ fn trace(
             &mut labels,
             &mut face_fill,
             &mut face_color,
+            !opts.lossy_intake,
         );
     }
     sw.mark("ramps");
-    let n_faces = face_color.len();
-    let face_alpha: Option<Vec<f32>> = native.map(|_| {
-        face_color
-            .iter()
-            .map(|&c| pal.alpha.get(c).copied().unwrap_or(1.0))
-            .collect()
-    });
     // No noise measurement: the fast fitter reads no per-point uncertainty, and the
     // refinement only needs a floor under its contrast test. For the same reason the strip
     // reading's side test is not scaled with noise here (`soft_intake` false): with only the
@@ -172,14 +167,10 @@ fn trace(
         opts,
         &rgb,
         pal,
-        labels,
-        face_fill,
-        face_color,
-        n_faces,
+        Faces::opaque(labels, face_fill, face_color),
         coverage::NOISE_FLOOR,
         false,
         &mut sw,
         native,
-        face_alpha,
     )
 }

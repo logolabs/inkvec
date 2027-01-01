@@ -1,7 +1,7 @@
 {
  "_note": "Per-icon regression-gate baseline written by bench/ci_gate.py. Recording a new one is a decision: say why in the commit that does it.",
  "format": 2,
- "scorer_version": 4,
+ "scorer_version": 5,
  "platform": "windows-x86_64",
  "_provenance": {
   "executable_sha256": "bae46560945809fc97777c1d3d63ec9b1668185c9870dc524e2ed7f5457c9174",

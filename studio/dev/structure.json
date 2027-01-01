@@ -1,74 +1,92 @@
 {
  "flat-logo:default": {
-  "nodes": 28,
-  "cubics": 0,
-  "handles": 0,
+  "nodes": 60,
+  "cubics": 6,
+  "handles": 12,
   "axisHandles": 0,
   "joins": 0,
   "smoothJoins": 0,
-  "alignedNodes": 22
+  "alignedNodes": 34
  },
  "flat-logo:edit": {
-  "nodes": 28,
-  "cubics": 0,
-  "handles": 0,
-  "axisHandles": 0,
-  "joins": 0,
-  "smoothJoins": 0,
-  "alignedNodes": 23
+  "nodes": 63,
+  "cubics": 14,
+  "handles": 28,
+  "axisHandles": 10,
+  "joins": 7,
+  "smoothJoins": 7,
+  "alignedNodes": 34
  },
  "crest-filigree:default": {
-  "nodes": 310,
-  "cubics": 48,
-  "handles": 96,
-  "axisHandles": 0,
-  "joins": 1,
-  "smoothJoins": 0,
-  "alignedNodes": 201
+  "nodes": 55,
+  "cubics": 13,
+  "handles": 26,
+  "axisHandles": 4,
+  "joins": 5,
+  "smoothJoins": 4,
+  "alignedNodes": 19
  },
  "crest-filigree:edit": {
-  "nodes": 325,
-  "cubics": 48,
-  "handles": 96,
+  "nodes": 56,
+  "cubics": 15,
+  "handles": 30,
   "axisHandles": 4,
-  "joins": 1,
-  "smoothJoins": 0,
-  "alignedNodes": 275
+  "joins": 7,
+  "smoothJoins": 7,
+  "alignedNodes": 32
  },
  "icon-64:default": {
-  "nodes": 22,
-  "cubics": 4,
-  "handles": 8,
+  "nodes": 32,
+  "cubics": 20,
+  "handles": 40,
   "axisHandles": 0,
-  "joins": 0,
-  "smoothJoins": 0,
-  "alignedNodes": 6
+  "joins": 14,
+  "smoothJoins": 1,
+  "alignedNodes": 22
  },
  "icon-64:edit": {
-  "nodes": 22,
-  "cubics": 4,
-  "handles": 8,
-  "axisHandles": 0,
-  "joins": 0,
-  "smoothJoins": 0,
-  "alignedNodes": 18
+  "nodes": 39,
+  "cubics": 22,
+  "handles": 39,
+  "axisHandles": 3,
+  "joins": 11,
+  "smoothJoins": 3,
+  "alignedNodes": 28
+ },
+ "worn-logo:default": {
+  "nodes": 208,
+  "cubics": 55,
+  "handles": 108,
+  "axisHandles": 19,
+  "joins": 21,
+  "smoothJoins": 14,
+  "alignedNodes": 130
+ },
+ "worn-logo:edit": {
+  "nodes": 270,
+  "cubics": 90,
+  "handles": 168,
+  "axisHandles": 45,
+  "joins": 34,
+  "smoothJoins": 23,
+  "alignedNodes": 167
  },
  "signature-bw:default": {
-  "nodes": 26,
-  "cubics": 7,
-  "handles": 14,
-  "axisHandles": 0,
-  "joins": 2,
-  "smoothJoins": 0,
-  "alignedNodes": 8
+  "nodes": 96,
+  "cubics": 88,
+  "handles": 176,
+  "axisHandles": 10,
+  "joins": 81,
+  "smoothJoins": 54,
+  "alignedNodes": 2
  },
  "signature-bw:edit": {
-  "nodes": 26,
-  "cubics": 7,
-  "handles": 14,
-  "axisHandles": 0,
-  "joins": 2,
-  "smoothJoins": 0,
-  "alignedNodes": 8
+  "nodes": 95,
+  "cubics": 85,
+  "handles": 167,
+  "axisHandles": 32,
+  "joins": 72,
+  "smoothJoins": 55,
+  "alignedNodes": 2
  }
 }

@@ -239,6 +239,8 @@ pub fn extract_palette(
     // The clear ground draws nothing, so it is found but not counted against the cap; once
     // the cap is full the scan goes on only to look for it.
     let clear = |c: &Ink2| c.alpha() <= CLEAR_INK_ALPHA;
+    // Refused as anti-aliasing, for the second look.
+    let refused = std::cell::RefCell::new(Vec::new());
     // Every gate of the shipped walk on one candidate: `Some(true)` accepts, `Some(false)`
     // refuses, `None` refuses a translucent candidate for having no interior.
     let gate = |c: Ink2, n: u32, colors: &[Ink2], nearest_px: &[f32]| -> Option<bool> {
@@ -268,7 +270,7 @@ pub fn extract_palette(
                 return Some(false);
             }
         }
-        if rare && !represented_per_pixel(&view, c, colors, nearest_px, sigma_noise) {
+        if rare && !represented_per_pixel(&view, c, colors, nearest_px, sigma_noise, false) {
             return Some(false);
         }
         let shape = BlendEvidence::measure(&view, c, colors, nearest_px, merge_distance, escaped)?;
@@ -276,10 +278,11 @@ pub fn extract_palette(
             print_candidate(c, n, claim, nearest, &shape);
         }
         // The escape rule (`crate::color::escape_needs_interior`), as the shipped walk.
-        Some(
-            !shape.is_coverage()
-                && !color::escape_needs_interior(escaped, shape.blend, shape.interior),
-        )
+        let thin = color::escape_needs_interior(escaped, shape.blend, shape.interior);
+        if shape.is_coverage() && !thin {
+            refused.borrow_mut().push(c);
+        }
+        Some(!shape.is_coverage() && !thin)
     };
     let lower = |nearest_px: &mut [f32], c: Ink2| {
         nearest_px
@@ -315,6 +318,24 @@ pub fn extract_palette(
         }
     }
     drop_twin_coverage(&mut colors, merge_distance, view.px.len(), gate, lower);
+    // The second look (`palette::Walk::look_again`).
+    let mut nearest_px = vec![f32::INFINITY; view.px.len()];
+    colors.iter().for_each(|&c| lower(&mut nearest_px, c));
+    for c in refused.take() {
+        let known = |c: Ink2| {
+            same_ink_as_accepted(c, &colors, same_ink_de00)
+                || colors.iter().any(|&p| p.dist(c) <= merge_distance)
+        };
+        let twin = palette::opaque_version(c).is_some_and(known);
+        if colors.len() < max_colors
+            && !known(c)
+            && !twin
+            && represented_per_pixel(&view, c, &colors, &nearest_px, sigma_noise, true)
+        {
+            lower(&mut nearest_px, c);
+            colors.push(c);
+        }
+    }
     if colors.is_empty() {
         colors.push(modes.first().map(|m| m.2).unwrap_or(Ink2::opaque(Oklab {
             l: 1.0,
@@ -402,13 +423,16 @@ fn drop_twin_coverage(
 
 /// Whether rare candidate `c` is represented (`color::represent`), per pixel, in six sRGB
 /// coordinates with the clear ground always among the inks; each neighbour's ink is the
-/// accepted ink nearest it by [`Ink2::dist`] (ties to the earlier one).
+/// accepted ink nearest it by [`Ink2::dist`] (ties to the earlier one). `again` asks as
+/// `palette::Walk::look_again` does: of pixels within 0.012 of `c`, for the six inks most frequent
+/// within three pixels, among those that are within 0.06 of theirs.
 fn represented_per_pixel(
     view: &PixelViews,
     c: Ink2,
     colors: &[Ink2],
     nearest_px: &[f32],
     sigma_noise: f64,
+    again: bool,
 ) -> bool {
     let six_inks: Vec<[f32; 6]> = colors.iter().map(|&k| six(k, false)).collect();
     let ink_of = |q: usize| {
@@ -419,17 +443,22 @@ fn represented_per_pixel(
                 best = Some((k, d));
             }
         }
-        best.map(|b| b.0)
+        best.filter(|b| !again || b.1 <= 0.06).map(|b| b.0)
     };
+    let least = if again { 0.012 } else { f32::INFINITY };
     let g = SECOND_GROUND;
     let votes = color::reference_tests::unexplained_per_pixel(
         (view.width, view.height, view.px.len(), view.stride_px),
-        |q| view.px[q].dist(c) < nearest_px[q],
+        |q| view.px[q].dist(c) < nearest_px[q].min(least),
         ink_of,
         |q| view.px6_srgb[q],
-        &six_inks,
-        Some([1.0, 1.0, 1.0, g, g, g]),
+        (&six_inks, Some([1.0, 1.0, 1.0, g, g, g])),
         color::represent::mixture_tolerance(sigma_noise),
+        if again {
+            (3, 6)
+        } else {
+            (1, color::represent::MIX_INKS)
+        },
     );
     color::represent::represented(votes, view.px.len().max(1) as f32)
 }
@@ -521,6 +550,7 @@ struct BlendEvidence {
     blend: bool,
     interior: f32,
     straddle: f32,
+    scattered: bool,
 }
 
 impl BlendEvidence {
@@ -599,10 +629,20 @@ impl BlendEvidence {
         } else {
             0.0
         };
+        let mut claimed: Vec<([f32; 6], u32)> = (0..view.px.len())
+            .step_by(view.stride_px.max(1))
+            .filter(|&i| view.px[i].dist(c) < nearest_px[i])
+            .map(|i| (view.px6_srgb[i], 1))
+            .collect();
+        let scattered = blend
+            && interior == 0.0
+            && straddle < BLEND_STRADDLE_FRACTION
+            && color::one_colour(&mut claimed) < color::ONE_COLOUR;
         Some(BlendEvidence {
             blend,
             interior,
             straddle,
+            scattered,
         })
     }
 
@@ -610,7 +650,7 @@ impl BlendEvidence {
     fn is_coverage(&self) -> bool {
         self.blend
             && self.interior < BLEND_INTERIOR_FRACTION
-            && self.straddle >= BLEND_STRADDLE_FRACTION
+            && (self.straddle >= BLEND_STRADDLE_FRACTION || self.scattered)
     }
 }
 

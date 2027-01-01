@@ -394,6 +394,20 @@ impl<'a> DistinctImage<'a> {
         interior as f32 / total as f32
     }
 
+    /// Whether the claimed pixels are of all sorts of colours, `value` of each colour
+    /// ([`super::ONE_COLOUR`]).
+    pub(crate) fn scattered<const N: usize>(
+        &self,
+        claim: &Claim,
+        value: impl Fn(usize) -> [f32; N],
+    ) -> bool {
+        let mut pixels: Vec<([f32; N], u32)> = (0..self.colours())
+            .filter(|&d| claim.claimed[d] && self.count[d] > 0)
+            .map(|d| (value(d), self.count[d]))
+            .collect();
+        super::one_colour(&mut pixels) < super::ONE_COLOUR
+    }
+
     /// The claimed visited pixels on the `width x height` grid, colour by colour (ascending
     /// id), each colour's pixels in raster order. Empty without a full grid.
     pub(crate) fn claimed_pixels<'s>(

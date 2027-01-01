@@ -109,11 +109,9 @@ use inkvec_core::math::DetMath;
 
 pub(crate) use crate::candidates::{
     best_cubic, bow_penalty, chi2_cubic, edge_terms, line_cost_terms, raw_moments_direct,
-    scatter_min_eigen, try_arc, try_ellipse, try_free_cubic, unit, CirclePrefix, Cubic,
+    scatter_min_eigen, try_arc, try_ellipse, unit, CirclePrefix, Cubic,
 };
-pub use crate::candidates::{
-    fit_cubic_moments, free_cubic_fit, params_cubic, MAX_ARM, MAX_RESIDUAL_SAMPLES,
-};
+pub use crate::candidates::{fit_cubic_moments, params_cubic, MAX_ARM, MAX_RESIDUAL_SAMPLES};
 use crate::curves::Segment;
 use crate::nearest::PathPieces;
 pub(crate) use crate::tangents::{arc_lengths, g1_break_radians, symmetric_tangent, turn_angle};
@@ -133,8 +131,15 @@ pub use limits::optimal_multimodel_forced;
 pub(crate) use limits::Limits;
 use scan::{SpanScorer, Table};
 
-/// Parameters a cubic adds to the document: two control points and an endpoint.
-pub const PARAMS_CUBIC: f64 = 6.0;
+/// What a cubic costs the fit, in parameters, where a line costs [`PARAMS_LINE`]: half the six
+/// numbers it is written with, because its control points are mostly predictable from its end
+/// ([`crate::cost`] says how that was counted).
+pub const PARAMS_CUBIC: f64 = 3.0;
+
+/// Degrees of turn up to which a join that a curve takes part in is offered as an exactly
+/// smooth one ([`join_target`]). Whether it becomes one is settled by the measured points, so
+/// this only bounds what is tried.
+const SMOOTH_TRIED_DEGREES: f64 = 45.0;
 
 /// `INKVEC_DPDBG`: print the dynamic program's decisions to stderr.
 pub fn dp_debug() -> bool {
@@ -156,6 +161,16 @@ const PRUNE_PATIENCE: usize = 8;
 /// to at most this many (see [`optimal_multimodel_capped_full`]). A 128px image never
 /// reaches it, so the benchmark at that size is untouched.
 const DP_MAX_POINTS: usize = 768;
+
+/// An outline of more than this many points is solved coarsely first (see [`solve_open`]).
+const COARSE_FROM: usize = 64;
+
+/// There, a piece may at first end at every so many points only.
+const COARSE: usize = 3;
+
+// So the fine pass offers every span of the coarse solution again: between the two ends of
+// one there are at most `2 · COARSE` others, too few to end the scan.
+const _: () = assert!(2 * COARSE < PRUNE_PATIENCE);
 
 /// [`DP_MAX_POINTS`], or the cap a caller set with [`with_dp_max_points`]. The program is
 /// O(n²) in its points and its early cut-off never fires on smooth, exact input, so a
@@ -212,10 +227,15 @@ pub fn optimal_multimodel(poly: &Polyline, cfg: &FitConfig) -> FittedPath {
     optimal_multimodel_full(poly, cfg).path
 }
 
-/// Baseline for transactional structural trials, without changing process-wide
-/// environment variables (boundary fitting is parallel).
-pub fn optimal_multimodel_without_structural(poly: &Polyline, cfg: &FitConfig) -> FittedPath {
-    optimal_multimodel_impl(poly, cfg, &Limits::capped(usize::MAX), false).path
+/// The dynamic program's own answer for an open stretch, without the passes that follow it in
+/// [`optimal_multimodel`] (merging, straightening, primitives): a proposal for a caller that
+/// moves the numbers itself and judges the result.
+pub fn draft(poly: &Polyline, cfg: &FitConfig) -> FittedPath {
+    let (centre, shifted) = centred(poly);
+    let tan = estimate_tangents(&shifted, cfg);
+    let (_, mut path) = solve_and_refine(&shifted, &tan, cfg, false, &Limits::capped(usize::MAX));
+    translate_path(&mut path, centre);
+    path
 }
 
 /// As [`optimal_multimodel`], but forbidding any single segment from spanning more than
@@ -243,42 +263,16 @@ pub fn optimal_multimodel_capped_full(
     cfg: &FitConfig,
     max_span: usize,
 ) -> MultimodelFit {
-    optimal_multimodel_impl(poly, cfg, &Limits::capped(max_span), research::structural())
-}
-
-/// The experimental post-fit passes, each off unless its variable is set in a `research`
-/// build (see `docs/internal/env-vars.md`). Without the feature the passes are not
-/// compiled and [`research::structural`] is a constant `false`.
-mod research {
-    /// `INKVEC_STRUCTURAL`: the structural simplifier (`crate::structural::simplify_with_poly`).
-    pub(super) fn structural() -> bool {
-        cfg!(feature = "research") && inkvec_core::env::flag("INKVEC_STRUCTURAL")
-    }
-    /// `INKVEC_AXIS`: `crate::merge::snap_axis_aligned`.
-    #[cfg(feature = "research")]
-    pub(super) fn axis() -> bool {
-        inkvec_core::env::flag("INKVEC_AXIS")
-    }
-    /// `INKVEC_G1`: `crate::merge::snap_smooth_joins`.
-    #[cfg(feature = "research")]
-    pub(super) fn g1() -> bool {
-        inkvec_core::env::flag("INKVEC_G1")
-    }
+    optimal_multimodel_impl(poly, cfg, &Limits::capped(max_span))
 }
 
 /// The body of every `optimal_multimodel*` entry point.
 ///
 /// `lim` says which spans may be used: a cap on how many measured points one segment may
 /// cover (`usize::MAX` for no cap; see [`optimal_multimodel_capped`]) and the vertices every
-/// solution must have (see [`optimal_multimodel_forced`]); `structural` switches on the
-/// research simplifier. Coordinates in and out are in the caller's px; the work is done on
-/// a centred copy. Fewer than two points give an empty path.
-fn optimal_multimodel_impl(
-    poly: &Polyline,
-    cfg: &FitConfig,
-    lim: &Limits,
-    structural: bool,
-) -> MultimodelFit {
+/// solution must have (see [`optimal_multimodel_forced`]). Coordinates in and out are in the
+/// caller's px; the work is done on a centred copy. Fewer than two points give an empty path.
+fn optimal_multimodel_impl(poly: &Polyline, cfg: &FitConfig, lim: &Limits) -> MultimodelFit {
     let n = poly.len();
     if n < 2 {
         return MultimodelFit {
@@ -303,7 +297,7 @@ fn optimal_multimodel_impl(
         1
     };
     if stride > 1 {
-        return solve_decimated(poly, cfg, lim, structural, stride);
+        return solve_decimated(poly, cfg, lim, stride);
     }
 
     let (centre, shifted) = centred(poly);
@@ -319,7 +313,7 @@ fn optimal_multimodel_impl(
             cost: sol.cost,
         }
     };
-    post_fit_passes(&mut fit, &shifted, cfg, lim, structural);
+    post_fit_passes(&mut fit, &shifted, cfg, lim);
     translate_path(&mut fit.path, centre);
     fit
 }
@@ -338,13 +332,7 @@ fn optimal_multimodel_impl(
 /// within each cell are preserved (`crate::decimate`): blindly keeping every stride-th
 /// sample clips exact corners and makes even a noiseless square require 6-8 segments
 /// instead of four.
-fn solve_decimated(
-    poly: &Polyline,
-    cfg: &FitConfig,
-    lim: &Limits,
-    structural: bool,
-    stride: usize,
-) -> MultimodelFit {
+fn solve_decimated(poly: &Polyline, cfg: &FitConfig, lim: &Limits, stride: usize) -> MultimodelFit {
     let keep = crate::decimate::indices(poly, stride, cfg);
     let w = (stride as f64).sqrt();
     let dec = Polyline {
@@ -352,7 +340,7 @@ fn solve_decimated(
         sigma: keep.iter().map(|&i| poly.sigma[i] / w).collect(),
         closed: poly.closed,
     };
-    let mut fit = optimal_multimodel_impl(&dec, cfg, lim, structural);
+    let mut fit = optimal_multimodel_impl(&dec, cfg, lim);
     for v in &mut fit.vertices {
         *v = keep[*v];
     }
@@ -397,8 +385,7 @@ fn centred(poly: &Polyline) -> (Vec2, Polyline) {
 /// G1 and the tangent it inherits at a corner is wrong. `crate::merge::merge_free_cubics`
 /// merges such runs into one cubic with free tangents wherever the same objective
 /// prefers it, and `crate::merge::sharpen_corners` repairs the opposite failure, a cubic
-/// through the anti-aliasing chamfer where two lines meet. Research builds may add axis
-/// snapping, G1 snapping and the structural simplifier, each behind its own variable.
+/// through the anti-aliasing chamfer where two lines meet.
 ///
 /// Not under a span cap ([`Limits`]). The cap exists for the self-intersection repair,
 /// which needs the constrained program's own answer: the merge re-joins short runs into
@@ -408,13 +395,7 @@ fn centred(poly: &Polyline) -> (Vec2, Polyline) {
 /// forced vertices and no cap (the repair's pinned refit) gets the merge and the sharpening,
 /// with the forced vertices kept: it has about as many segments as the original fit, not
 /// the hundreds a small cap produces, and keeping the pins keeps the crossing closed.
-fn post_fit_passes(
-    fit: &mut MultimodelFit,
-    shifted: &Polyline,
-    cfg: &FitConfig,
-    lim: &Limits,
-    structural: bool,
-) {
+fn post_fit_passes(fit: &mut MultimodelFit, shifted: &Polyline, cfg: &FitConfig, lim: &Limits) {
     if !lim.is_free() && lim.max_span == usize::MAX {
         // Pinned but not capped (the local crossing repair): the same passes, with the pins
         // kept, so the refit is as compact as the fit it replaces everywhere else.
@@ -433,27 +414,7 @@ fn post_fit_passes(
         // Nodes at the extrema, joins smooth, where the same objective prefers it. See
         // `crate::extrema`.
         crate::extrema::anchor_extrema(&mut fit.path, shifted, cfg, crate::extrema::FIT);
-        #[cfg(feature = "research")]
-        {
-            // A line the measurement cannot tell from axis-aligned has one degree of
-            // freedom, not two. See `crate::merge::snap_axis_aligned`.
-            if research::axis() {
-                crate::merge::snap_axis_aligned(&mut fit.path, shifted, &fit.vertices, cfg);
-            }
-            // A cubic that continues the one before it smoothly needs four numbers, not
-            // six. See `crate::merge::snap_smooth_joins`.
-            if research::g1() {
-                crate::merge::snap_smooth_joins(&mut fit.path, shifted, &fit.vertices, cfg);
-            }
-            // Structural MDL rate-distortion simplification across 4 primitives.
-            // Experimental: keep opt-in until acceptance uses calibrated image evidence.
-            if structural {
-                crate::structural::simplify_with_poly(&mut fit.path, shifted, &fit.vertices, cfg);
-            }
-        }
     }
-    #[cfg(not(feature = "research"))]
-    let _ = structural;
 }
 
 /// Add `centre` (px) back to every point of `path`, undoing [`centred`].
@@ -636,19 +597,21 @@ struct Solution {
 ///   is looking for the wrong thing.
 /// - **Coarsen where a break may fall.** Allowing breaks only on even indices — corners
 ///   and every local curvature maximum exempted — costs dE00 0.1497 -> 0.2207 at almost
-///   unchanged parameter count. Half the resolution, half again the error.
+///   unchanged parameter count. Half the resolution, half again the error. (As the last word.
+///   As the first it is another matter: see the end of this comment.)
 ///
 /// That last one is the finding. Placement matters to the point because these cubics are
 /// G1: the end tangent *directions* come from a per-vertex estimator and only the arm
-/// lengths are fitted (see [`try_free_cubic`]). Moving a break one point changes the model
+/// lengths are fitted. Moving a break one point changes the model
 /// the span is offered, not just the partition, and a wrong tangent is not something arm
 /// lengths can recover from. The program is searching every endpoint to compensate for a
 /// local model that is too rigid.
 ///
 /// So the way to make this cheap is not a better order estimator. It is a local model whose
-/// tangents do not have to be guessed — which is exactly the model `try_free_cubic`
-/// already implements and which is switched off because it fits correlated contour noise
-/// too faithfully. A noise model that knows the error along a boundary is correlated would
+/// tangents do not have to be guessed — a cubic with free end tangents, which was built and
+/// taken out again because it fits correlated contour noise too faithfully (dE00 -0.21 % and
+/// parameters -1.08 % on the 246-icon gate set, but turning +5.44 %, and no wobble penalty kept
+/// the saving without the turning). A noise model that knows the error along a boundary is correlated would
 /// buy both: a cubic that no longer needs the perfect endpoint, and then a coarse candidate
 /// grid that costs g-squared less to search.
 ///
@@ -676,6 +639,23 @@ struct Solution {
 /// constant. See [`crate::candidates::wobble_penalty_factor`]. The implementation is in
 /// this branch's history (commit 3f1abc0, reverted in e3746b0) if anyone wants to rerun
 /// it; nothing here suggests it is worth the two hundred lines.
+///
+/// # Coarse, then fine
+///
+/// Where a break falls matters to the point, but which breaks there are hardly depends on
+/// it. So in normal fitting an outline of more than [`COARSE_FROM`] points is solved twice:
+/// first with breaks at every [`COARSE`]rd point and at corners only ([`coarse`]), about a
+/// ninth of the spans, then with breaks at any point near one the first solution has
+/// ([`around`]). Both weigh every point. The second is never the costlier, since it may repeat
+/// the first. It need not be the optimum over all breaks: of 625 outlines of 59 icons 70 % got
+/// it and one in 200 cost more than three numbers too much, 0.7 % in all. Without the corners
+/// a square turned by 23 degrees came back with two of its corners cut by small curves, at
+/// more than twice the price of four lines. That is the first two steps of C. Raphael (2001), "Coarse-to-fine
+/// dynamic programming", *IEEE Transactions on Pattern Analysis and Machine Intelligence*
+/// 23(12):1379–1390, doi:10.1109/34.977562, who goes on until the optimum is certain.
+///
+/// Measured in Quality mode, whole traces on one thread: 14 % less time at 128 px, 24 % at
+/// 512 px, and drawings neither nearer to the artists' nor further on 291 icons.
 #[allow(clippy::too_many_arguments)]
 fn solve_open(
     pts: &[Point],
@@ -697,52 +677,64 @@ fn solve_open(
     if let Some((memo, cut)) = ellipses {
         scorer = scorer.sharing_ellipses(memo, cut);
     }
-    let tab = scorer.fill(lim, |live| {
-        if parallel {
-            scan::fork_width(live, threads)
-        } else {
-            1
-        }
-    });
+    let fill = |ends: &[usize]| {
+        scorer.fill(lim, ends, |live| {
+            if parallel {
+                scan::fork_width(live, threads)
+            } else {
+                1
+            }
+        })
+    };
+    let tab = if lim.is_free() && n > COARSE_FROM {
+        fill(&around(&fill(&coarse(tan, n)).vertices(), n))
+    } else {
+        fill(&(0..n).collect::<Vec<_>>())
+    };
+    let vertices = tab.vertices();
     let Table {
         best,
-        from,
         kind,
         arms,
         tans,
         arcs,
+        ..
     } = tab;
 
-    let mut vertices = Vec::new();
-    let mut kinds = Vec::new();
-    let mut seg_arms = Vec::new();
-    let mut seg_tans = Vec::new();
-    let mut seg_arcs = Vec::new();
-    let mut cur = n - 1;
-    while cur != usize::MAX {
-        vertices.push(cur);
-        if cur == 0 {
-            break;
-        }
-        kinds.push(kind[cur]);
-        seg_arms.push(arms[cur]);
-        seg_tans.push(tans[cur]);
-        seg_arcs.push(arcs[cur]);
-        cur = from[cur];
-    }
-    vertices.reverse();
-    kinds.reverse();
-    seg_arms.reverse();
-    seg_tans.reverse();
-    seg_arcs.reverse();
+    let ends = &vertices[1..];
     Solution {
-        vertices,
-        kinds,
-        arms: seg_arms,
-        tans: seg_tans,
-        arcs: seg_arcs,
+        kinds: ends.iter().map(|&j| kind[j]).collect(),
+        arms: ends.iter().map(|&j| arms[j]).collect(),
+        tans: ends.iter().map(|&j| tans[j]).collect(),
+        arcs: ends.iter().map(|&j| arcs[j]).collect(),
         cost: best[n - 1],
+        vertices,
     }
+}
+
+/// The breaks the first pass may use, of `n` points: every [`COARSE`]rd point, the last, and
+/// each point where the outline turns by a corner's angle or more and by more than next to it.
+fn coarse(tan: &Tangents, n: usize) -> Vec<usize> {
+    let turn = |k: usize| turn_angle(tan.incoming[k], tan.outgoing[k]);
+    let corner = |k: usize| {
+        let t = turn(k);
+        t >= g1_break_radians() && t >= turn(k - 1) && t >= turn(k + 1)
+    };
+    let may = |k: &usize| k.is_multiple_of(COARSE) || *k == n - 1 || corner(*k);
+    (0..n).filter(may).collect()
+}
+
+/// The breaks the second pass may use: every index below `n` within [`COARSE`] of one in `at`,
+/// and what lies between two such stretches where that is no more points. Ascending, as `at`.
+fn around(at: &[usize], n: usize) -> Vec<usize> {
+    let mut out: Vec<usize> = Vec::with_capacity(at.len() * (2 * COARSE + 1));
+    for &v in at {
+        let next = out.last().map_or(0, |&last| last + 1);
+        let near = v.saturating_sub(COARSE);
+        let from = if near <= next + COARSE { next } else { near };
+        out.extend(from..(v + COARSE + 1).min(n));
+    }
+    out
 }
 
 /// Cost of one candidate segment, computed without prefix sums.
@@ -802,24 +794,6 @@ pub fn segment_cost_direct(
                 return f64::INFINITY;
             }
             let s = arc_lengths(pts);
-            let free = try_free_cubic(
-                pts,
-                &poly.sigma,
-                &s,
-                i,
-                j,
-                tan.outgoing[i],
-                tan.incoming[j],
-                cfg.lambda,
-                true,
-            )
-            .map(|f| {
-                0.5 * f.chi2
-                    + cfg.lambda * params_cubic()
-                    + f.brk
-                    + cfg.lambda * crate::candidates::turn::over_turn_params(f.tans.0, f.tans.1)
-            })
-            .unwrap_or(f64::INFINITY);
             match best_cubic(
                 pts,
                 &poly.sigma,
@@ -848,10 +822,9 @@ pub fn segment_cost_direct(
                             tan.outgoing[i],
                             tan.incoming[j],
                         );
-                    (0.5 * chi2 + cfg.lambda * params_cubic() + wobble + turn).min(free)
+                    0.5 * chi2 + cfg.lambda * params_cubic() + wobble + turn
                 }
-                // No admissible G1 arms does not mean no admissible cubic.
-                None => free,
+                None => f64::INFINITY,
             }
         }
     }
@@ -947,7 +920,7 @@ pub(crate) fn polish_arms(
 /// 1. line–line corners move to the intersection of their fitted lines
 ///    ([`adjust_vertices_at`], as in [`crate::fit_path`]);
 /// 2. each cubic's arms are polished against the full residual ([`polish_arms`]);
-/// 3. at joins the program left smooth (break below [`G1_BREAK_DEGREES`]) the shared
+/// 3. at joins that turn by less than [`SMOOTH_TRIED_DEGREES`] the shared
 ///    tangent is re-estimated symmetrically, or set to the adjacent line's direction, so
 ///    the emitted path is exactly G1 there; accepted only when it does not cost more
 ///    residual than the break it removes.
@@ -1067,10 +1040,10 @@ impl SegState {
 
 /// Step 3 of [`refine`]: make the joins the program left smooth exactly G1.
 ///
-/// At every join whose turn is below the break angle ([`g1_break_radians`]) and that
-/// touches no arc, a shared direction is chosen ([`join_target`]) and the cubic(s) on
-/// either side are refitted to it (G1 arms by moments, then [`polish_arms`]). The change
-/// is kept when it does not cost more residual than the break it removes:
+/// At every join that turns by less than [`SMOOTH_TRIED_DEGREES`] and touches no arc, a
+/// shared direction is chosen ([`join_target`]) and the cubic(s) on either side are
+/// refitted to it (G1 arms by moments, then [`polish_arms`]). The change is kept when it
+/// does not cost more residual than the break it removes:
 /// `½·χ²_new ≤ ½·χ²_old + break_cost(old directions)`. Joins are visited in order, each
 /// seeing the previous ones' changes. `pos` are the vertex positions from step 1, which
 /// give a line its direction.
@@ -1162,8 +1135,8 @@ fn make_joins_smooth(
 /// The shared direction to give the join `k` between segments `a` and `b`, or `None` to
 /// leave it alone.
 ///
-/// Left alone: a turn at or above the break angle (a real corner), two lines (nothing to
-/// refit), and any join with an arc on either side — an arc's direction is its own: it is
+/// Left alone: a turn of [`SMOOTH_TRIED_DEGREES`] or more, two lines (nothing to refit),
+/// and any join with an arc on either side — an arc's direction is its own: it is
 /// the circle the points fit, and turning its end to meet a neighbour would move geometry
 /// the residual already settled. A line next to a cubic gives the cubic the line's
 /// direction. Two cubics take a symmetric tangent estimated at the vertex over at most
@@ -1182,7 +1155,7 @@ fn join_target(
     let kinds = &sol.kinds;
     let m = v.len();
     let angle = turn_angle(out_a, in_b);
-    if angle >= g1_break_radians() {
+    if angle >= g1_break_radians().max(SMOOTH_TRIED_DEGREES.to_radians()) {
         return None;
     }
     if matches!(kinds[a], SegKind::Arc) || matches!(kinds[b], SegKind::Arc) {

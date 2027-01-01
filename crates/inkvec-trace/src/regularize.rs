@@ -1,20 +1,14 @@
-//! Spatial label regularization for explicitly lossy rasters.
-//!
-//! Reduces the sum of colour residual and a boundary-length cost. Unlike an area
-//! cutoff, strong one-pixel features can pay for their boundaries and survive.
+//! How far a labelled picture's pixels sit from their inks: the noise the picture shows.
 //!
 //! # Where this sits
 //!
 //! Between labelling and the planar map, in the crate root's colour trace. Every pixel
 //! already carries the index of its nearest palette ink; this module measures how far
 //! the pixels sit from their inks ([`residual_sigma`], [`residual_incoherence`], which
-//! feed the noise estimate and its diagnostics on every trace) and, for explicitly lossy
-//! input in a research build, relabels pixels to trade colour error against boundary
-//! length ([`labels`], a Potts-model descent). Colours are sRGB `0..1`; label maps are
+//! feed the noise estimate and its diagnostics on every trace). Colours are sRGB `0..1`; label maps are
 //! row-major `u16` indices into the palette.
 
 use crate::color::Palette;
-use inkvec_core::math::DetMath;
 
 /// How much of the colour residual is INCOHERENT, in display levels: a codec-free damage signal.
 ///
@@ -210,244 +204,6 @@ pub fn residual_sigmas(
     (clamp(interior), clamp(edge))
 }
 
-/// Deterministic four-neighbour Potts descent. Every change strictly lowers energy.
-///
-/// Relabels `labels` (row-major `w x h`, indices into `pal`) in place to lower
-///
-/// ```text
-///     E(L) = Σ_i |I_i − c(L_i)|²  +  β · #{4-neighbour pairs i~j : L_i ≠ L_j}
-///     β    = 2σ² · ln(max(N, 3)),   N = w·h
-/// ```
-///
-/// where `I_i` is pixel `i`'s sRGB colour, `c(l)` ink `l`'s colour and `σ` the noise
-/// estimate in sRGB units. The data term is squared sRGB distance summed over channels;
-/// `β` prices one unit of boundary in the same units, scaled by the noise variance so a
-/// boundary costs the same number of noise units at any noise level, and growing slowly
-/// with the image.
-///
-/// Two stages, both greedy descents on `E` (so neither can raise it):
-///
-/// 1. [`pixel_descent`]: iterated conditional modes, one pixel at a time, each pixel
-///    trying only the labels of its 4-neighbours.
-/// 2. [`merge_components`]: whole 4-connected components relabelled at once, which is
-///    what removes a weak island whose pixels all agree with each other.
-///
-/// Returns the number of pixel label changes. Called only on explicitly lossy intake, in
-/// a research build (`INKVEC_LOSSY_REGULARIZE`), from the crate root.
-pub fn labels(
-    rgb: &[[f32; 3]],
-    labels: &mut [u16],
-    w: usize,
-    h: usize,
-    pal: &Palette,
-    sigma: f64,
-) -> usize {
-    if w == 0 || h == 0 {
-        return 0;
-    }
-    let penalty = (2.0 * sigma * sigma * ((w * h).max(3) as f64).det_ln()) as f32;
-    let mut changes = pixel_descent(rgb, labels, w, h, pal, penalty);
-    changes += merge_components(rgb, labels, w, h, pal, penalty);
-    changes
-}
-
-/// The in-image 4-neighbours of pixel `i = y·w + x`, in the order left, right, up, down,
-/// and how many there are.
-fn neighbours4(i: usize, x: usize, y: usize, w: usize, h: usize) -> ([usize; 4], usize) {
-    let mut neighbours = [i; 4];
-    let mut n = 0;
-    if x > 0 {
-        neighbours[n] = i - 1;
-        n += 1;
-    }
-    if x + 1 < w {
-        neighbours[n] = i + 1;
-        n += 1;
-    }
-    if y > 0 {
-        neighbours[n] = i - w;
-        n += 1;
-    }
-    if y + 1 < h {
-        neighbours[n] = i + w;
-        n += 1;
-    }
-    (neighbours, n)
-}
-
-/// Stage 1 of [`labels`]: single-pixel moves.
-///
-/// Each pixel takes whichever of its own label and its neighbours' labels minimises its
-/// local energy `|I_i − c(l)|² + β·#{neighbours j with L_j ≠ l}`, switching only on a
-/// decrease of more than `1e-9`. Because every boundary pair touching `i` is in that local
-/// sum, a switch lowers the global energy by the same amount. Pixels are visited in two
-/// checkerboard half-sweeps (red–black ordering), so each half-sweep's decisions read
-/// neighbours that half-sweep does not change. At most 12 sweeps; stops early on a sweep
-/// with no change. Returns the number of changes.
-fn pixel_descent(
-    rgb: &[[f32; 3]],
-    labels: &mut [u16],
-    w: usize,
-    h: usize,
-    pal: &Palette,
-    penalty: f32,
-) -> usize {
-    let mut changes = 0;
-    for _ in 0..12 {
-        let mut moved = 0;
-        for parity in 0..2 {
-            for y in 0..h {
-                for x in 0..w {
-                    if (x + y) % 2 != parity {
-                        continue;
-                    }
-                    let i = y * w + x;
-                    let (neighbours, n) = neighbours4(i, x, y, w, h);
-                    let energy = |l: u16| {
-                        let ink = pal.rgb[l as usize];
-                        (0..3).map(|c| (rgb[i][c] - ink[c]).powi(2)).sum::<f32>()
-                            + penalty
-                                * neighbours[..n].iter().filter(|&&j| labels[j] != l).count() as f32
-                    };
-                    let mut best = labels[i];
-                    let mut cost = energy(best);
-                    for &j in &neighbours[..n] {
-                        let l = labels[j];
-                        let e = energy(l);
-                        if e + 1e-9 < cost {
-                            cost = e;
-                            best = l;
-                        }
-                    }
-                    if best != labels[i] {
-                        labels[i] = best;
-                        moved += 1;
-                    }
-                }
-            }
-        }
-        changes += moved;
-        if moved == 0 {
-            break;
-        }
-    }
-    changes
-}
-
-/// Stage 2 of [`labels`]: joint moves of whole components.
-///
-/// Single-pixel descent cannot escape a weak island whose interior pixels all agree with
-/// one another. So each 4-connected component `C` (label `a`) is tested against every
-/// label `b` it touches:
-///
-/// ```text
-///     ΔE = Σ_{i∈C} (|I_i − c(b)|² − |I_i − c(a)|²) − β·shared(C, b) − 9β
-/// ```
-///
-/// `shared` counts the pixel sides between `C` and `b`, which stop being boundary; the
-/// `9β` is the component's own description, at least a closed three-point path plus an
-/// RGB fill (9 scalars), which removing it saves. The most negative `ΔE`, if any, is
-/// applied. Components are found by breadth-first flood from each unseen pixel in raster
-/// order, so later components see earlier merges. Up to 4 passes, stopping early on a
-/// pass with no merge. Returns the number of pixels relabelled.
-fn merge_components(
-    rgb: &[[f32; 3]],
-    labels: &mut [u16],
-    w: usize,
-    h: usize,
-    pal: &Palette,
-    penalty: f32,
-) -> usize {
-    let mut changes = 0;
-    // Single-pixel descent cannot escape a weak island whose interior pixels all
-    // agree with one another. Test whole connected components as joint moves.
-    // A component costs at least a closed three-point path plus an RGB fill (9
-    // scalar parameters). Removing one must pay for any additional raster error.
-    let region_cost = 9.0 * penalty;
-    for _ in 0..4 {
-        let mut seen = vec![false; w * h];
-        let mut merged = 0;
-        for seed in 0..w * h {
-            if seen[seed] {
-                continue;
-            }
-            let current = labels[seed];
-            let (pixels, contacts) = flood_component(labels, &mut seen, seed, w, h);
-            let mut best = current;
-            let mut gain = 0.0;
-            for (target, shared) in contacts {
-                let delta = pixels
-                    .iter()
-                    .map(|&i| {
-                        (0..3)
-                            .map(|c| {
-                                (rgb[i][c] - pal.rgb[target as usize][c]).powi(2)
-                                    - (rgb[i][c] - pal.rgb[current as usize][c]).powi(2)
-                            })
-                            .sum::<f32>()
-                    })
-                    .sum::<f32>()
-                    - penalty * shared as f32
-                    - region_cost;
-                if delta < gain {
-                    gain = delta;
-                    best = target;
-                }
-            }
-            if best != current {
-                for i in pixels {
-                    labels[i] = best;
-                    changes += 1;
-                }
-                merged += 1;
-            }
-        }
-        if merged == 0 {
-            break;
-        }
-    }
-    changes
-}
-
-/// The 4-connected component of same-label pixels containing `seed` (breadth-first, in
-/// visiting order), marking them in `seen`, and for each other label it touches the number
-/// of pixel sides it shares with that label, in label order.
-fn flood_component(
-    labels: &[u16],
-    seen: &mut [bool],
-    seed: usize,
-    w: usize,
-    h: usize,
-) -> (Vec<usize>, std::collections::BTreeMap<u16, usize>) {
-    let current = labels[seed];
-    let mut pixels = vec![seed];
-    seen[seed] = true;
-    let mut head = 0;
-    let mut contacts = std::collections::BTreeMap::<u16, usize>::new();
-    while head < pixels.len() {
-        let i = pixels[head];
-        head += 1;
-        let (x, y) = (i % w, i / w);
-        for j in [
-            if x > 0 { Some(i - 1) } else { None },
-            if x + 1 < w { Some(i + 1) } else { None },
-            if y > 0 { Some(i - w) } else { None },
-            if y + 1 < h { Some(i + w) } else { None },
-        ]
-        .into_iter()
-        .flatten()
-        {
-            if labels[j] != current {
-                *contacts.entry(labels[j]).or_default() += 1;
-            } else if !seen[j] {
-                seen[j] = true;
-                pixels.push(j);
-            }
-        }
-    }
-    (pixels, contacts)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -462,23 +218,6 @@ mod tests {
             rgb,
             weight: vec![1.0 / n as f32; n],
             alpha: vec![1.0; n],
-        }
-    }
-    #[test]
-    fn weak_island_removed_but_high_contrast_one_pixel_stroke_survives() {
-        let p = palette(vec![[0.0; 3], [0.025; 3], [1.0; 3]]);
-        let mut rgb = vec![[0.0; 3]; 81];
-        let mut lab = vec![0; 81];
-        rgb[20] = [0.025; 3];
-        lab[20] = 1;
-        for y in 0..9 {
-            rgb[y * 9 + 6] = [1.0; 3];
-            lab[y * 9 + 6] = 2;
-        }
-        labels(&rgb, &mut lab, 9, 9, &p, 3.0 / 255.0);
-        assert_eq!(lab[20], 0);
-        for y in 0..9 {
-            assert_eq!(lab[y * 9 + 6], 2);
         }
     }
     #[test]
@@ -524,31 +263,5 @@ mod tests {
             interior * 255.0
         );
         assert_eq!(residual_sigma(&rgb, &labels, w, h, &p), interior.max(edge));
-    }
-    #[test]
-    fn label_changes_reduce_the_stated_global_energy() {
-        let p = palette(vec![[0.2; 3], [0.3; 3]]);
-        let rgb = vec![[0.24; 3]; 64];
-        let mut lab: Vec<u16> = (0..64).map(|i| (i % 3 == 0) as u16).collect();
-        let sigma = 0.025;
-        let penalty = 2.0 * sigma * sigma * 64f64.ln();
-        let energy = |l: &[u16]| {
-            let mut total = 0.0;
-            for i in 0..64 {
-                total += (0..3)
-                    .map(|c| (rgb[i][c] - p.rgb[l[i] as usize][c]).powi(2) as f64)
-                    .sum::<f64>();
-                if i % 8 < 7 && l[i] != l[i + 1] {
-                    total += penalty;
-                }
-                if i / 8 < 7 && l[i] != l[i + 8] {
-                    total += penalty;
-                }
-            }
-            total
-        };
-        let before = energy(&lab);
-        labels(&rgb, &mut lab, 8, 8, &p, sigma);
-        assert!(energy(&lab) < before);
     }
 }

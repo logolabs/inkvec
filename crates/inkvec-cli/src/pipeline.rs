@@ -9,7 +9,7 @@
 //! * **trace** -- `inkvec_trace` finds the boundaries: bilevel contours, stroke
 //!   centrelines, or the colour tracer's palette, labels and planar map of shared edges;
 //! * **fit** -- `inkvec_fit` replaces each boundary's measured points by the curve that
-//!   minimises the description length `χ²/2 + λ·k` (see [`path_cost`]);
+//!   minimises the description length `χ²/2 + λ·k` (see `inkvec_fit::choice::boundary_cost`);
 //! * **emit** -- [`crate::emit`] (or [`crate::mono`]) writes the document.
 //!
 //! Everything the colour pipeline does after its trace is [`finish_color`], split into
@@ -18,7 +18,8 @@
 //! options afterwards.
 
 use crate::alpha::{self, AlphaRamp, AlphaSource, FaceAlpha};
-use crate::args::Args;
+use crate::areas;
+use crate::args::{Args, TraceMode};
 use crate::diag;
 use crate::editable;
 use crate::emit::{emit_bilevel, emit_color, ColorDoc, EmitOptions};
@@ -31,13 +32,20 @@ use crate::uncertainty;
 use crate::units::{content_scale, in_content_units};
 use inkvec_core::Point;
 use inkvec_fit::{
-    adjust_vertices, choice, curves::Segment, multimodel, optimal_polygon,
-    primitives::PrimitiveFit, FitConfig, FittedPath, Segmentation,
+    adjust_vertices, choice,
+    curves::Segment,
+    multimodel, optimal_polygon,
+    primitives::{primitive_outline, PrimitiveFit, PrimitiveKind, PARAMS_RECT},
+    FitConfig, FittedPath, Segmentation,
 };
 use inkvec_trace::{gradient, planar, regroup, trace_bilevel, ColorOptions, TraceOptions};
 
 mod demote;
+mod fit;
+mod refit;
 use demote::demote_imperceptible_gradient;
+use fit::{fit_and_repair, Fits};
+use refit::{refit_beside_strokes, welded, Scene};
 
 /// The bilevel pipeline (`--bilevel`): the image thresholded to ink and paper, each
 /// contour fitted with straight lines only, and written as one even-odd black path.
@@ -161,6 +169,11 @@ pub(crate) fn color_options(args: &Args, width: usize, height: usize) -> ColorOp
         // that, treating it as "not known to be lossy" keeps a clean intake untouched.
         lossy_intake: args.lossy == inkvec_sr::Mode::On,
         restored: args.restored,
+        undone: args.undone,
+        colour_step: args.codec.as_ref().map_or(1.0, |c| c.colour_step()),
+        codec_noise: args.codec_noise.clone(),
+        exact_pixels: args.exact_pixels,
+        subpixel: args.subpixel_net.then_some(inkvec_subpixel::scores),
         alpha_inks: args.cutout,
         native_alpha: args.native_alpha,
         simplify_faint: args.simplify_faint,
@@ -330,6 +343,7 @@ impl std::fmt::Display for Stop {
 }
 
 impl std::error::Error for Stop {}
+
 /// Everything after the trace: fit each boundary, repair crossings, choose fills, and
 /// emit. It reads nothing but the `ColorTrace` and the raster, which is what lets a
 /// research entry swap the tracer out and keep the rest of the pipeline intact.
@@ -342,8 +356,10 @@ impl std::error::Error for Stop {}
 /// 4. [`apply_mirrors`] -- mirrored boundary pairs made to agree exactly.
 /// 5. [`final_fills`] -- each face's fill model, imperceptible gradients demoted to flat.
 /// 6. [`face_transparency`] -- what the emitter needs to know about alpha, per face.
-/// 7. `--editability` passes and `--monochrome`, when asked for.
-/// 8. [`write_colour`] -- the document, flat or with translucent layers.
+/// 7. [`refit_to_pixels`] -- the drawing's numbers moved to where it renders closest to the
+///    image, and its pieces changed where the pixels are worth it (Quality).
+/// 8. `--editability` passes and `--monochrome`, when asked for.
+/// 9. [`write_colour`] -- the document, flat or with translucent layers.
 ///
 /// `img` is the raster that was traced (already matted when it had transparency, with the
 /// true alphas in `alpha_src`); `cfg` the fit configuration from [`crate::units::fit_config`].
@@ -356,32 +372,13 @@ fn finish_color(
     traced: inkvec_trace::ColorTrace,
 ) -> Result<(String, Vec<String>), Stop> {
     let (w, h) = (img.width, img.height);
-    if let Some(stop) = dump_map(&traced, w, h) {
-        return Err(stop);
-    }
-    if traced.palette.len() <= 1 {
-        diag::warn(|| "warning: nothing to trace -- the image is a single flat colour".into());
-        if args.strict {
-            return Err(Stop::FlatInput);
-        }
-    }
+    dump_map(args, &traced, w, h)?;
+    refuse_flat(args, &traced)?;
     let mut sw = inkvec_trace::Stopwatch::start();
     inkvec_core::progress::begin("fit_dp");
-    // Moved out, not cloned: nothing reads `traced.labels` again (the trace is taken apart
-    // field by field below), and a 2048 px image's labels are 8 MB (1.28 ms to copy).
-    let traced_labels = traced.labels;
-    let boundary_report = traced.boundary_opt;
-    let symmetry = traced.symmetry;
-    let symmetrised = traced.symmetrised;
-    let map = traced.map;
-    let pal = traced.palette;
-    let face_color = traced.face_color;
-    let face_fill = traced.face_fill;
-
-    let measured: usize = map.edges.iter().map(|e| e.points.len()).sum();
+    let measured: usize = traced.map.edges.iter().map(|e| e.points.len()).sum();
     let fast = fast::on(args);
-    let (order, fits, repaired) =
-        fit_and_repair(img, args, cfg, &map, &face_fill, &symmetry, fast, &mut sw);
+    let (order, fits, repaired) = fit_and_repair((img, args, cfg), &traced, &mut sw);
     let Fits {
         polys,
         lambda_scales,
@@ -391,73 +388,85 @@ fn finish_color(
     } = fits;
 
     let (n_line, n_cubic) = segment_counts(&fitted);
-    let mirrored_fits = apply_mirrors(&symmetry, &mut fitted, &mut prims);
-    let fills = final_fills(face_fill, &face_color, &pal, args.no_gradients);
+    let mirrored_fits = apply_mirrors(&traced.symmetry, &mut fitted, &mut prims);
+    let fills = final_fills(
+        traced.face_fill,
+        &traced.face_color,
+        &traced.palette,
+        args.no_gradients,
+    );
     sw.mark("fills");
-    inkvec_core::progress::begin("emit");
-
-    let layers = alpha::recover_layers(args, &map, &face_color, &fills, &pal, &traced_labels);
     let alpha = face_transparency(
         img,
         args,
         alpha_src,
-        &face_color,
-        &pal,
-        &traced_labels,
+        &traced.face_color,
+        &traced.palette,
+        &traced.labels,
         &traced.face_fade,
     );
+    let scene = Scene {
+        map: &traced.map,
+        symmetry: &traced.symmetry,
+        fills: &fills,
+        alpha: alpha_src.zip(traced.face_alpha.as_deref()),
+        order: &order,
+        clear: &alpha.clear,
+        opacity: &alpha.opacity,
+        labels: &traced.labels,
+    };
+    let given = (img, args, cfg);
+    let welded = welded(given, traced.refit, &scene, (&mut fitted, &prims));
+    let map = welded.as_ref().map_or(&traced.map, |(map, _)| map);
+    let scene = Scene { map, ..scene };
+    let ribbons = traced
+        .refit
+        .then(|| refit_beside_strokes(given, &scene, (&mut fitted, &mut prims), &mut sw));
+    (welded.iter()).for_each(|(_, w)| w.settle(&mut fitted));
+    inkvec_core::progress::begin("emit");
 
     // Editability mode: post-fit structure passes, each edit priced by MDL (editable::price).
     if args.editability {
         let stats = editable::edit_all(&polys, &mut fitted, &prims, &order, cfg, w.max(h));
         diag::stage(args.quiet, || stats.summary());
     }
+    let ribbons = ribbons.unwrap_or_else(|| scene.strokes(args, cfg, (&fitted, &prims)));
+    ribbons.report(args.quiet);
     let doc = ColorDoc {
         order: &order,
         fitted: &fitted,
         prims: &prims,
         fill_fits: &fills,
-        pal: &pal,
-        face_color: &face_color,
+        pal: &traced.palette,
+        face_color: &traced.face_color,
         clear: &alpha.clear,
         opacity: &alpha.opacity,
         alpha_ramps: &alpha.alpha_ramps,
         fades: &alpha.fades,
         layers: None,
         matte: alpha.matte,
-        ribbons: &Default::default(),
+        ribbons: &ribbons,
         w,
         h,
         evidence: crate::harmonize::Evidence::kept(&polys, &lambda_scales, cfg),
     };
-    // Stroke detection (on by default, `--no-detect-strokes` off): stroke-drawn faces written as strokes.
-    let ribbons = crate::ribbons::stage(args, cfg, fast, &doc, &map, &traced_labels);
-    let doc = doc.with_ribbons(&ribbons);
-    // Monochrome: the ink faces as one black shape, from the same fitted edges. It replaces
-    // the colour document, and with it the layer form, which only ever repaints colours.
-    let (svg, mono_line) = if args.monochrome {
-        let (svg, line) = monochrome(&doc, &map, &traced_labels, args);
-        (svg, Some(line))
-    } else {
-        let opts = emit_options(args, fast);
-        (write_colour(&doc, &opts, &map, layers, args.quiet), None)
-    };
+    let (svg, mono_line) = write_document(&doc, map, &traced.labels, args, fast);
     sw.mark("emit");
-    write_uncertainty(args, &svg, &map);
+    write_uncertainty(args, &svg, map);
 
     let report = report_lines(
         args,
         fast.then_some((w, h)),
         mono_line,
         ColourReport {
-            palette: pal.len(),
-            faces: face_color.len(),
+            palette: traced.palette.len(),
+            faces: traced.face_color.len(),
             gradients: gradient_count(&fills),
-            edges: map.edges.len(),
+            edges: traced.map.edges.len(),
             primitives: prims.iter().filter(|p| p.is_some()).count(),
-            boundary: boundary_report.as_ref(),
-            symmetry: &symmetry,
-            symmetrised,
+            boundary: traced.boundary_opt.as_ref(),
+            symmetry: &traced.symmetry,
+            symmetrised: traced.symmetrised,
             mirrored_fits,
             repaired,
             n_line,
@@ -468,40 +477,45 @@ fn finish_color(
     Ok((svg, report))
 }
 
+/// The document's SVG, and what `--monochrome` has to report.
+///
+/// Monochrome: the ink faces as one black shape, from the same fitted edges. It replaces the
+/// colour document, and with it the layer form, which only ever repaints colours.
+fn write_document(
+    doc: &ColorDoc,
+    map: &planar::PlanarMap,
+    labels: &[u16],
+    args: &Args,
+    fast: bool,
+) -> (String, Option<String>) {
+    if args.monochrome {
+        let (svg, line) = monochrome(doc, map, labels, args);
+        (svg, Some(line))
+    } else {
+        let opts = emit_options(args, fast);
+        let (faces, fills) = (doc.face_color, doc.fill_fits);
+        let layers = alpha::recover_layers(args, map, faces, fills, doc.pal, labels);
+        (write_colour(doc, &opts, map, layers, args.quiet), None)
+    }
+}
+
+/// Warn about an image of one flat colour, or stop there under `--strict`.
+fn refuse_flat(args: &Args, traced: &inkvec_trace::ColorTrace) -> Result<(), Stop> {
+    if traced.palette.len() <= 1 {
+        diag::warn(|| "warning: nothing to trace -- the image is a single flat colour".into());
+        if args.strict {
+            return Err(Stop::FlatInput);
+        }
+    }
+    Ok(())
+}
+
 /// How many faces are filled with a gradient rather than a flat colour.
 fn gradient_count(fills: &[gradient::FillFit]) -> usize {
     fills
         .iter()
         .filter(|f| !matches!(f.model, gradient::FillModel::Flat(_)))
         .count()
-}
-
-/// Stages 2 and 3 with their progress and timing marks: fit every boundary, then repair
-/// crossing rings. Returns the rings of each face, the fits, and how many boundaries the
-/// repair refitted.
-#[allow(clippy::too_many_arguments)]
-fn fit_and_repair(
-    img: &inkvec_trace::Rgba,
-    args: &Args,
-    cfg: &FitConfig,
-    map: &planar::PlanarMap,
-    face_fill: &[gradient::FillFit],
-    symmetry: &inkvec_trace::symmetry::Symmetry,
-    fast: bool,
-    sw: &mut inkvec_trace::Stopwatch,
-) -> (Vec<FaceRings>, Fits, usize) {
-    let mut fits = fit_boundaries(img, args, cfg, map, face_fill, symmetry, fast);
-    sw.mark("fit_dp");
-    inkvec_core::progress::begin("repair");
-    report_ring_times(fits.ring_times.as_deref());
-
-    // The rings depend only on the map, so they are walked once, before the repair that
-    // needs them to find crossings. (They used to be taken before the since-removed polish
-    // stage too, so that a boundary the repair refitted was polished afterwards.)
-    let order = planar::face_edge_order(map);
-    let repaired = repair_fits(&order, &mut fits, args, cfg, fast);
-    sw.mark("repair");
-    (order, fits, repaired)
 }
 
 /// The colour pipeline's report: fast or balanced mode's line first when the Fast engine
@@ -522,17 +536,20 @@ fn report_lines(
     report
 }
 
-/// The emitter's options, from the command line. Harmonizing is skipped in fast mode.
+/// The emitter's options, from the command line. Harmonizing is skipped in fast mode, and on a
+/// draft, which is only looked at. Shapes are completed behind others even there: that keeps the
+/// ground out of the seams between them, which can be seen.
 fn emit_options(args: &Args, fast: bool) -> EmitOptions {
     EmitOptions {
         cutout: args.cutout,
         native: args.native_alpha,
         no_background: args.no_background,
         precision: args.precision,
-        harmonize: args.harmonize && !fast,
+        harmonize: args.harmonize && !fast && !args.draft,
         harmonize_threshold: args.harmonize_threshold,
         use_symbols: args.use_symbols,
         layers: !fast && crate::layers::enabled(),
+        underlap: crate::seams::underlap_width(args.draft),
     }
 }
 
@@ -575,10 +592,18 @@ fn monochrome(
 /// It writes the map in a compact binary form and stops before the curve fit, which is
 /// half the run. Format (little endian): u32 w, h, n_labels, n_edges; then per edge u32
 /// left, right, u8 closed, u32 n, then n x (f32 x, f32 y, f32 sigma), coordinates in px of
-/// the traced raster. Same intake as a trace. Returns the [`Stop`] to hand back -- written,
-/// or the write failed -- or `None` when the variable is not set.
-fn dump_map(traced: &inkvec_trace::ColorTrace, w: usize, h: usize) -> Option<Stop> {
-    let path = inkvec_core::env::path("INKVEC_DUMP_MAP")?;
+/// the traced raster. Same intake as a trace. The [`Stop`] to hand back -- written, or the
+/// write failed -- is the error; nothing happens when the variable is not set, or on the draft
+/// that [`crate::undo`] compares with the picture.
+fn dump_map(
+    args: &Args,
+    traced: &inkvec_trace::ColorTrace,
+    w: usize,
+    h: usize,
+) -> Result<(), Stop> {
+    let Some(path) = inkvec_core::env::path("INKVEC_DUMP_MAP").filter(|_| !args.draft) else {
+        return Ok(());
+    };
     let mut buf: Vec<u8> = Vec::new();
     let m = &traced.map;
     for v in [w as u32, h as u32, m.n_labels as u32, m.edges.len() as u32] {
@@ -596,327 +621,10 @@ fn dump_map(traced: &inkvec_trace::ColorTrace, w: usize, h: usize) -> Option<Sto
             buf.extend_from_slice(&(s as f32).to_le_bytes());
         }
     }
-    Some(match std::fs::write(&path, buf) {
+    Err(match std::fs::write(&path, buf) {
         Ok(()) => Stop::MapDumped(path),
         Err(e) => Stop::MapDumpFailed(e.to_string()),
     })
-}
-
-/// Every boundary of the planar map fitted: what [`fit_boundaries`] produces and
-/// [`repair_fits`] refines. All vectors are indexed by edge.
-struct Fits {
-    /// Each edge's measured points, sigmas in content units: the fit's input. Empty in fast
-    /// mode unless `--editability` or the research structural baseline reads it (see
-    /// [`fit_boundaries`]).
-    polys: Vec<inkvec_core::Polyline>,
-    /// Each edge's lambda multiplier: its own scale times `--lambda-scale`. Empty whenever
-    /// `polys` is.
-    lambda_scales: Vec<f64>,
-    /// Each edge's fitted curve.
-    fitted: Vec<FittedPath>,
-    /// Each edge's whole-boundary primitive, where one won.
-    prims: Vec<Option<PrimitiveFit>>,
-    /// Research builds under `INKVEC_STRUCTURAL` only: the same fit without the structural
-    /// simplifier, for the transactional comparison in [`repair_fits`].
-    structural_baseline: Option<(Vec<FittedPath>, Vec<Option<PrimitiveFit>>)>,
-    /// Under `INKVEC_TIMING`, (milliseconds, points) of each boundary's dynamic program.
-    ring_times: Option<Vec<(f64, usize)>>,
-}
-
-/// `cfg` with its lambda multiplied by `scale`: one boundary's own exchange rate.
-fn scaled(cfg: &FitConfig, scale: f64) -> FitConfig {
-    FitConfig {
-        lambda: cfg.lambda * scale,
-        ..*cfg
-    }
-}
-
-/// Stage 2: fit every boundary once, on every core.
-///
-/// Each boundary is fitted exactly once, with a mixed line/cubic alphabet chosen by
-/// MDL. Both faces that touch it then reference the same fitted curve — that is what
-/// makes seams unrepresentable rather than merely rare. One global dynamic program per
-/// boundary, with lines and cubics in the same alphabet, replaced an earlier two-pass
-/// fitter (line DP for corners, then a swept kurbo fit per run), which was both slower — a
-/// 96-point smoothing/tolerance sweep per run, enough to time out on complex inputs — and,
-/// on smooth lobed shapes, catastrophically wrong: it reached 20px of deviation on a star
-/// where this reaches 0.09px. Each fit then competes with a whole-boundary primitive
-/// ([`prefer_primitive`]).
-///
-/// A boundary that is its own mirror image (`symmetry.self_mirrors`) is fitted by
-/// [`mirror_fit::choose`]: its ordinary fit when that is already symmetric, else the fit of
-/// one side of the axis and its reflection, when that is no dearer. Mirror-paired
-/// boundaries are made to agree afterwards, by [`apply_mirrors`].
-///
-/// Fast mode fits nothing here: `fast::fit` turns the map's edges into paths directly.
-/// It reads neither the content-unit polylines nor the per-edge λ multipliers, so it does
-/// not build them unless `--editability` (which reads the polylines) or the research
-/// structural baseline asks for them; `Fits::polys` and `Fits::lambda_scales` are then
-/// empty. Building them was 0.47 ms of the fit stage at 2048 px, plus the content scale's
-/// two raster passes under `--content-units`, which Fast ignores. The fitted paths do not
-/// depend on either, so the output is unchanged. Not from the literature: this only skips
-/// work nothing in Fast reads.
-fn fit_boundaries(
-    img: &inkvec_trace::Rgba,
-    args: &Args,
-    cfg: &FitConfig,
-    map: &planar::PlanarMap,
-    face_fill: &[gradient::FillFit],
-    symmetry: &inkvec_trace::symmetry::Symmetry,
-    fast: bool,
-) -> Fits {
-    let structural = cfg!(feature = "research") && inkvec_core::env::flag("INKVEC_STRUCTURAL");
-    let need_polys = !fast || args.editability || structural;
-    let polys: Vec<inkvec_core::Polyline> = if need_polys {
-        let s_content = content_scale(img, args);
-        map.edges
-            .iter()
-            .map(|e| in_content_units(&e.as_polyline(), s_content))
-            .collect()
-    } else {
-        Vec::new()
-    };
-    // What a parameter costs on *this* boundary. `lambda` is one exchange rate for the
-    // whole drawing, which prices a boundary the artist lavished detail on exactly like a
-    // plain straight run; the per-edge scale is where a predictor of local parameter
-    // density is allowed to disagree with that average, and the global one is the leeway
-    // over the drawing as a whole. Both are 1.0 unless something set them, and at 1.0
-    // `cfg_k` is `cfg`, so the fit is unchanged.
-    let lambda_scales: Vec<f64> = if need_polys {
-        map.edges
-            .iter()
-            .map(|e| e.lambda_scale * args.lambda_scale)
-            .collect()
-    } else {
-        Vec::new()
-    };
-    // Every boundary is fitted independently, so fit them on every core. The work per
-    // edge varies by orders of magnitude (a two-point sliver against a thousand-point
-    // outline), which is exactly the shape of problem rayon's work stealing handles.
-    use rayon::prelude::*;
-    let ring_timing = inkvec_core::env::flag("INKVEC_TIMING");
-    let ring_times: std::sync::Mutex<Vec<(f64, usize)>> = std::sync::Mutex::new(Vec::new());
-    inkvec_core::progress::step("boundaries fitted", 0, map.edges.len() as u64);
-    let live = inkvec_core::progress::handle();
-    let results: Vec<(FittedPath, Option<PrimitiveFit>)> = if fast {
-        fast::fit(args, map, face_fill)
-    } else {
-        polys
-            .par_iter()
-            .zip(lambda_scales.par_iter())
-            .enumerate()
-            .map(|(k, (poly, &scale))| {
-                // A cancelled trace stops at the next boundary; the count moves as each
-                // one is finished.
-                live.check();
-                let poly = poly.clone();
-                // This boundary's own exchange rate. `cfg_k == *cfg` when the scale is 1.0,
-                // which is every path but the guided one.
-                let cfg_k = scaled(cfg, scale);
-                // The image frame's rectangle can be proved cheapest without its dynamic
-                // program, which is then not run (`inkvec_fit::choice`).
-                let frame =
-                    poly.closed && choice::lies_on_frame(&poly.points, map.width, map.height);
-                let fitted = choice::describe(&poly, &cfg_k, frame, || {
-                    let t_ring = inkvec_core::clock::Instant::now();
-                    // Scoped, so the dynamic program itself can stop a trace nobody wants in
-                    // the middle of a boundary of thousands of points.
-                    // A boundary that is its own mirror image keeps its ordinary fit when
-                    // that is symmetric, else is fitted on one side of the axis and
-                    // reflected when that is no dearer (`mirror_fit::choose`); the rest as
-                    // before.
-                    let plain = |p: &inkvec_core::Polyline| {
-                        live.scoped(|| multimodel::optimal_multimodel(p, &cfg_k))
-                    };
-                    let mirrors = symmetry.self_mirrors(k);
-                    let curve = if mirrors.is_empty() {
-                        plain(&poly)
-                    } else {
-                        mirror_fit::choose(&poly, &mirrors, &cfg_k, &plain)
-                    };
-                    if ring_timing {
-                        ring_times
-                            .lock()
-                            .expect("nothing panics while holding the ring timer")
-                            .push((t_ring.elapsed().as_secs_f64() * 1e3, poly.points.len()));
-                    }
-                    curve
-                });
-                live.tick();
-                fitted
-            })
-            .collect()
-    };
-    let mut prims: Vec<Option<PrimitiveFit>> = Vec::with_capacity(results.len());
-    let mut fitted: Vec<FittedPath> = Vec::with_capacity(results.len());
-    for (f, pr) in results {
-        fitted.push(f);
-        prims.push(pr);
-    }
-    // A local merge can trigger a more expensive global crossing repair. Keep
-    // an independent baseline through primitive selection and repair so the
-    // trial is judged on the geometry that those stages actually return.
-    // The structural simplifier's transactional baseline: research builds only.
-    let structural_baseline = if structural {
-        let results: Vec<_> = polys
-            .par_iter()
-            .zip(lambda_scales.par_iter())
-            .map(|(poly, &scale)| {
-                let cfg_k = scaled(cfg, scale);
-                let curve = multimodel::optimal_multimodel_without_structural(poly, &cfg_k);
-                prefer_primitive(poly, curve, &cfg_k)
-            })
-            .collect();
-        let (paths, primitives): (Vec<_>, Vec<_>) = results.into_iter().unzip();
-        Some((paths, primitives))
-    } else {
-        None
-    };
-    Fits {
-        polys,
-        lambda_scales,
-        fitted,
-        prims,
-        structural_baseline,
-        ring_times: ring_timing.then(|| {
-            ring_times
-                .into_inner()
-                .expect("nothing panics while holding the ring timer")
-        }),
-    }
-}
-
-/// A boundary's fitted `curve`, or the whole-boundary primitive (circle, ellipse, rounded
-/// rectangle, or a run of arcs) when that describes `poly` more cheaply.
-///
-/// A boundary that *is* a circle should be described as one. Both candidates are scored by
-/// the same MDL cost ([`path_cost`]), so the three numbers of a circle beat the
-/// twenty-four of four cubics whenever the evidence actually supports a circle, and lose
-/// when it does not. It is worth a great deal: measured by taking this whole-boundary
-/// primitive path out (the `INKVEC_NO_PRIMITIVE` ablation, since removed) over the 246-icon
-/// gate set, removing it costs 30.52% of the parameter ratio (1.4818 -> 1.9341) and 9.01%
-/// of dE00, far more than any other lever measured on this tree.
-///
-/// [`fit_boundaries`] reaches the same choice through `inkvec_fit::choice::describe`,
-/// which also avoids work the choice discards; this plain form serves the research
-/// structural baseline.
-fn prefer_primitive(
-    poly: &inkvec_core::Polyline,
-    curve: FittedPath,
-    cfg: &FitConfig,
-) -> (FittedPath, Option<PrimitiveFit>) {
-    choice::choose(poly, curve, choice::primitive_offer(poly, cfg), cfg)
-}
-
-/// `INKVEC_TIMING`: the total time of the boundary fits and the five slowest boundaries.
-fn report_ring_times(ring_times: Option<&[(f64, usize)]>) {
-    let Some(rt) = ring_times else {
-        return;
-    };
-    let mut rt = rt.to_vec();
-    rt.sort_by(|a, b| b.0.total_cmp(&a.0));
-    let total: f64 = rt.iter().map(|r| r.0).sum();
-    let top: Vec<String> = rt
-        .iter()
-        .take(5)
-        .map(|(ms, n)| format!("{ms:.0} ms/{n} pts"))
-        .collect();
-    diag::debug(true, || {
-        format!(
-            "  [t] fit_dp rings: {} rings, {:.0} ms of ring work, top {}",
-            rt.len(),
-            total,
-            top.join(", ")
-        )
-    });
-}
-
-/// Stage 3: refit whichever boundaries make a ring cross itself, and return how many were
-/// refitted. Skipped under `--no-repair` and in fast mode.
-///
-/// A self-crossing boundary is invisible to the objective — both curves pass through
-/// their measured points and the render barely changes — but the ring it produces is
-/// invalid and unpleasant to edit. Measured over 180 real emoji, 53 (29%) emitted at
-/// least one, against VTracer's 10 (5.6%), and classifying 2126 rings showed *none*
-/// were a single cubic looping: every one is two different edges of a face crossing
-/// after each was fitted within its own tolerance. See [`crate::rings::repair_ring_crossings`].
-///
-/// This runs *after* polish, not before. Polish moves control points by up to a pixel,
-/// and a thin neck is exactly where that reopens a crossing the repair had closed —
-/// measured over 40 emoji, repairing first left 12 invalid rings where repairing last
-/// leaves 9. The repair has to see the geometry that is actually emitted. (Polish itself
-/// has since been removed; see the note below.)
-///
-/// In research builds with a structural baseline, the baseline is repaired too and kept
-/// instead unless [`structural_trial_improves`] says the simplified fit is strictly better.
-fn repair_fits(
-    order: &[FaceRings],
-    fits: &mut Fits,
-    args: &Args,
-    cfg: &FitConfig,
-    fast: bool,
-) -> usize {
-    // Removed: two stages that refined curves against the image after the fit, and a
-    // third switch that turned one of them off.
-    //
-    // `polish` nudged each cubic's control points against the coverage field; the
-    // adjudication stage re-scored chord runs against the raster and upgraded the ones
-    // the image said were bending. Both were measured wins when they were written, and
-    // both are now harmful, because `boundary_opt::optimise` solves the whole boundary
-    // against that same image before the fit ever runs. Refining locally afterwards
-    // partly undoes a better global answer.
-    //
-    // Ablated on 246 icons, then confirmed on all 980 (paired, 2026-09-03): removing them
-    // takes the objective from 0.5477 to 0.4960 and dE00 from 0.2503 to 0.2146, with 799
-    // icons better and 86 worse, and every family improving. Polish alone made 197 of 246
-    // better by not running. They cost 580 lines and eleven per cent of the objective.
-    //
-    // What went with them: `inkvec_fit::polish`, `inkvec_fit::smooth`, `--no-polish`, and
-    // the INKVEC_IMGADJ / ADJ_SIGMA / ADJ_MARGIN / ADJ_DEVCAP knobs. The lesson worth
-    // keeping is the one that justified the adjudication in the first place: the dynamic
-    // program cannot tell a gently curving boundary from a chain of chords using the
-    // extracted points alone, because the extraction error is *correlated along* the
-    // boundary. The answer to that is to put the question to the image - which is now
-    // what the boundary solve does, for every point at once rather than per run.
-
-    // Removed: a joint image-evidence solve for shared junctions, off by default and
-    // deleted with its two modules (`inkvec_fit::junctions`, `inkvec_trace::render`).
-    // A junction is one topological point shared by all its incident boundaries, and
-    // solving it from all of them at once instead of letting one edge's local fit decide
-    // is the right idea — but `boundary_opt::optimise` above now does that job for the
-    // whole boundary, not just its nodes, and does it by default. The node-only solve
-    // measured 0.0002 on the objective over 980 icons (0.7255 against 0.7253), which is
-    // not a difference. Two lessons from it are worth keeping. Arcs had to be frozen
-    // during the solve because their radius is a coupled variable that a two-coordinate
-    // node solve cannot see. And a move proposed from local normal evidence had to be
-    // judged by a full-scene render before it was accepted: at dense junctions a move
-    // can lower every incident one-dimensional residual and still make a neighbouring
-    // face's raster coverage worse.
-    let cfg_repair = scaled(cfg, args.lambda_scale);
-    let mut repaired = if args.no_repair || fast {
-        0
-    } else {
-        repair_ring_crossings(order, &mut fits.fitted, &fits.polys, &cfg_repair)
-    };
-    if let Some((mut baseline, baseline_prims)) = fits.structural_baseline.take() {
-        let baseline_repaired = if args.no_repair {
-            0
-        } else {
-            repair_ring_crossings(order, &mut baseline, &fits.polys, &cfg_repair)
-        };
-        if !structural_trial_improves(
-            &fits.polys,
-            &fits.fitted,
-            &baseline,
-            &fits.lambda_scales,
-            cfg,
-        ) {
-            fits.fitted = baseline;
-            fits.prims = baseline_prims;
-            repaired = baseline_repaired;
-        }
-    }
-    repaired
 }
 
 /// The number of line and of cubic segments across all fitted boundaries (arcs are
@@ -1330,74 +1038,6 @@ impl ColourReport<'_> {
             ),
         ]
     }
-}
-
-/// Research builds: whether the structurally simplified fit `trial` should replace the
-/// `baseline` fit, boundary by boundary priced at each one's own lambda (`scales`).
-///
-/// A transaction: the trial is accepted only if, on *every* boundary, it spends no more
-/// parameters (by the fitter's count and by the numbers SVG would write) and costs no more
-/// by [`path_cost`], and on at least one boundary it spends strictly fewer. Mismatched
-/// lengths or a non-finite cost reject it.
-fn structural_trial_improves(
-    polys: &[inkvec_core::Polyline],
-    trial: &[FittedPath],
-    baseline: &[FittedPath],
-    scales: &[f64],
-    cfg: &FitConfig,
-) -> bool {
-    if polys.len() != trial.len() || polys.len() != baseline.len() || polys.len() != scales.len() {
-        return false;
-    }
-    let mut strict = false;
-    for (((poly, candidate), original), &scale) in polys.iter().zip(trial).zip(baseline).zip(scales)
-    {
-        let rate = |p: &FittedPath| p.segments.iter().map(|s| s.params()).sum::<f64>();
-        // An SVG arc writes seven numbers even when its geometric model has
-        // only five degrees of freedom. Protect both notions of complexity.
-        let written = |p: &FittedPath| {
-            p.segments
-                .iter()
-                .map(|s| match s {
-                    Segment::Line(..) => 2usize,
-                    Segment::Cubic(..) => 6,
-                    Segment::Arc { .. } => 7,
-                })
-                .sum::<usize>()
-        };
-        let (new_rate, old_rate) = (rate(candidate), rate(original));
-        if new_rate > old_rate || written(candidate) > written(original) {
-            return false;
-        }
-        let local = FitConfig {
-            lambda: cfg.lambda * scale,
-            ..*cfg
-        };
-        let (new_cost, old_cost) = (
-            path_cost(poly, candidate, &local),
-            path_cost(poly, original, &local),
-        );
-        if !new_cost.is_finite() || !old_cost.is_finite() || new_cost > old_cost + 1e-9 {
-            return false;
-        }
-        strict |= new_rate < old_rate;
-    }
-    strict
-}
-
-/// MDL cost of a fitted path against the measurements it came from, in the same units
-/// the fitters minimise, so a primitive and a curve description are directly comparable:
-///
-/// `cost = χ²/2 + λ·k`, where `χ² = Σ_i (d_i / σ_i)²` sums each measured point's squared
-/// distance `d_i` (px) to the path (sampled every quarter pixel) over its sigma `σ_i` (px),
-/// `λ` is `cfg.lambda` (nats per parameter) and `k` the path's parameter count. Half of χ²
-/// is the negative log-likelihood of the points under independent Gaussian errors, so both
-/// terms are in nats. A path with no segments costs infinity.
-///
-/// Defined once, as `inkvec_fit::choice::boundary_cost`, beside the lower bound that lets
-/// the image frame skip its dynamic program.
-fn path_cost(poly: &inkvec_core::Polyline, path: &FittedPath, cfg: &FitConfig) -> f64 {
-    choice::boundary_cost(poly, path, cfg)
 }
 
 #[cfg(test)]

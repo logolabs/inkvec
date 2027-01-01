@@ -125,10 +125,10 @@ Colour groups are never saved in a preset: they name colours of one image.
 
 ## Detail
 
-**Precision** (px, 0.02 to 0.5, default 0.1). How much a coordinate has to earn its place.
-Smaller values follow the edge more closely and spend more coordinates doing it; larger values give
-a lighter file that follows less closely. It does not change how many decimals are written
-(always two).
+**Precision** (px, 0.02 to 0.5, default 0.1). How far the drawing may stray from the edge it
+measured. At 0.1 it goes as far as the measurement itself is in doubt. Smaller values follow the edge
+more closely and spend more coordinates doing it; larger values give a lighter file that follows less
+closely. It does not change how many decimals are written (always two).
 *Change it when* a crest or fine lettering loses detail (lower it), or when a simple mark has more
 nodes than it needs (raise it).
 
@@ -201,15 +201,14 @@ not uniform-stroke line art it does nothing, and the Result tab says so.
 **Repair crossing rings** (on). A pass after fitting that fixes outlines that cross themselves.
 Turned off, each outline is exactly as the fitter wrote it, crossings included. Leave it on.
 
-**Curve cost** (parameters, 2 to 12, default 6). What one Bézier curve costs the fit; a straight
-line costs 2. At 6, a chain of short lines is often cheaper than the one curve that describes it,
-which is why traces come out less curvy than hand-drawn artwork.
-*Lower it* for more curves and fewer lines, at some cost in file size.
+**Curve cost** (parameters, 2 to 12, default 3). What one Bézier curve costs the fit; a straight
+line costs 2. The default is what the files of 1,202 hand-drawn icons say a curve is worth.
+*Raise it* for more straight lines and fewer curves; *lower it* for the reverse, at some cost in file
+size.
 
-**Smooth-join angle** (degrees, 1 to 60, default 10). The turn at a join that counts as a full
-corner; gentler bends are charged less.
-*Raise it* to let gentle bends stay smooth, which tends to give more curves and a little more
-detail in a slightly larger file.
+**Smooth-join angle** (degrees, 1 to 60, default 3). Corners that turn by less than this are drawn
+round wherever the picture allows it. At the default every corner the picture shows is kept.
+*Raise it* for softer outlines with fewer corners.
 
 *Editable structure* belongs to this group but is shown at the top of the rail, as **Editable**.
 

@@ -74,6 +74,19 @@ class TestStructuralModel:
         assert d.n_elements == 0
 
 
+class TestClips:
+    """A shape whose fills are layered inside a clip still pays for its outline."""
+
+    def test_the_outline_in_a_clip_is_counted_once(self):
+        path = '<path d="M10 10 L90 10 L90 90 L10 90 Z"/>'
+        sheet = '<rect x="0" y="0" width="100" height="100" fill="red"/>'
+        plain = svgmodel.parse(_svg(path + sheet + sheet))
+        clip = f'<clipPath id="c">{path}</clipPath><g clip-path="url(#c)">{sheet}{sheet}</g>'
+        clipped = svgmodel.parse(_svg(clip))
+        assert clipped.n_anchors == plain.n_anchors == 3  # one per drawn line
+        assert clipped.n_params == plain.n_params
+
+
 class TestUseAndDefs:
     """Reuse must be rewarded for what it saves, and no more."""
 

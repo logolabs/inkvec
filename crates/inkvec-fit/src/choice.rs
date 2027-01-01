@@ -25,6 +25,8 @@
 //!    runs first, and when its cost is below [`cost_floor`] -- a lower bound on what *any*
 //!    fitted path of this polyline can cost -- the dynamic program is not run at all. When
 //!    it is not below the floor, the program runs and the choice is made as before.
+//!    Where several faces touch the border, each has an open stretch of it, which is no
+//!    choice at all: [`frame_lines`] writes it down.
 //! 2. **Every other boundary.** The dynamic program and the primitive search run side by
 //!    side ([`rayon::join`]): the search reads only the polyline, and only the final
 //!    comparison needs both. The program runs on the calling thread and the search is
@@ -112,21 +114,46 @@ pub type PrimitiveOffer = (Vec<Segment>, Option<PrimitiveFit>, f64);
 /// numbers plus every segment's own. Half of χ² is the Gaussian negative log-likelihood of
 /// the points, so both terms are in nats. A path with no segments costs infinity. O(n +
 /// path length / 0.25 px).
+///
+/// [`curves::chi2`] looks for each point near its own share of the way along the path, so
+/// both have to begin at the same place. A ring's path begins at whichever vertex the
+/// dynamic program cut it at: its points are read from the one nearest that.
 pub fn boundary_cost(poly: &Polyline, path: &FittedPath, cfg: &FitConfig) -> f64 {
-    let chi2 = curves::chi2(&poly.points, &poly.sigma, path.start, &path.segments);
+    let begin = if poly.closed {
+        nearest_point(&poly.points, path.start)
+    } else {
+        0
+    };
+    let chi2 = if begin == 0 {
+        curves::chi2(&poly.points, &poly.sigma, path.start, &path.segments)
+    } else {
+        let (mut points, mut sigma) = (poly.points.clone(), poly.sigma.clone());
+        points.rotate_left(begin);
+        // One that is missing counts as [`curves::chi2`] would have it.
+        sigma.resize(points.len(), 0.5);
+        sigma.rotate_left(begin);
+        curves::chi2(&points, &sigma, path.start, &path.segments)
+    };
     0.5 * chi2 + cfg.lambda * path.params()
 }
 
+/// The index of the point nearest `to`, the first of several; 0 for no points. O(n).
+fn nearest_point(points: &[Point], to: Point) -> usize {
+    let far = |k: &usize| points[*k].dist(to);
+    let nearest = (0..points.len()).min_by(|a, b| far(a).total_cmp(&far(b)));
+    nearest.unwrap_or(0)
+}
+
 /// A lower bound on [`boundary_cost`] over every [`FittedPath`] of `poly` with finite
-/// coordinates: `min(6λ, (2 + c)λ, 4λ + ½·L)`, with `c` the cubic's price in force and
-/// `L` a lower bound on the χ² of any single straight segment. Minus infinity when `λ` is
+/// coordinates: `min(6λ, (2 + c)λ, 4λ + ½·L)`, with `c` the price in force of a cubic or of
+/// an arc, whichever is less, and `L` a lower bound on the χ² of any single straight segment. Minus infinity when `λ` is
 /// negative or NaN, which proves nothing.
 ///
-/// Why: every segment costs at least two parameters (a line 2, a cubic `c ≥ 2` (the
-/// [`crate::cost::CostModel`] range), an arc 5 or 7) and the start point costs 2, so:
+/// Why: every segment costs at least two parameters (a line 2, a cubic 2 or more (the
+/// [`crate::cost::CostModel`] range), an arc 3 or 7) and the start point costs 2, so:
 ///
 /// - two or more segments: `P ≥ 6`;
-/// - one cubic: `P = 2 + c`; one arc: `P ≥ 7 ≥ 6`;
+/// - one cubic or one arc: `P ≥ 2 + c`;
 /// - one line: `P = 4`, and its χ² is at least the χ² of the whole straight line through
 ///   it, which is at least the smallest eigenvalue of the points' weighted scatter matrix
 ///   (Pearson 1901).
@@ -143,9 +170,9 @@ pub fn cost_floor(poly: &Polyline, cfg: &FitConfig) -> f64 {
         return f64::NEG_INFINITY;
     }
     let two_segments = lambda * (3.0 * PARAMS_LINE);
-    let one_cubic = lambda * (2.0 + crate::cost::cubic_params());
+    let one_curve = lambda * (2.0 + crate::cost::cubic_params().min(crate::cost::arc_params()));
     let one_line = 0.5 * line_chi2_floor(poly) + lambda * (2.0 * PARAMS_LINE);
-    two_segments.min(one_cubic).min(one_line)
+    two_segments.min(one_curve).min(one_line)
 }
 
 /// A lower bound on the χ² `curves::chi2` gives any single straight segment against
@@ -206,6 +233,29 @@ pub fn lies_on_frame(points: &[Point], width: usize, height: usize) -> bool {
         && points
             .iter()
             .all(|p| p.x == -0.5 || p.y == -0.5 || p.x == x1 || p.y == y1)
+}
+
+/// An open boundary along the image frame, as lines from one end to the other through the
+/// picture's corners on the way; `None` for a closed one or fewer than two points.
+///
+/// The frame is known, so there is nothing to fit. The program treats its points like any other
+/// measurement, half a pixel loose, and allows for a line that misses its own two ends, which
+/// at a high price of a number was enough to cut a corner: a veil that reaches the corner of the
+/// picture ended 5 px short of it (`twemoji/1f470-1f3fc-200d-2640-fe0f` as a JPEG).
+pub fn frame_lines(poly: &Polyline, width: usize, height: usize) -> Option<FittedPath> {
+    let (&start, rest) = poly.points.split_first()?;
+    let (&end, between) = rest.split_last()?;
+    if poly.closed {
+        return None;
+    }
+    let (x1, y1) = (width as f64 - 0.5, height as f64 - 0.5);
+    let corner = |p: &Point| (p.x == -0.5 || p.x == x1) && (p.y == -0.5 || p.y == y1);
+    let corners = between.iter().copied().filter(corner);
+    Some(FittedPath {
+        start,
+        segments: corners.chain([end]).map(Segment::Line).collect(),
+        closed: false,
+    })
 }
 
 /// The cheaper of the fitted `curve` and the primitive `offer`: the primitive's path form

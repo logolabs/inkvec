@@ -23,6 +23,15 @@ use crate::color::{
     BLEND_INTERIOR_FRACTION, BLEND_STRADDLE_FRACTION, JND_FLOOR, MIN_INK_WEIGHT, PARAMS_PER_INK,
 };
 
+/// How near a pixel's colour is to one that [`Walk::look_again`] weighs to speak for it (OKLab).
+/// Its own shape and no shading that runs past it: at 0.02 and with no limit fewer outlines of the
+/// gate's pictures at 128 px came out smooth than at 0.012.
+const AGAIN: f32 = 0.012;
+
+/// How far from its ink a pixel may be and still show it, where [`Walk::look_again`] looks for what
+/// may have mixed (OKLab). A rim thinner than a pixel never shows its own colour, only one near it.
+const SHOWN: f32 = 0.06;
+
 /// Distinct points per parallel task in the per-point conversions.
 const PAR_MIN_POINTS: usize = 1024;
 
@@ -183,6 +192,7 @@ pub(crate) fn extract(
         scratch: vec![0u8; points + 1],
         paldbg: inkvec_core::env::flag("INKVEC_PALDBG"),
         no_interior: false,
+        coverage: Vec::new(),
     };
     // The clear ground draws nothing, so it is found but not counted against the cap; once
     // the cap is full the scan goes on only to look for it.
@@ -198,6 +208,7 @@ pub(crate) fn extract(
         walk.consider(n, c);
     }
     walk.drop_twin_coverage();
+    walk.look_again(max_colors);
     let paldbg = walk.paldbg;
     let mut colors = walk.colors;
     if colors.is_empty() {
@@ -287,6 +298,8 @@ struct Walk<'v, 'a> {
     /// Whether the last [`Walk::accepts`] refused a translucent candidate for having no
     /// interior (`BlendEvidence::measure` returning `None`).
     no_interior: bool,
+    /// Refused as the anti-aliasing of two inks, for [`Walk::look_again`].
+    coverage: Vec<Ink2>,
 }
 
 /// Opacity a translucent candidate with no interior needs before its opaque version is
@@ -362,6 +375,51 @@ impl Walk<'_, '_> {
                 );
             }
             self.accept(o);
+        }
+    }
+
+    /// After the walk, weigh again what was refused as the anti-aliasing of two inks.
+    ///
+    /// The walk asks whether a colour lies between two inks that its pixels are between in turn. It
+    /// asks along the line of the two inks only, so a third ink can stand in for one of them: the
+    /// shadow under a compass needle (`noto-emoji/emoji_u1f9ed`) is a grey between white and the
+    /// needle's dark teal, and the needle runs along it. The shadow was refused, its pixels went to
+    /// the inks beside it one by one, and its outline came out in teeth.
+    ///
+    /// With every ink known, the question can be put directly: could the inks around such a pixel
+    /// have mixed to its colour? If they could not at enough pixels, it is an ink.
+    fn look_again(&mut self, max_colors: usize) {
+        let g = super::SECOND_GROUND;
+        for c in std::mem::take(&mut self.coverage) {
+            let known = |c: Ink2| {
+                (self.colors.iter()).any(|&p| p.dist(c) <= self.merge_distance)
+                    || same_ink_as_accepted(c, &self.colors, self.ev.same_ink_de00)
+            };
+            if self.colors.len() >= max_colors || known(c) || opaque_version(c).is_some_and(known) {
+                continue;
+            }
+            let view = self.view;
+            (view.img).claim(&mut self.claim, &self.nearest, |d| {
+                Some(view.pts[d].dist(c))
+                    .filter(|&off| off < AGAIN)
+                    .unwrap_or(f32::INFINITY)
+            });
+            let votes = represent::unexplained(
+                &view.img,
+                &self.claim,
+                &self.nearest_ink,
+                |d| view.six_srgb[d],
+                (&self.six.srgb, Some([1.0, 1.0, 1.0, g, g, g])),
+                represent::mixture_tolerance(self.ev.sigma_noise),
+                represent::Around {
+                    px: 3,
+                    inks: 6,
+                    shown: Some((&self.nearest, SHOWN)),
+                },
+            );
+            if represent::represented(votes, self.total_px) {
+                self.accept(c);
+            }
         }
     }
 
@@ -479,9 +537,9 @@ impl Walk<'_, '_> {
                 &self.claim,
                 &self.nearest_ink,
                 |d| view.six_srgb[d],
-                &self.six.srgb,
-                Some([1.0, 1.0, 1.0, g, g, g]),
+                (&self.six.srgb, Some([1.0, 1.0, 1.0, g, g, g])),
                 represent::mixture_tolerance(sigma_noise),
+                represent::BESIDE,
             );
             if self.paldbg {
                 eprintln!(
@@ -508,7 +566,11 @@ impl Walk<'_, '_> {
                 shape.straddle
             );
         }
-        !shape.is_thin_escape() && !shape.is_coverage()
+        if !shape.is_thin_escape() && shape.is_coverage() {
+            self.coverage.push(c);
+            return false;
+        }
+        !shape.is_thin_escape()
     }
 
     /// Accept `c`: lower every point's nearest-ink distance, note which ink it now is, and
@@ -557,6 +619,8 @@ struct BlendEvidence {
     /// candidate is a blend, translucent or escaped.
     interior: f32,
     straddle: f32,
+    /// No interior at all, and all sorts of colours ([`color::ONE_COLOUR`]).
+    scattered: bool,
 }
 
 impl BlendEvidence {
@@ -613,19 +677,24 @@ impl BlendEvidence {
         } else {
             0.0
         };
+        let scattered = blend
+            && interior == 0.0
+            && straddle < BLEND_STRADDLE_FRACTION
+            && img.scattered(&walk.claim, |d| walk.view.six_srgb[d]);
         Some(BlendEvidence {
             blend,
             escaped,
             interior,
             straddle,
+            scattered,
         })
     }
 
-    /// A blend, thin and straddling: anti-aliasing, not an ink.
+    /// A blend, thin, and straddling or of all sorts of colours: anti-aliasing, not an ink.
     fn is_coverage(&self) -> bool {
         self.blend
             && self.interior < BLEND_INTERIOR_FRACTION
-            && self.straddle >= BLEND_STRADDLE_FRACTION
+            && (self.straddle >= BLEND_STRADDLE_FRACTION || self.scattered)
     }
 
     /// Admitted inside the merge radius by the description-length escape, not a blend, and

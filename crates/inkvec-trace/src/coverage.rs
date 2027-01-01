@@ -397,6 +397,71 @@ fn estimate_noise_at(gray: &[f32], w: usize, h: usize, at: f64, z: f64) -> f64 {
     (mad / z / gain).max(NOISE_FLOOR)
 }
 
+/// Whether the picture is noisy, all of it or a part: a tenth of its tiles, [`LOUD_TILES`] at least,
+/// have no quiet pixels to speak of.
+///
+/// Drawn pictures have flat places, and there the Laplacian is nothing. Noise leaves none. A tile is
+/// without quiet where less than a tenth of its Laplacian is what noise of [`LOUD`] would make it.
+/// Of 3,806 clean renders of 32 to 1,024 px, none has four such tiles and more than 3.5 % of all.
+/// With noise of 4 grey levels all tiles are such.
+///
+/// Weaker noise is left alone: at 1 and 2 grey levels it did no harm to 16 pictures traced as they
+/// were, and it cannot be told from shading. In a picture that is shaded all over no two pixels are
+/// alike, and rounding them to 256 levels looks like noise of half a level: asking for that took
+/// 42 of 175 Fluent emoji for noisy ones.
+///
+/// Only pixels that are opaque with their neighbours are read: what a page that is not there would
+/// add is flat. Reading every fourth row was no good: it fell in with the steps of a shading, and
+/// `noto-emoji/emoji_u0030` at 512 px passed for noise.
+pub fn noisy(img: &Rgba) -> bool {
+    let (w, h) = (img.width, img.height);
+    if w < 3 || h < 3 || img.data.len() < 4 * w * h {
+        return false;
+    }
+    let gain = LAPLACIAN_KERNEL.iter().map(|c| c * c).sum::<f64>().sqrt();
+    let quiet_below = (LOUD * Z10 * gain) as f32;
+    let grey = |i: usize| -> Option<f32> {
+        let p = &img.data[4 * i..4 * i + 4];
+        (p[3] >= 1.0).then(|| 0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2])
+    };
+    // The pixels read in a tile and the quiet ones, or only so many that it is not a loud one.
+    let tile = |(left, top): (usize, usize), whole: bool| -> (usize, usize) {
+        let (mut read, mut quiet) = (0, 0);
+        for y in top..(top + TILE).min(h - 1) {
+            for i in y * w + left..y * w + (left + TILE).min(w - 1) {
+                let Some(c) = grey(i) else { continue };
+                let around = [i - 1, i + 1, i - w, i + w].map(grey);
+                if let [Some(a), Some(b), Some(d), Some(e)] = around {
+                    read += 1;
+                    quiet += usize::from((4.0 * c - a - b - d - e).abs() <= quiet_below);
+                }
+            }
+            if !whole && quiet * 10 > TILE * TILE {
+                break;
+            }
+        }
+        (read, quiet)
+    };
+    let places = || {
+        let across = move |top| (1..w - 1).step_by(TILE).map(move |left| (left, top));
+        (1..h - 1).step_by(TILE).flat_map(across)
+    };
+    let counts = |read: usize| read >= TILE * TILE / 2;
+    let is_loud = |&(read, quiet): &(usize, usize)| counts(read) && quiet * 10 <= read;
+    let loud = places().map(|p| tile(p, false)).filter(is_loud).count();
+    // Few pictures get further, so how many tiles there are is only counted here.
+    loud >= LOUD_TILES && loud * 10 >= places().filter(|&p| counts(tile(p, true).0)).count()
+}
+
+/// The noise that [`noisy()`] listens for, as a standard deviation in sRGB units.
+const LOUD: f64 = 1.5 / 255.0;
+
+/// The side of the tiles [`noisy()`] looks at, px.
+const TILE: usize = 32;
+
+/// The fewest tiles without quiet that [`noisy()`] takes for noise.
+const LOUD_TILES: usize = 4;
+
 /// The value at index `k` of `v` sorted ascending by `f32::total_cmp`, found by selection
 /// (`select_nth_unstable_by`: the element a sort would put at `k`, in linear expected time)
 /// rather than a full sort; `v` is reordered. Under a total order equal elements have equal
@@ -1238,6 +1303,73 @@ mod tests {
         // And the gain that divides the MAD is this kernel's, not another's.
         let gain = LAPLACIAN_KERNEL.iter().map(|c| c * c).sum::<f64>().sqrt();
         assert!((gain - 20.0f64.sqrt()).abs() < 1e-12, "gain {gain}");
+    }
+
+    /// A dark disc on `page`, `n` px a side, every value off by up to `by` grey levels.
+    fn disc(n: usize, page: f32, by: f32) -> Rgba {
+        let (mid, mut seed) = (0.5 * n as f32 - 0.5, 7u32);
+        let mut data = Vec::new();
+        for i in 0..n * n {
+            let (x, y) = ((i % n) as f32 - mid, (i / n) as f32 - mid);
+            let ink = if x.hypot(y) < 0.35 * n as f32 {
+                0.2
+            } else {
+                page
+            };
+            for _ in 0..3 {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let off = ((seed >> 16) as f32 / 65_535.0 - 0.5) * 2.0 * by;
+                data.push(((ink * 255.0 + off).round() / 255.0).clamp(0.0, 1.0));
+            }
+            data.push(1.0);
+        }
+        Rgba {
+            width: n,
+            height: n,
+            data,
+        }
+    }
+
+    #[test]
+    fn noise_is_told_from_a_clean_picture() {
+        for page in [0.9, 1.0] {
+            assert!(!noisy(&disc(96, page, 0.0)));
+            assert!(noisy(&disc(96, page, 6.0)) && noisy(&disc(96, page, 25.0)));
+        }
+        // On a page that is not there the disc's own pixels are asked.
+        let cut_out = |by: f32| {
+            let mut img = disc(192, 0.9, by);
+            for (p, clean) in img
+                .data
+                .chunks_exact_mut(4)
+                .zip(disc(192, 0.9, 0.0).data.chunks_exact(4))
+            {
+                p[3] = f32::from(clean[0] < 0.5);
+            }
+            img
+        };
+        assert!(noisy(&cut_out(6.0)) && !noisy(&cut_out(0.0)));
+        // So is noise on a part of it, with the rest flat.
+        let mut half = disc(96, 0.9, 0.0);
+        half.width = 192;
+        let clean = half.data.clone();
+        half.data.clear();
+        for (a, b) in clean
+            .chunks_exact(4 * 96)
+            .zip(disc(96, 0.9, 6.0).data.chunks_exact(4 * 96))
+        {
+            half.data.extend([a, b].concat());
+        }
+        assert!(noisy(&half));
+        // Smooth shading over the whole page, which no two neighbours share, is not noise.
+        let mut shaded = disc(96, 0.9, 0.0);
+        for (i, p) in shaded.data.chunks_exact_mut(4).enumerate() {
+            let (x, y) = ((i % 96) as f32, (i / 96) as f32);
+            for (c, v) in p[..3].iter_mut().enumerate() {
+                *v = ((40.0 + (1.0 + c as f32) * 0.6 * x + 0.7 * y).round()) / 255.0;
+            }
+        }
+        assert!(!noisy(&shaded));
     }
 
     #[test]

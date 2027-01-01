@@ -10,7 +10,7 @@
 //!   the bleed, with registration marks, so a stack has no gaps where colours meet.
 //! * [`Mode::Inlay`]: one sheet per colour, cut exactly, to lay edge to edge.
 //! * [`Mode::Sticker`]: the artwork with a smoothed contour around it for print-and-cut.
-//! * [`Mode::Stencil`]: a sheet with the artwork cut out, every loose counter bridged.
+//! * [`Mode::Stencil`]: a sheet per colour with the artwork cut out, every loose counter bridged.
 //! * [`Mode::Lines`]: line-shaped parts drawn once along their centre for a pen, scoring
 //!   blade or laser line, everything else round its outline.
 //!
@@ -35,10 +35,12 @@ pub mod gcode;
 pub mod geom;
 pub mod lines;
 pub mod load;
+pub mod marks;
 pub mod options;
 pub mod plan;
 pub mod preflight;
 pub mod regions;
+pub mod sheets;
 pub mod stencil;
 pub mod write;
 
@@ -79,37 +81,25 @@ pub fn analyze(svg: &str) -> Result<Analysis, LoadError> {
 
 /// Build the sheets `o` asks for from `svg`.
 ///
-/// Loads the artwork at `o.width_mm` (flattening curves to a quarter of the output
-/// tolerance, but no finer than 2 µm), cuts it back to its visible colours, plans the sheets,
-/// and restates the saved files' size in [`Options::file_units`]. Fails for a width that is
-/// not positive or an SVG that cannot be read. `INKVEC_FAB_TIMING` prints stage timings to
-/// stderr.
+/// [`Options::width_mm`] is the width of what is cut, and how much of the page that is shows
+/// only once the colours are known. So the artwork is read twice: coarsely to find the share,
+/// then at the page width that makes it right, flattening curves to a quarter of the output
+/// tolerance (but no finer than 2 µm) to leave the refit room. It is then cut back to its
+/// visible colours and planned, and the saved files' size is restated in
+/// [`Options::file_units`]. Fails for a width that is not positive or an SVG that cannot be
+/// read.
 pub fn prepare(svg: &str, o: &Options) -> Result<Plan, LoadError> {
     if o.width_mm.is_nan() || o.width_mm <= 0.0 {
         return Err(LoadError("the width must be positive".into()));
     }
-    // Flatten a little finer than the output tolerance, so the refit has room.
-    let timing = inkvec_core::env::flag("INKVEC_FAB_TIMING");
-    let t = inkvec_core::clock::Instant::now();
-    let art = load::load(svg, o.width_mm, (o.tolerance_mm / 4.0).max(0.002))?;
-    if timing {
-        let pts: usize = art
-            .items
-            .iter()
-            .flat_map(|i| i.region.iter().flatten())
-            .map(Vec::len)
-            .sum();
-        eprintln!(
-            "load {:.0} ms, {pts} points",
-            t.elapsed().as_secs_f64() * 1e3
-        );
-    }
-    let t = inkvec_core::clock::Instant::now();
+    let rough = load::load(svg, ANALYSIS_WIDTH_MM, 0.5)?;
+    let rough = regions::visible_colours(&rough, o.merge_delta_e);
+    let share = sheets::extent(&sheets::chosen(&rough, o))
+        .map_or(1.0, |b| (b[2] - b[0]) / ANALYSIS_WIDTH_MM)
+        .max(1e-3);
+    let art = load::load(svg, o.width_mm / share, (o.tolerance_mm / 4.0).max(0.002))?;
     let colours = regions::visible_colours(&art, o.merge_delta_e);
-    if timing {
-        eprintln!("visible colours {:.0} ms", t.elapsed().as_secs_f64() * 1e3);
-    }
-    let mut p = plan::plan(&colours, art.size_mm, &art.unsupported, o);
+    let mut p = plan::plan(&colours, &art.unsupported, o);
     // The files people save state their size the way their program reads it; the preview
     // and overlay are only ever drawn here and stay in millimetres.
     for l in &mut p.layers {
@@ -194,7 +184,7 @@ mod tests {
     fn the_size_check_square_is_cut_below_and_the_file_states_its_size_as_asked() {
         let o = Options {
             mode: Mode::SingleColour,
-            width_mm: 100.0,
+            width_mm: 40.0,
             include: vec!["#1e3a8a".into()],
             size_check_mm: 25.4,
             file_units: FileUnits::Px72,
@@ -220,7 +210,7 @@ mod tests {
             .parse()
             .unwrap();
         assert!(
-            (w - p.size_mm[0] / 25.4 * 72.0).abs() < 0.01,
+            (w - (p.size_mm[0] + 2.0) / 25.4 * 72.0).abs() < 0.01,
             "{w} in {svg:.120}"
         );
         assert!(!svg[..200].contains("mm\""), "no millimetre size left");
@@ -231,10 +221,30 @@ mod tests {
     }
 
     #[test]
+    fn a_stickers_print_bleeds_only_where_the_cut_follows_the_artwork() {
+        let print = |margin| {
+            let o = Options {
+                mode: Mode::Sticker,
+                width_mm: 80.0,
+                sticker_margin_mm: margin,
+                ..Options::default()
+            };
+            let p = prepare(LOGO, &o).unwrap();
+            (p.layers[0].svg.matches("<path").count(), p.size_mm[0])
+        };
+        // With a border of paper the print is the artwork: two colours and the contour.
+        assert_eq!(print(3.0).0, 3);
+        // Without one, each colour also runs past the cut, and the page makes room for it.
+        let (paths, width) = print(0.0);
+        assert_eq!(paths, 5);
+        assert!((width - 83.0).abs() < 0.01, "{width}");
+    }
+
+    #[test]
     fn a_sticker_is_one_piece_around_everything() {
         let o = Options {
             mode: Mode::Sticker,
-            width_mm: 100.0,
+            width_mm: 80.0,
             ..Options::default()
         };
         let p = prepare(LOGO, &o).unwrap();

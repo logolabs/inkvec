@@ -9,7 +9,7 @@
 <body>
 <div class="wrap">
   <header class="masthead">
-    <p class="eyebrow">Stage 1 of 16</p>
+    <p class="eyebrow">Stage 1 of 17</p>
     <h1>Giving the file a fair reading before anything else runs</h1>
     <p class="standfirst">Before a single shape is traced, the file has to be checked for
       things that would otherwise be mistaken for artwork: a sneaky resize, a compressed
@@ -309,6 +309,32 @@
     </section>
 
     <section>
+      <h2>Taking the marks out</h2>
+      <p>Scaling a picture down leaves a pale or dark line beside every edge, and a JPEG
+        leaves ripples. Drawn as if they belonged to the artwork, they become extra colours,
+        thin false shapes and wavering outlines. No filter over the picture can tell such a
+        mark from a fine detail. Making the same marks again can.</p>
+      <p>So the tool finds out what was done, from the JPEG's own tables or from the shape of
+        the lines beside the edges. It traces the picture quickly and does the same to that
+        trace. What that changes in the trace, it also changed in the picture, and it is taken
+        out. Where the quick trace is wrong about a detail nothing is made up: the picture's
+        own pixels stay as they were. Then all of it is done once more, with a careful trace of
+        the repaired picture, because a better trace shows the marks better.</p>
+    </section>
+
+    <section>
+      <h2>The page between two tiles</h2>
+      <p>Put two tiles side by side and draw one after the other. In the pixels they share, each
+        covers its part, but the program that draws them does not know that the parts fit, and a
+        little of the page stays visible between them. Read as a mix of the two tiles, such a
+        pixel says that the edge is somewhere it is not, and straight tiles come back with
+        crooked sides.</p>
+      <p>How much page there can be follows from how such a program works, and so does whose
+        place it took. So where a picture shows this along most of its edges, the page is taken out
+        before anything is traced.</p>
+    </section>
+
+    <section>
       <h2>Same logo, four times the pixels, wildly different results</h2>
       <p>Export the same logo as a 128-pixel PNG and as a 512-pixel PNG. It is the same
         drawing. It should cost the same number of points and curves to describe in an SVG.
@@ -479,13 +505,14 @@
     <a href="06-planar-map.html">6 Planar map</a>
     <a href="07-subpixel.html">7 Sub-pixel</a>
     <a href="08-boundary-solve.html">8 Boundary solve</a>
-    <a href="09-decode.html">9 Decode</a>
     <a href="10-symmetry.html">10 Symmetry</a>
     <a href="11-fitting.html">11 Curve fitting</a>
     <a href="12-repair.html">12 Repair</a>
     <a href="13-emit.html">13 Emit</a>
     <a href="14-fast-mode.html">14 Fast mode</a>
     <a href="15-strokes.html">15 Strokes</a>
+    <a href="16-refit.html">16 Refit</a>
+    <a href="17-areas-to-curves.html">17 Areas to curves</a>
     <a href="constants.md">Constants</a>
   </nav>
 </div>

@@ -5,7 +5,7 @@
 > inkvec's sub-pixel stage.
 
 **Formal development:** [`formal/InkvecTheory`](../../formal/InkvecTheory/README.md)
-(Lean 4.34.1, Mathlib; no `sorry`, no axiom of its own, 42 headline theorems audited).
+(Lean 4.34.1, Mathlib; no `sorry`, no axiom of its own, 109 theorems audited).
 **Experiments:** [`bench/theory`](../../bench/theory/README.md).
 **Next:** [the optimal vectorizer, informally](optimal.md): what the best possible tracer
 computes, how far inkvec is from it, and which approximations to make.
@@ -243,6 +243,61 @@ one on every cubic. End to end (`strip_reading_exact`): from the raw Lebesgue pi
 the four columns round a pixel border, `histopolate` returns the boundary cubic's own
 coefficients, so the vertex `strip.rs` slides onto it lies on the boundary.
 
+### 3.6 What undoing a raster means, and a program for it
+
+§3.2 says that endlessly many drawings have the same pixels, so "the drawing the picture was
+made from" is not something a method can be asked for. `Invert/` states what it can be asked
+for, and the engine's curve core (`crates/inkvec-invert`, page
+[17](../algorithm/17-areas-to-curves.md)) is written to that statement.
+
+**Vector to raster.** Rasterising keeps one number per pixel, the area on the inner side of the
+outline, off by at most half a level. Along the outline that is one area per cell (a cell being
+the stretch of outline in one pixel), and nothing else.
+
+**The zone** (`zone_of_picture`). Every cell therefore has a *least* and a *most* area: the sum of
+its pixels' levels, `n q` either way. All drawings between the two walls have this picture. The
+artist's own is one of them. In a JPEG the walls are literal too: each coefficient of a block of
+8 × 8 pixels was rounded to a multiple of its step, so the file says of it "between these two
+values" and no more. Where the levels are only roughly the areas (a renderer that samples, a
+resized picture) the walls become slopes: an area pays for being off, by half the square of
+that over its doubt.
+
+**Raster to vector: the cheapest drawing in the zone.** A piece costs what it takes to say, the
+negative logarithm of how often people draw such a piece. The answer asked for is the cheapest
+drawing the zone allows. Its joints may be anywhere, in the middle of a pixel like the artist's,
+which is what makes it hard: there is no list of places to try. `never_dearer` is the way round
+that. Price each piece on whole cells alone, with its ends free, and leave out the one cell in
+which it is joined to the next. A dynamic program over cells then finds a chain that costs no
+more than *any* drawing, wherever its joints are and whatever curves it is made of; on a picture
+of exact areas, no more than the artist's own (`never_dearer_than_the_artist`). An outline drawn
+with more pieces than the artist's is, from then on, a mistake of the prices or of the search,
+and one that a test can find.
+
+**A least and a most cost** (`merged_le`, `merged_never_dearer`, `certified`). Areas add up
+exactly. So a long calm stretch can be made one cell, and no drawing costs more on fewer cells
+than on all of them: the cheapest chain there is a floor under every drawing. The same chain,
+solved and weighed on all the cells, is a drawing, so a ceiling. Every trace prints the two sums
+(`areas … drawn at … nats, least possible …`). Where they meet the drawing is the best there is,
+by any method; `merging_loses` says what lies between them otherwise.
+
+**What may be forgotten** (`drop`, `drop_by_corner`). A piece that has cost as much, by some cut,
+as the cheapest way to the cut before and a corner is no use later. That holds for every kind of
+curve (`curves_split`) and needs one number per cut, and it is what makes the search fast: most
+pieces are given up a few cells after they go wrong.
+
+**When a corner can be told** (`corner_seen`, `corner_hidden`, `corner_placed`). With areas good
+to `e`, a turn above `8 e (1 + 2/(n − 1))` shows in the very pixel that holds it, and one below
+`4 e/(n + 1)` is not in the picture at all. For exact 8-bit levels the first is about one degree;
+for a plain render, whose levels are off by about 0.05, it is thirty.
+
+**The theorems as tests.** The Rust is not extracted from the proofs, and it works in floating
+point with ends that vary together, which the proofs leave open. So the statements are held
+against it instead, in the crate's own tests: 120 random drawings of lines, arcs and cubics,
+rasterised and drawn again, never come out dearer than the drawing they were made from; and on
+400 short outlines following every chain of pieces to its end finds nothing cheaper by more than
+a fifth of a nat. On longer ones it does now and then: 3 of 146 outlines of seven and eight
+cells could have been drawn for one to five nats less.
+
 ## 4. What the theorems say about inkvec
 
 Measured on shapes rendered with an exact-area rasteriser (`bench/theory/exact_raster.py`, a
@@ -361,15 +416,17 @@ had cost Fast 14 %.
    (`polynomial_boundary_determined`). Either leaves the kink prior to express a preference,
    not to stand in for missing data, and should cut the iterations a quarter of the parts now
    spend at the cap.
-3. **Retune `DEFAULT_SIGMA_MODEL`.** It encodes the ½-crossing's resolution limit (0.05 px,
-   §3.4). Strip-read vertices are an order of magnitude better located. Because sigma scales
-   with `lambda`, this is a fidelity/compactness move to be swept, not a free gain.
+3. **Retune `DEFAULT_SIGMA_MODEL`.** *Done, by measuring instead.* It encoded the ½-crossing's
+   resolution limit (0.05 px, §3.4), and strip-read vertices are an order of magnitude better
+   located. Points and areas now carry the doubt their own pixels show
+   (`boundary_opt/doubt.rs`, `boundary_opt/reading.rs`).
 4. **A minimum span for the fitter's segments.** A segment with `p` shape coefficients
    needs at least `p` columns of evidence (`polynomial_boundary_determined`); shorter
    segments are fitting the null space.
-5. **Corners from one-sided stencils.** Where the corner test refuses, the one-sided cubics
-   (or lines) on either side are each exact on their side; intersecting them would place the
-   corner, the role `refine_junctions` plays for junctions.
+5. **Corners from one-sided stencils.** *Done.* Where the corner test refuses, the one-sided
+   cubics (or lines) on either side are each exact on their side, and where they cross is the
+   corner: that is how two pieces meet inside a cell in `inkvec-invert`'s `meet.rs`, with
+   `corner_placed` saying how near it comes.
 6. **Estimate the compositing curve (DESIGN.md S0).** The column-sum theorem holds in the
    space where the renderer blends. A straight edge's column sums are affine in the column
    index only under the right transfer curve, which makes the curve measurable from the image.

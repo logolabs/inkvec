@@ -16,60 +16,61 @@ real millimetres, compensated for the width of the cut, as an SVG for LightBurn,
 CAM programs, and G-code for a GRBL machine. About 15 minutes, plus a test cut.</p>
 <h2 id="1-trace-it-or-bring-an-svg">1. Trace it, or bring an SVG</h2>
 <p>Trace the logo in <strong>Vectorize</strong> as usual (see <a href="../getting-started.html">Getting started</a>), then open
-<strong>Fabricate</strong> and press <strong>Use the current trace</strong>. Or open any SVG in Fabricate with <strong>Open an
-SVG</strong>.</p>
+<strong>Fabricate</strong>: your trace is already there. Or open any SVG there with <strong>Open…</strong>.</p>
 <p>For cutting, fewer and simpler outlines are better: every outline is a path the head has to
 follow. Accept the palette's colour-group suggestions, and consider the <em>Fewer paths</em> preset
 before you bring the trace over.</p>
-<h2 id="2-choose-laser-or-sign-cutter">2. Choose "Laser or sign cutter"</h2>
-<p>Under <strong>Material</strong>, press <strong>Laser or sign cutter</strong>. It sets:</p>
+<h2 id="2-choose-laser-or-cnc">2. Choose "Laser or CNC"</h2>
+<p>Under <strong>What are you making?</strong>, press <strong>Laser or CNC</strong>. It sets:</p>
 <ul>
-<li><strong>Inlay</strong> mode: one sheet per colour, cut exactly, nothing stacked;</li>
+<li><strong>Side by side</strong>: one sheet per colour, cut exactly, nothing stacked;</li>
 <li><strong>Hairlines</strong>: only a hairline is a cut, and each sheet keeps its colour so a laser program can
   give each colour its own operation (LightBurn reads the colours as layers);</li>
 <li>a <strong>kerf</strong> of 0.15 mm, inner shapes cut before the parts around them;</li>
-<li>a smallest width of 0.3 mm, no registration marks;</li>
-<li><strong>Also save a DXF</strong> on.</li>
+<li>a smallest width of 0.3 mm, no registration crosses;</li>
+<li><strong>Also a DXF</strong> on.</li>
 </ul>
-<p><img alt="The Cutting options for a laser: smallest width, DXF, and below them G-code, kerf and router bit" src="../img/fabricate-laser-rail.webp"></p>
+<p><img alt="The choices for a laser: what is being made, the kerf, the size and the bed" src="../img/fabricate-laser-rail.webp"></p>
 <p>To cut one outline from one sheet of material rather than one sheet per colour, choose <strong>One
-colour</strong> under <strong>Making</strong>: every selected colour is joined into a single cut.</p>
+colour</strong>: everything selected is joined into a single cut.</p>
 <p>To <em>engrave</em> lines rather than cut shapes (a pen, a scoring tool, or a laser line along the middle
 of each stroke), choose <strong>Pen or score</strong> instead: each line is followed once, down its centre.</p>
-<h2 id="3-set-the-size-and-the-units-the-file-states">3. Set the size, and the units the file states</h2>
-<p>Type the finished width under <strong>Size</strong>. Then set <strong>The files state their size in</strong>:</p>
+<h2 id="3-set-the-size-the-bed-and-the-units-the-file-states">3. Set the size, the bed, and the units the file states</h2>
+<p>Type the finished <strong>Width</strong> under <strong>Size</strong>, and choose your laser's bed below it, or <strong>My own
+size…</strong>. Raise <strong>Copies</strong> to fill a sheet of material with parts. Then open <strong>Files</strong> and set
+<strong>Sizes written in</strong>:</p>
 <ul>
-<li><strong>Pixels, 96/in</strong> for LightBurn, Inkscape, Carbide Create and Fusion, which read a bare pixel
-  size at 96 per inch;</li>
+<li><strong>96 px/in</strong> for LightBurn, Inkscape, Carbide Create and Fusion, which read a bare pixel size at
+  96 per inch;</li>
 <li><strong>Millimetres</strong> for everything else.</li>
 </ul>
 <p>The DXF and the G-code are always in millimetres, whatever this says.</p>
-<p>Turn on <strong>Cut a size-check square</strong> for the first cut: a 20 mm square below the design, to measure.</p>
+<p>For the first cut, open <strong>Fine-tuning</strong> and turn on <strong>A square to measure</strong>: a 20 mm square below
+the design.</p>
 <h2 id="4-measure-and-set-the-kerf">4. Measure and set the kerf</h2>
 <p>The beam (or the bit) removes a strip of material as wide as the kerf. Without compensation every
-part comes out smaller than drawn by that much, and every hole larger. With <strong>Hairlines</strong>, the tab
-grows each part by half the kerf, so it comes out at the drawn size.</p>
+part comes out smaller than drawn by that much, and every hole larger. The tab grows each part by half the kerf, so it comes out at the drawn size.</p>
 <p>Typical kerfs: a CO₂ laser 0.1 to 0.2 mm, a diode laser 0.15 to 0.3 mm. Yours depends on the
 machine, the lens, the focus and the material, so measure it:</p>
 <ol>
-<li>Cut the size-check square with the kerf set to 0.</li>
+<li>Cut the square with the kerf set to 0.</li>
 <li>Measure the square with calipers. The kerf is <code>20 mm − measured size</code>.</li>
-<li>Type it into <em>The cut removes</em> <strong>x</strong> <em>mm (kerf)</em>.</li>
+<li>Type it into <em>The cut burns away</em> <strong>x</strong> <em>(kerf)</em>.</li>
 </ol>
 <h2 id="5-for-a-router-dogbones-and-the-bit">5. For a router: dogbones and the bit</h2>
 <p>A round router bit cannot cut a sharp inside corner, so parts meant to fit into each other will not
-seat. Type the bit's diameter into <em>Router bit</em> <strong>x</strong> <em>mm across</em>: every inside corner gets a
+seat. Under <strong>Fine-tuning</strong>, type the bit's diameter into <em>A router bit</em> <strong>x</strong> <em>across</em>: every inside corner gets a
 dogbone, a small round relief, so parts seat square. If some holes or gaps are narrower than the
-bit, <strong>Before you cut</strong> says so: the bit cannot get into them.</p>
+bit, the line above <strong>Save</strong> says so: the bit cannot get into them.</p>
 <p>Leave it at 0 for a laser.</p>
 <h2 id="6-check-before-you-cut">6. Check before you cut</h2>
-<p><strong>Before you cut</strong> lists the job (sheets, pieces, path segments, overall size) and anything that
-will cause trouble: parts narrower than the smallest width, more than 2,000 path segments (slow in
-most programs; raise <em>Cuts stay within</em> <strong>x</strong> <em>mm</em> to lower it), gaps the bit cannot enter.
-<strong>Show problems</strong> draws them on the stage.</p>
+<p>The line above <strong>Save</strong> says whether the job is ready. Press it for what will cause trouble: a job
+larger than the bed, parts narrower than the smallest width, more than 2,000 path segments (slow in
+most programs; raise <em>Cuts stay within</em> <strong>x</strong> <em>of the drawing</em> to lower it), gaps the bit cannot
+enter. Press a sheet in the list to see the trouble on it.</p>
 <h2 id="7-g-code-for-a-grbl-machine">7. G-code for a GRBL machine</h2>
-<p>For a diode laser or a pen plotter running GRBL, turn on <strong>Also save G-code</strong> and set the sentence
-under it: <em>Cut at</em> <strong>1000</strong> <em>mm/min, power S</em> <strong>1000</strong>, <strong>1</strong> <em>pass</em>.</p>
+<p>For a diode laser or a pen plotter running GRBL, open <strong>Files</strong>, turn on <strong>Also G-code</strong> and
+set the sentence under it: <em>Cut at</em> <strong>1000</strong> <em>mm/min, power S</em> <strong>1000</strong>, <strong>1</strong> <em>pass</em>.</p>
 <ul>
 <li><strong>Speed and power</strong> depend entirely on your machine and material. Start from the material's
   recommended settings, and test on scrap. <code>S</code> is in GRBL's power units; <code>S1000</code> is full power with
@@ -86,23 +87,23 @@ under it: <em>Cut at</em> <strong>1000</strong> <em>mm/min, power S</em> <strong
 position and the size.</p>
 <h2 id="8-save">8. Save</h2>
 <p>Press <strong>Save <em>N</em> sheets…</strong> and choose a folder. You get one SVG per colour, <code>name-all.svg</code> with
-every colour as its own group, <code>name.dxf</code> and, if on, <code>name.gcode</code>.</p>
+every colour as its own group, <code>name.dxf</code> and, if on, a <code>.gcode</code> beside each sheet.</p>
 <ul>
 <li><strong>LightBurn</strong>: import <code>name-all.svg</code> (or the DXF). Each colour arrives as its own layer; set a
   cut operation per layer.</li>
 <li><strong>CAD and CAM programs</strong> (Fusion, FreeCAD, VCarve, Carbide Create): import <code>name.dxf</code>. It is R12
   DXF, the version every program reads, one layer per colour, closed polylines in millimetres,
   curves as true arcs, which CAM turns into <code>G2</code>/<code>G3</code> moves.</li>
-<li><strong>GRBL</strong>: send <code>name.gcode</code> with your usual sender.</li>
+<li><strong>GRBL</strong>: send each sheet's <code>.gcode</code> with your usual sender, on its own material.</li>
 </ul>
 <p><strong>Studio Lite:</strong> Save downloads the files.</p>
 <h2 id="engraving-lines-with-pen-or-score">Engraving lines with "Pen or score"</h2>
-<p><strong>Pen or score</strong> sets the <strong>Lines</strong> mode: every line in the drawing is followed once, along its
-centre, rather than around both of its edges. The <strong>Drawing</strong> card sets the tip width (the preview
-shows the line the tool will leave) and which lines count as lines: <em>Lines up to</em> <strong>x</strong> <em>mm wide are
-drawn once</em> (0 for any width); wider parts are drawn round their outline. The DXF has lines as open
-polylines and outlines as closed ones. G-code works as above.</p><nav class="pagenav" aria-label="Previous and next page"><a class="prev" href="vinyl-htv.html"><span class="dir">Previous</span><span class="lbl">Layered vinyl and iron-on</span></a><span></span></nav></article></main>
-  <aside class="rail" aria-label="On this page"><h2 class="railh">On this page</h2><ul><li class="l2"><a href="#1-trace-it-or-bring-an-svg">1. Trace it, or bring an SVG</a></li><li class="l2"><a href="#2-choose-laser-or-sign-cutter">2. Choose "Laser or sign cutter"</a></li><li class="l2"><a href="#3-set-the-size-and-the-units-the-file-states">3. Set the size, and the units the file states</a></li><li class="l2"><a href="#4-measure-and-set-the-kerf">4. Measure and set the kerf</a></li><li class="l2"><a href="#5-for-a-router-dogbones-and-the-bit">5. For a router: dogbones and the bit</a></li><li class="l2"><a href="#6-check-before-you-cut">6. Check before you cut</a></li><li class="l2"><a href="#7-g-code-for-a-grbl-machine">7. G-code for a GRBL machine</a></li><li class="l2"><a href="#8-save">8. Save</a></li><li class="l2"><a href="#engraving-lines-with-pen-or-score">Engraving lines with "Pen or score"</a></li></ul></aside>
+<p>With <strong>Pen or score</strong>, every line in the drawing is followed once, along its centre, rather than
+around both of its edges. <em>The tip draws</em> <strong>x</strong> <em>wide</em> sets the tip (the finished view shows the
+line it will leave). Under <strong>Fine-tuning</strong>, <em>Lines up to</em> <strong>x</strong> <em>wide are drawn once</em> says which
+lines count as lines (0 for any width); wider parts are drawn round their edge. The DXF has lines as
+open polylines and outlines as closed ones. G-code works as above.</p><nav class="pagenav" aria-label="Previous and next page"><a class="prev" href="vinyl-htv.html"><span class="dir">Previous</span><span class="lbl">Layered vinyl and iron-on</span></a><span></span></nav></article></main>
+  <aside class="rail" aria-label="On this page"><h2 class="railh">On this page</h2><ul><li class="l2"><a href="#1-trace-it-or-bring-an-svg">1. Trace it, or bring an SVG</a></li><li class="l2"><a href="#2-choose-laser-or-cnc">2. Choose "Laser or CNC"</a></li><li class="l2"><a href="#3-set-the-size-the-bed-and-the-units-the-file-states">3. Set the size, the bed, and the units the file states</a></li><li class="l2"><a href="#4-measure-and-set-the-kerf">4. Measure and set the kerf</a></li><li class="l2"><a href="#5-for-a-router-dogbones-and-the-bit">5. For a router: dogbones and the bit</a></li><li class="l2"><a href="#6-check-before-you-cut">6. Check before you cut</a></li><li class="l2"><a href="#7-g-code-for-a-grbl-machine">7. G-code for a GRBL machine</a></li><li class="l2"><a href="#8-save">8. Save</a></li><li class="l2"><a href="#engraving-lines-with-pen-or-score">Engraving lines with "Pen or score"</a></li></ul></aside>
 </div>
 </body>
 </html>

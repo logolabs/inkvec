@@ -1,7 +1,7 @@
 """Draw the per-case distributions for the engine comparison: colour error and economy.
 
-Reads the per-item JSON produced by the 21-case harness (one row per case x engine) and
-writes two assets:
+Reads the 21 comparison pictures of the front page (`web/showcase.json`, which
+tools/showcase_data.py measures) and writes two assets:
 
   docs/assets/engine-distribution.png         dE00 (fidelity)
   docs/assets/engine-distribution-coords.png  coordinates emitted (economy)
@@ -9,7 +9,7 @@ writes two assets:
 Two charts rather than one with a second axis: dE00 and coordinate count differ in scale
 and meaning, and a dual-scale plot invents a correlation that is not in the data.
 
-One panel per chart with all five engines overlaid on a single shared axis, so the
+One panel per chart with all the engines overlaid on a single shared axis, so the
 comparison is direct and no series is drawn as a faded secondary. The LogoLabs palette
 carries exactly two categorical hues that clear the checks on charcoal -- copper and mint
 (validated: lightness band and chroma floor pass, normal-vision dE00 21.2, CVD 6.7 in the
@@ -18,8 +18,7 @@ the rest, with the legend and the table doing the naming. Every warm hue in the 
 family (gold, amber, red) sits within dE00 2.5-5.5 of copper under protan/deutan, so they
 cannot be added as further series.
 
-Metrics are computed exactly as bench/crosscompare_competitors.py computes them. House
-style comes from tools/make_github_readme_assets.py so this sits beside the other README
+House style comes from tools/make_github_readme_assets.py so this sits beside the other README
 visuals.
 """
 from __future__ import annotations
@@ -37,7 +36,7 @@ sys.path.insert(0, str(ROOT / "bench"))
 
 import make_github_readme_assets as house  # noqa: E402
 
-DATA = ROOT / "bench" / "engine_per_item.json"
+DATA = ROOT / "web" / "showcase.json"
 W, H = 1600, 720
 GRID = (42, 39, 36)
 INK, MUTED, COPPER = house.CREAM, house.MUTED, house.COPPER
@@ -48,29 +47,26 @@ MINT = (42, 168, 122)
 SERIES = [
     ("inkvec", "Inkvec", COPPER, None, 3),
     ("trazor-auto", "Trazor (auto)", MINT, None, 2),
-    ("vtracer-default", "VTracer 0.6.15 default", MINT, (8, 5), 2),
-    ("vtracer-1.0-default", "VTracer 1.0 default  (coincides with 0.6.15)", MINT, (2, 4), 2),
-    ("vtracer-1.0-simplify", "VTracer 1.0 --simplify 1.5", MINT, (11, 4, 2, 4), 2),
+    ("vtracer-default", "VTracer 0.6.15, default", MINT, (8, 5), 2),
+    ("vtracer-1.0-simplify", "VTracer 1.0.0-alpha.4, --simplify", MINT, (11, 4, 2, 4), 2),
 ]
 
 METRICS = {
     "de00": dict(
-        field="de00", asset="engine-distribution.png", x0=0.008, x1=6.0,
-        ticks=[0.01, 0.05, 0.1, 0.5, 1.0], fmt="{:.3f}", axis_fmt="{:g}",
+        field="de1024", asset="engine-distribution.png", x0=0.0005, x1=10.0,
+        ticks=[0.001, 0.01, 0.1, 1.0], fmt="{:.3f}", axis_fmt="{:g}",
         title="Per-case colour error by engine",
-        subtitle="21 cases, each traced from the identical 512 px raster · "
-                 "CIEDE2000 (dE00) at 1024 px · one dot per case · x is log scale",
-        footer="cumulative fraction of cases (0 → 1) against dE00, log scale · "
-               "data: bench/engine_per_item.json",
+        subtitle="21 pictures, every engine given the same 1024 px raster · further left is better",
+        footer="The part of the pictures drawn with at most this colour error (CIEDE2000 at 1024 px). "
+               "Data: web/showcase.json",
     ),
     "coordinates": dict(
-        field="coordinates", asset="engine-distribution-coords.png", x0=40.0, x1=8000.0,
-        ticks=[50, 100, 500, 1000, 5000], fmt="{:,.0f}", axis_fmt="{:,.0f}",
+        field="coordinates", asset="engine-distribution-coords.png", x0=1.0, x1=20000.0,
+        ticks=[10, 100, 1000, 10000], fmt="{:,.0f}", axis_fmt="{:,.0f}",
         title="Per-case coordinate count by engine",
-        subtitle="same 21 cases · geometry parameters emitted · a primitive counts as 2, "
-                 "a cubic as 6 · one dot per case · x is log scale",
-        footer="cumulative fraction of cases (0 → 1) against coordinates emitted, log "
-               "scale · data: bench/engine_per_item.json",
+        subtitle="The same 21 pictures · further left is leaner",
+        footer="The part of the pictures drawn with at most so many coordinates: a primitive counts as 2, "
+               "a cubic as 6. Data: web/showcase.json",
     ),
 }
 
@@ -135,8 +131,6 @@ def draw(metric_key: str, data: list[dict]) -> None:
 
     by_engine: dict[str, list[float]] = {}
     for row in data:
-        if "error" in row or row.get(field) is None:
-            continue
         by_engine.setdefault(row["engine"], []).append(float(row[field]))
 
     img = house.canvas(W, H)
@@ -188,13 +182,12 @@ def draw(metric_key: str, data: list[dict]) -> None:
         d.text((mx + 7, PY0 + 10), f"Inkvec median {fmt.format(med)}",
                font=tick, fill=COPPER)
 
-    # Legend + table view, one row per engine: name, then the numbers.
     # Legend + table view, one row per engine: swatch and name, then the numbers beneath.
     cols = (52, 168, 268)
     for cx, head in zip(cols, ("median", "mean", "max")):
         d.text((LX + cx, PY0 - 26), head, font=house.sans(14), fill=MUTED)
     for r, (key, label, colour, dash, width) in enumerate(SERIES):
-        ry = PY0 + 10 + r * 36
+        ry = PY0 + 10 + r * 58
         draw_line(d, [(LX, ry + 8), (LX + 42, ry + 8)], colour, width, dash)
         d.text((LX + 54, ry), label, font=house.sans(15), fill=INK)
         vals = sorted(float(v) for v in by_engine.get(key, []))
@@ -203,7 +196,7 @@ def draw(metric_key: str, data: list[dict]) -> None:
         med = vals[len(vals) // 2]
         for cx, val in zip(cols, (fmt.format(med), fmt.format(sum(vals) / len(vals)),
                                   fmt.format(max(vals)))):
-            d.text((LX + cx, ry + 19), val, font=house.sans(15), fill=MUTED)
+            d.text((LX + cx, ry + 23), val, font=house.sans(15), fill=MUTED)
 
     d.text((120, 690), m["footer"], font=tick, fill=MUTED)
     out = ROOT / "docs" / "assets" / m["asset"]
@@ -212,7 +205,9 @@ def draw(metric_key: str, data: list[dict]) -> None:
 
 
 def main() -> int:
-    data = json.loads(DATA.read_text(encoding="utf-8"))
+    sets = json.loads(DATA.read_text(encoding="utf-8"))["sets"]
+    cases = next(s["cases"] for s in sets if s["id"] == "bench")
+    data = [{"engine": engine, **row} for case in cases for engine, row in case["m"].items()]
     for key in METRICS:
         draw(key, data)
     return 0

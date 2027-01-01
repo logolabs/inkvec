@@ -626,9 +626,46 @@ fn thin_variants_of_an_ink_merge_on_a_lossy_intake_and_thick_ones_stay() {
     clean.merge_same_inks(&inks, None);
     assert_eq!(clean.to_labels(), labels, "the clean threshold keeps both");
     let mut lossy = RunLabels::new(&labels, w, h);
-    lossy.merge_same_inks(&inks, Some(crate::color::SOFT_SAME_INK_DE00));
+    lossy.merge_same_inks(&inks, Some(1.0));
     let out = lossy.to_labels();
     assert_eq!(out[5 * w + 5], 0, "the sliver joins the black around it");
     assert_eq!(out[5 * w + 16], 1, "the block with an interior stays");
     lossy.assert_canonical();
+}
+
+/// The olive specks that a hard-pressed JPEG leaves on an orange face: as bright as it, off in
+/// colour only. The coarser the file's steps, the further off a thin piece may be; one of another
+/// brightness is a shape, and so is one with an interior.
+#[test]
+fn a_thin_variant_may_be_as_far_off_in_colour_as_the_codec_rounds() {
+    let level = |c: [u8; 3]| [c[0], c[1], c[2], 255].map(|v| f32::from(v) / 255.0);
+    let orange = level([237, 110, 55]);
+    let olive = level([201, 130, 55]);
+    let darker = level([201, 90, 45]);
+    let (w, h) = (24, 24);
+    let drawn = |ink: [f32; 4], colour_step: f32| {
+        let labels: Vec<u16> = (0..w * h)
+            .map(|p| {
+                let (x, y) = (p % w, p / w);
+                let speck = (4..=6).contains(&x) && (4..=9).contains(&y);
+                let block = (12..=20).contains(&x) && (12..=20).contains(&y);
+                u16::from(speck || block)
+            })
+            .collect();
+        let mut runs = RunLabels::new(&labels, w, h);
+        runs.merge_same_inks(&[orange, ink], Some(colour_step));
+        let out = runs.to_labels();
+        (out[6 * w + 5], out[16 * w + 16])
+    };
+    assert_eq!(
+        drawn(olive, 1.0),
+        (1, 1),
+        "quality 80 moves no colour so far"
+    );
+    assert_eq!(drawn(olive, 3.5), (0, 1), "the speck goes, the block stays");
+    assert_eq!(
+        drawn(darker, 3.5),
+        (1, 1),
+        "brightness is what a codec keeps"
+    );
 }

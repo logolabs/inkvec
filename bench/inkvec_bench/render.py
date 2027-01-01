@@ -8,9 +8,11 @@ differences this benchmark exists to measure.
 from __future__ import annotations
 
 import io
+import os
 import re
 import xml.etree.ElementTree as ET
 from functools import lru_cache
+from pathlib import Path
 
 import numpy as np
 from PIL import Image
@@ -33,6 +35,26 @@ def _backend():
             "typical Windows installs.)"
         ) from e
     return resvg_py
+
+
+#: Where `cargo build --release --manifest-path bench/raster/Cargo.toml` leaves its library.
+NATIVE_DIR = Path(__file__).resolve().parents[1] / "raster" / "target" / "release"
+NATIVE_NAMES = ("libinkvec_raster.so", "libinkvec_raster.dylib", "inkvec_raster.dll")
+
+
+@lru_cache(maxsize=1)
+def _native():
+    """The gate's own renderer (`bench/raster`), or None if it has not been built: the pixels
+    of `resvg_py`, sooner. `INKVEC_RASTER=0` in the environment leaves it out."""
+    found = [NATIVE_DIR / name for name in NATIVE_NAMES if (NATIVE_DIR / name).exists()]
+    if not found or os.environ.get("INKVEC_RASTER") == "0":
+        return None
+    import ctypes
+    draw = ctypes.CDLL(str(found[0])).inkvec_raster
+    draw.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_uint32, ctypes.c_uint32,
+                     ctypes.c_void_p]
+    draw.restype = ctypes.c_int32
+    return draw
 
 
 _LEN_RE = re.compile(r"^\s*([0-9.eE+-]+)\s*(px)?\s*$")
@@ -137,17 +159,29 @@ def fit_viewbox(svg: str, width: int, height: int, margin: float = 0.0) -> str:
     return svg[: m0.start(1)] + f"{x:g} {y:g} {w:g} {h:g}" + svg[m0.end(1):]
 
 
+def pixels(svg: str, width: int, height: int, margin: float = 0.0,
+           resample: int = Image.LANCZOS) -> np.ndarray:
+    """Rasterize to an ``(H, W, 4)`` uint8 RGBA array, straight (unpremultiplied).
+    `resample` is how a picture that came back at another size is brought to this one."""
+    svg, _ = normalize_svg(svg)
+    width, height = int(width), int(height)
+    svg = fit_viewbox(svg, width, height, margin)
+    # The gate's own renderer holds no fonts and reads no pictures.
+    if (draw := _native()) and "<text" not in svg and "<image" not in svg:
+        raw = svg.encode("utf-8")
+        out = np.empty((height, width, 4), dtype=np.uint8)
+        if draw(raw, len(raw), width, height, out.ctypes.data):
+            return out
+    png = _backend().svg_to_bytes(svg_string=svg, width=width, height=height)
+    img = Image.open(io.BytesIO(bytes(png))).convert("RGBA")
+    if img.size != (width, height):
+        img = img.resize((width, height), resample)
+    return np.asarray(img, dtype=np.uint8)
+
+
 def render(svg: str, width: int, height: int, margin: float = 0.0) -> np.ndarray:
     """Rasterize to an ``(H, W, 4)`` float32 RGBA array in [0, 1], straight (unpremultiplied)."""
-    svg, _ = normalize_svg(svg)
-    svg = fit_viewbox(svg, int(width), int(height), margin)
-    out = _backend().svg_to_bytes(svg_string=svg, width=int(width), height=int(height))
-    if isinstance(out, list):
-        out = bytes(out)
-    img = Image.open(io.BytesIO(out)).convert("RGBA")
-    if img.size != (width, height):
-        img = img.resize((width, height), Image.LANCZOS)
-    return np.asarray(img, dtype=np.float32) / 255.0
+    return pixels(svg, width, height, margin).astype(np.float32) / 255.0
 
 
 def render_to_png(svg: str, width: int, height: int) -> bytes:
@@ -170,6 +204,23 @@ def composite(rgba: np.ndarray, bg: tuple[float, float, float] = (1.0, 1.0, 1.0)
     """Composite straight RGBA over a solid background, returning ``(H, W, 3)`` float32."""
     a = rgba[..., 3:4]
     return rgba[..., :3] * a + np.asarray(bg, dtype=np.float32) * (1.0 - a)
+
+
+def over_white(rgba8: np.ndarray) -> np.ndarray:
+    """8-bit straight RGBA over a white page as 8-bit RGB: `composite` rounded half up. Only
+    the partly covered pixels need the arithmetic."""
+    px = rgba8.reshape(-1, 4)
+    out = px[:, :3].copy()
+    out[px[:, 3] == 0] = 255
+    part = partly_covered(px)
+    over = composite(px[part].astype(np.float32) / 255.0)
+    out[part] = (np.clip(over, 0, 1) * 255 + 0.5).astype(np.uint8)
+    return out.reshape(*rgba8.shape[:-1], 3)
+
+
+def partly_covered(px: np.ndarray) -> np.ndarray:
+    """Indices of the pixels among the RGBA rows `px` that are neither solid nor empty."""
+    return np.flatnonzero(px[:, 3] - 1 < 254)        # 0 wraps round to 255
 
 
 def show_through(rgba: np.ndarray) -> np.ndarray:

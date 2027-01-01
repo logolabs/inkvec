@@ -47,7 +47,7 @@
 //!   instead, and 30% of the screen set's files filled their holes back in for any
 //!   consumer that ignored it.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{hash_map::Entry, HashMap, HashSet};
 
 use inkvec_core::Point;
 use inkvec_fit::{
@@ -61,13 +61,17 @@ use crate::faces::{FaceRings, Layers, Ring};
 use crate::harmonize;
 use crate::naming::colour_name;
 use crate::pathdata::{emit_decimals, fmt_path, fmt_ring, fmt_ring_with};
-use crate::primitive::{annulus_stroke, primitive_d, primitive_element, stroke_element};
+use crate::primitive::{
+    annulus_stroke, primitive_d, primitive_element, stroke_element, stroke_tolerance,
+};
 use crate::rings::{self, point_in_ring, ring_area, Nesting};
 use crate::seams;
 
 mod completion;
 mod holes;
+mod underlap;
 mod winding;
+use underlap::{seam_faces, seam_overrides};
 pub(crate) use winding::for_nonzero;
 
 /// Everything the colour emitter writes from: the settled geometry, fills and transparency
@@ -120,14 +124,6 @@ pub(crate) struct ColorDoc<'a> {
     pub evidence: Option<harmonize::Evidence<'a>>,
 }
 
-impl<'a> ColorDoc<'a> {
-    /// The same document with `ribbons` as the faces written as strokes
-    /// ([`crate::ribbons`]).
-    pub(crate) fn with_ribbons(self, ribbons: &'a crate::ribbons::Ribbons) -> ColorDoc<'a> {
-        ColorDoc { ribbons, ..self }
-    }
-}
-
 /// How the colour document is written: the output flags that change it.
 #[derive(Clone, Copy)]
 pub(crate) struct EmitOptions {
@@ -147,6 +143,8 @@ pub(crate) struct EmitOptions {
     pub use_symbols: bool,
     /// Complete each face behind what is painted over it ([`crate::layers`]).
     pub layers: bool,
+    /// The most a face reaches under its neighbour, px ([`crate::seams`]).
+    pub underlap: f64,
 }
 
 /// Emit the map as a **stacked** document: faces painted back to front, each drawing only
@@ -241,54 +239,70 @@ pub(crate) fn emit_color(doc: &ColorDoc, opts: &EmitOptions) -> String {
         fitted: doc.fitted,
         prims: doc.prims,
         fills: &paint.fills,
+        glazes: &paint.glazes,
         opac: &paint.opac,
         ids: &ids,
         children: &children,
         drawn,
         holes: &stack.holes,
         decimals,
+        size: (doc.w, doc.h),
+        underlap: opts.underlap,
         harmonized_d: &harmonized.d,
         symbol_use: &harmonized.symbols,
         strokes: &strokes,
         completed: &no_completions,
     };
-    let mut painted = Vec::new();
-    let mut body = writer.body(&roots, &seams::Overrides::new(), &mut painted);
-    write_ribbons(doc, &mut body, &mut painted);
-
-    // Each face completed behind what is painted over it (see `crate::layers`), in the paint
-    // ranks the first pass settled. The second pass writes completed faces in the same
-    // places, so every rank a completion relied on still holds.
-    let completed = if opts.layers {
-        completion::complete_layers(doc, &nest, &stack, &paint, &writer, &painted, decimals)
-    } else {
-        HashMap::new()
-    };
+    let unmoved = seams::Overrides::new();
+    let (mut body, mut painted) = write_body(doc, &writer, &roots, &unmoved);
+    let alone = underlap::alone(doc, &nest, &stack, &paint, &writer, &painted);
     let writer = Writer {
-        completed: &completed,
+        harmonized_d: &alone,
         ..writer
     };
+
+    // Each face completed behind what is painted over it (see `crate::layers`), in the paint
+    // order that makes the whole cheapest. The next pass writes completed faces in the same
+    // places, so every rank a completion relied on still holds.
+    let layered = opts.layers.then(|| {
+        completion::complete_layers(doc, &nest, &stack, &paint, &writer, &roots, &painted)
+    });
+    let layers = layered.unwrap_or_default();
+    let (roots, children) = match &layers.order {
+        Some((roots, children)) => (roots, children),
+        None => (&roots, &children),
+    };
+    let writer = Writer {
+        children,
+        completed: &layers.completed,
+        ..writer
+    };
+    if layers.order.is_some() {
+        (body, painted) = write_body(doc, &writer, roots, &unmoved);
+    }
 
     // Side-by-side faces: the lower reaches under the upper so no ground shows through
     // their shared edge (see `crate::seams`); a completed face already does. The first pass
     // settled the paint order; the second writes the moved and completed outlines, and is
     // skipped when nothing changes.
     if let Some(moved) = seam_overrides(doc, &nest, &stack, &paint, &writer, &painted) {
-        body = writer.body(&roots, &moved, &mut Vec::new());
-        write_ribbons(doc, &mut body, &mut Vec::new());
-    } else if !completed.is_empty() {
-        body = writer.body(&roots, &seams::Overrides::new(), &mut Vec::new());
-        write_ribbons(doc, &mut body, &mut Vec::new());
+        body = write_body(doc, &writer, roots, &moved).0;
+    } else if !layers.completed.is_empty() {
+        body = write_body(doc, &writer, roots, &unmoved).0;
     }
 
     write_layers(doc, decimals, &mut body);
 
+    document((doc.w, doc.h), &defs, &body)
+}
+
+/// The file: its definitions, if it has any, and its elements on a page of `w` by `h`.
+fn document((w, h): (usize, usize), defs: &str, body: &str) -> String {
     let defs_block = if defs.is_empty() {
         String::new()
     } else {
         format!("<defs>{defs}</defs>")
     };
-    let (w, h) = (doc.w, doc.h);
     format!(
         "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"-0.5 -0.5 {w} {h}\" width=\"{w}\" height=\"{h}\">{defs_block}{body}</svg>"
     )
@@ -704,12 +718,48 @@ fn debug_dump(doc: &ColorDoc, nest: &Nesting, stack: &Stacking) {
 struct Paint {
     /// Per face, the `fill` value: `#rrggbb`, or `url(#…)` for a gradient.
     fills: Vec<String>,
+    /// Per face, the `fill` values of the see-through layers painted over it in turn, each
+    /// in the face's own shape once more.
+    glazes: Vec<Vec<String>>,
     /// Per face, the attribute written after the fill: ` fill-opacity="…"`, or empty for
     /// an opaque face -- every face of an image that had no alpha channel to begin with.
     opac: Vec<String>,
     /// Per face, the colour of the ground under a recovered layer, for a face that lies
     /// under one; such a face is painted with this and the layer composited on top.
     base_of: Vec<Option<[f32; 3]>>,
+}
+
+/// The gradients of a drawing, each written once however many faces are painted with it. A
+/// head of hair behind a hand is 16 faces with one fill of nine gradients: written per face
+/// they were 59 of the file's 72 KB (`noto-emoji/emoji_u1f926_1f3ff` at 512 px).
+struct Defs<'a> {
+    text: &'a mut String,
+    /// What refers to a gradient, by all that is written of it but its id.
+    known: HashMap<String, String>,
+}
+
+impl Defs<'_> {
+    /// The `fill` value for the gradient `write` writes under the id it is given: `id`, unless
+    /// an equal one is there already.
+    fn paint(&mut self, id: String, write: impl Fn(&str) -> String) -> String {
+        match self.known.entry(write("")) {
+            Entry::Occupied(e) => e.get().clone(),
+            Entry::Vacant(e) => {
+                self.text.push_str(&write(&id));
+                e.insert(format!("url(#{id})")).clone()
+            }
+        }
+    }
+
+    /// The same for a fill that may be flat: `write` gives the gradient, empty for a flat
+    /// one, and the `fill` value.
+    fn fill(&mut self, id: String, write: impl Fn(&str) -> (String, String)) -> String {
+        let (gradient, flat) = write("");
+        if gradient.is_empty() {
+            return flat;
+        }
+        self.paint(id, |id| write(id).0)
+    }
 }
 
 /// Stage 4: every face's fill and opacity attributes, appending the gradient definitions
@@ -722,6 +772,10 @@ struct Paint {
 /// merging then writes them as one path.
 fn face_paint(doc: &ColorDoc, stack: &Stacking, defs: &mut String) -> Paint {
     let n = doc.order.len();
+    let mut defs = Defs {
+        text: defs,
+        known: HashMap::new(),
+    };
     let base_of: Vec<Option<[f32; 3]>> = (0..n)
         .map(|i| {
             let (an, _) = doc.layers?;
@@ -734,13 +788,27 @@ fn face_paint(doc: &ColorDoc, stack: &Stacking, defs: &mut String) -> Paint {
         .collect();
     let face_opacity = |i: usize| -> f32 { stack.thin.get(i).copied().unwrap_or(1.0) };
     let fills: Vec<String> = (0..n)
-        .map(|i| face_fill(doc, i, face_opacity(i), base_of[i], defs))
+        .map(|i| face_fill(doc, i, face_opacity(i), base_of[i], &mut defs))
+        .collect();
+    let glazes = (0..n)
+        .map(|i| {
+            let plain = base_of[i].is_some() || doc.fades.get(i).is_some_and(|f| f.is_some());
+            let glazes = match doc.fill_fits.get(i) {
+                Some(f) if !plain => f.model.glazes(),
+                _ => &[],
+            };
+            let one = |(k, g): (usize, &gradient::Glaze)| {
+                defs.paint(format!("g{i}-{}", k + 1), |id| g.to_svg(id))
+            };
+            glazes.iter().enumerate().map(one).collect()
+        })
         .collect();
     let opac: Vec<String> = (0..n)
         .map(|i| opacity_attr(doc, i, face_opacity(i)))
         .collect();
     Paint {
         fills,
+        glazes,
         opac,
         base_of,
     }
@@ -759,43 +827,32 @@ fn face_paint(doc: &ColorDoc, stack: &Stacking, defs: &mut String) -> Paint {
 /// it is written. Only flat fills: a gradient's stops would each need the same
 /// treatment, and a translucent gradient is rare enough that keeping today's behaviour
 /// beats a half-done one.
-fn face_fill(
-    doc: &ColorDoc,
-    i: usize,
-    a: f32,
-    base: Option<[f32; 3]>,
-    defs: &mut String,
-) -> String {
+fn face_fill(doc: &ColorDoc, i: usize, a: f32, base: Option<[f32; 3]>, defs: &mut Defs) -> String {
     if let Some(base) = base {
         return inkvec_trace::color::to_hex(base);
     }
     // A fade traced natively: linear, radial or elliptical, with the stops the fitter
     // found, all in one colour at their own opacities.
     if let Some((model, color)) = doc.fades.get(i).and_then(|f| f.as_ref()) {
-        let (frag, attr) = gradient::fade_to_svg(model, color, &format!("f{i}"));
-        defs.push_str(&frag);
-        return attr;
+        return defs.fill(format!("f{i}"), |id| {
+            gradient::fade_to_svg(model, color, id)
+        });
     }
     // A fade is written as the gradient an editor would use: one colour, two
     // `stop-opacity` values, along the axis the alpha was measured to run.
     if let Some(r) = doc.alpha_ramps.get(i).copied().flatten() {
         let hex = inkvec_trace::color::to_hex(r.color);
-        defs.push_str(&format!(
-            "<linearGradient id=\"a{i}\" gradientUnits=\"userSpaceOnUse\" x1=\"{:.2}\" y1=\"{:.2}\" x2=\"{:.2}\" y2=\"{:.2}\"><stop offset=\"0\" stop-color=\"{hex}\" stop-opacity=\"{:.3}\"/><stop offset=\"1\" stop-color=\"{hex}\" stop-opacity=\"{:.3}\"/></linearGradient>",
+        return defs.paint(format!("a{i}"), |id| format!(
+            "<linearGradient id=\"{id}\" gradientUnits=\"userSpaceOnUse\" x1=\"{:.2}\" y1=\"{:.2}\" x2=\"{:.2}\" y2=\"{:.2}\"><stop offset=\"0\" stop-color=\"{hex}\" stop-opacity=\"{:.3}\"/><stop offset=\"1\" stop-color=\"{hex}\" stop-opacity=\"{:.3}\"/></linearGradient>",
             r.p0.x, r.p0.y, r.p1.x, r.p1.y, r.a0, r.a1
         ));
-        return format!("url(#a{i})");
     }
     match doc.fill_fits.get(i) {
         Some(f) => match (&f.model, a < 1.0) {
             (gradient::FillModel::Flat(c), true) => {
                 inkvec_trace::color::to_hex(unmatte(*c, a, doc.matte))
             }
-            _ => {
-                let (frag, attr) = gradient::fill_to_svg(&f.model, &format!("g{i}"));
-                defs.push_str(&frag);
-                attr
-            }
+            _ => defs.fill(format!("g{i}"), |id| gradient::fill_to_svg(&f.model, id)),
         },
         None => doc
             .face_color
@@ -885,7 +942,7 @@ fn face_ids(doc: &ColorDoc) -> Vec<String> {
     let mut used: HashMap<&'static str, usize> = HashMap::new();
     let mut ids: Vec<String> = Vec::with_capacity(doc.order.len());
     for i in 0..doc.order.len() {
-        let base = match doc.fill_fits.get(i).map(|f| &f.model) {
+        let base = match doc.fill_fits.get(i).map(|f| f.model.base()) {
             Some(gradient::FillModel::Flat(c)) => colour_name(*c),
             Some(gradient::FillModel::Linear { c0, c1, .. })
             | Some(gradient::FillModel::Radial { c0, c1, .. }) => colour_name([
@@ -893,6 +950,8 @@ fn face_ids(doc: &ColorDoc) -> Vec<String> {
                 0.5 * (c0[1] + c1[1]),
                 0.5 * (c0[2] + c1[2]),
             ]),
+            // A base is never glazed.
+            Some(gradient::FillModel::Glazed { .. }) => "shape",
             None => doc
                 .face_color
                 .get(i)
@@ -923,14 +982,22 @@ fn annulus_strokes(
     decimals: usize,
 ) -> HashMap<usize, String> {
     let (order, holes, fills, opac) = (doc.order, &stack.holes, &paint.fills, &paint.opac);
-    let single_prim = |f: usize| -> Option<&PrimitiveKind> {
+    let single_prim = |f: usize| -> Option<(usize, &PrimitiveKind)> {
         let &[k] = drawn[f].as_slice() else {
             return None;
         };
         let &[(e, _)] = order[f][k].as_slice() else {
             return None;
         };
-        doc.prims.get(e).and_then(|p| p.as_ref()).map(|p| &p.kind)
+        let prim = doc.prims.get(e).and_then(|p| p.as_ref())?;
+        Some((e, &prim.kind))
+    };
+    // The middle one of what an outline's points are doubted by; without them, all there is.
+    let doubt = |e: usize| {
+        let points = doc.evidence.as_ref().and_then(|v| v.polys.get(e));
+        let mut s = points.map_or(Vec::new(), |p| p.sigma.clone());
+        s.sort_by(f64::total_cmp);
+        s.get(s.len() / 2).copied().unwrap_or(f64::INFINITY)
     };
     (0..order.len())
         .filter(|&i| {
@@ -942,8 +1009,9 @@ fn annulus_strokes(
                 && !harmonized.symbols.contains_key(&i)
         })
         .filter_map(|i| {
-            let (o, h) = (single_prim(i)?, single_prim(holes[i][0])?);
-            let (mid, width) = annulus_stroke(o, h)?;
+            let ((a, o), (b, h)) = (single_prim(i)?, single_prim(holes[i][0])?);
+            let tol = stroke_tolerance(doubt(a).max(doubt(b)));
+            let (mid, width) = annulus_stroke(o, h, tol)?;
             Some((i, stroke_element(&mid, width, &fills[i], decimals)?))
         })
         .collect()
@@ -971,6 +1039,8 @@ struct Writer<'a> {
     prims: &'a [Option<PrimitiveFit>],
     /// Per face, the `fill` value ([`Paint::fills`]).
     fills: &'a [String],
+    /// Per face, the `fill` values of the layers over it ([`Paint::glazes`]).
+    glazes: &'a [Vec<String>],
     /// Per face, the opacity attribute ([`Paint::opac`]).
     opac: &'a [String],
     /// Per face, its element id.
@@ -983,6 +1053,10 @@ struct Writer<'a> {
     holes: &'a [Vec<usize>],
     /// Decimals per coordinate.
     decimals: usize,
+    /// Width and height of the page, px.
+    size: (usize, usize),
+    /// The most a face reaches under its neighbour, px.
+    underlap: f64,
     /// Faces whose `d` is a harmonized consensus.
     harmonized_d: &'a HashMap<usize, String>,
     /// Faces written as a `<use>` of a shared symbol: (symbol id, transform).
@@ -1037,8 +1111,10 @@ impl Writer<'_> {
         let mut ring_d = |ring: &Ring, own: bool| match (ring.len() == 1)
             .then(|| self.prims.get(ring[0].0).and_then(|p| p.as_ref()))
             .flatten()
-            .and_then(|pf| primitive_d(&pf.kind, decimals))
-        {
+            .and_then(|pf| match own {
+                true => primitive_d(&self.grown(i, ring[0], &pf.kind, under), decimals),
+                false => primitive_d(&pf.kind, decimals),
+            }) {
             Some(p) => d.push_str(&p),
             None if own && !under.is_empty() => fmt_ring_with(
                 ring,
@@ -1058,6 +1134,22 @@ impl Writer<'_> {
             }
         }
         d
+    }
+
+    /// The primitive `kind` that is the outline of face `i`, its edge `(k, reversed)`, as much
+    /// larger as `under` has that edge reach under the shape around it.
+    fn grown(
+        &self,
+        i: usize,
+        (k, reversed): (usize, bool),
+        kind: &PrimitiveKind,
+        under: &seams::Overrides,
+    ) -> PrimitiveKind {
+        let by = under.get(&(i, k)).map_or(0.0, |moved| match reversed {
+            true => seams::least_move(&self.fitted[k].reversed(), moved),
+            false => seams::least_move(&self.fitted[k], moved),
+        });
+        crate::primitive::grown(kind, by)
     }
 
     /// The element a face is written as on its own, and whether it is a primitive (or
@@ -1108,7 +1200,8 @@ impl Writer<'_> {
         if drawn.len() == 1 && self.order[i][drawn[0]].len() == 1 && self.holes[i].is_empty() {
             let (k, _) = self.order[i][drawn[0]][0];
             if let Some(pf) = self.prims.get(k).and_then(|p| p.as_ref()) {
-                if let Some(mut el) = primitive_element(&pf.kind, fill, alpha, self.decimals) {
+                let kind = self.grown(i, self.order[i][drawn[0]][0], &pf.kind, under);
+                if let Some(mut el) = primitive_element(&kind, fill, alpha, self.decimals) {
                     if let Some(sp) = el.find(' ') {
                         el.insert_str(sp, &format!(" id=\"{id}\""));
                     }
@@ -1171,6 +1264,75 @@ impl Writer<'_> {
         )
     }
 
+    /// `shape`, the element of face `i`, as a clip with its fill and its glazes inside. Drawn
+    /// once per layer instead, the outline's soft edge would add up and the shape would grow:
+    /// 4 to 6 % more error on five of six icons.
+    fn glazed(&self, i: usize, shape: &str) -> String {
+        let (id, fill, opacity) = (&self.ids[i], &self.fills[i], &self.opac[i]);
+        let outline = shape
+            .replacen(&format!(" id=\"{id}\""), "", 1)
+            .replacen(&format!(" fill=\"{fill}\"{opacity}"), "", 1)
+            .replacen("fill-rule", "clip-rule", 1);
+        // Past the page on every side: no `--no-background` takes it for the page itself.
+        let (w, h) = (self.size.0 + 2, self.size.1 + 2);
+        let sheet = |f: &String| {
+            format!("<rect x=\"-1.5\" y=\"-1.5\" width=\"{w}\" height=\"{h}\" fill=\"{f}\"/>")
+        };
+        let sheets: String = std::iter::once(fill)
+            .chain(&self.glazes[i])
+            .map(sheet)
+            .collect();
+        format!(
+            "<clipPath id=\"{id}-clip\">{outline}</clipPath>\
+             <g id=\"{id}\" clip-path=\"url(#{id}-clip)\"{}>{sheets}</g>",
+            opacity.replacen("fill-opacity", "opacity", 1)
+        )
+    }
+
+    /// The faces of one nesting level by the element each is written in, a face that writes
+    /// nothing in none: see [`Writer::emit_level`].
+    fn elements(&self, members: &[usize], under: &seams::Overrides) -> Vec<Vec<usize>> {
+        let (fills, opac) = (self.fills, self.opac);
+        let mut done = vec![false; members.len()];
+        let mut out = Vec::new();
+        for a in 0..members.len() {
+            if done[a] {
+                continue;
+            }
+            done[a] = true;
+            let i = members[a];
+            if self.face_element(i, under).is_none() {
+                continue;
+            }
+            let mut group = vec![i];
+            let plain = |f: usize| fills[f].starts_with('#') && self.glazes[f].is_empty();
+            if !self.stands_alone(i) && plain(i) {
+                for b in a + 1..members.len() {
+                    if done[b]
+                        || fills[members[b]] != fills[i]
+                        || opac[members[b]] != opac[i]
+                        || !plain(members[b])
+                        || self.symbol_use.contains_key(&members[b])
+                    {
+                        continue;
+                    }
+                    let j = members[b];
+                    if self.face_element(j, under).is_none() {
+                        done[b] = true;
+                        continue;
+                    }
+                    if self.stands_alone(j) {
+                        continue;
+                    }
+                    done[b] = true;
+                    group.push(j);
+                }
+            }
+            out.push(group);
+        }
+        out
+    }
+
     /// Emit the faces of one nesting level, and recursively their children.
     ///
     /// Siblings are disjoint by construction -- every pixel belongs to one face -- so
@@ -1189,39 +1351,8 @@ impl Writer<'_> {
         painted: &mut Vec<(usize, usize)>,
         out: &mut String,
     ) {
-        let (fills, opac, ids) = (self.fills, self.opac, self.ids);
-        let mut done = vec![false; members.len()];
-        for a in 0..members.len() {
-            if done[a] {
-                continue;
-            }
-            done[a] = true;
-            let i = members[a];
-            if self.face_element(i, under).is_none() {
-                continue;
-            }
-            let mut group = vec![i];
-            if !self.stands_alone(i) && fills[i].starts_with('#') {
-                for b in a + 1..members.len() {
-                    if done[b]
-                        || fills[members[b]] != fills[i]
-                        || opac[members[b]] != opac[i]
-                        || self.symbol_use.contains_key(&members[b])
-                    {
-                        continue;
-                    }
-                    let j = members[b];
-                    if self.face_element(j, under).is_none() {
-                        done[b] = true;
-                        continue;
-                    }
-                    if self.stands_alone(j) {
-                        continue;
-                    }
-                    done[b] = true;
-                    group.push(j);
-                }
-            }
+        for group in self.elements(members, under) {
+            let i = group[0];
             // Members completed as primitives are written as elements of their own, in the
             // group's place; the rest as one path, wound as a whole: a member's depth is
             // counted among every ring of the merged element, not only its own.
@@ -1248,6 +1379,10 @@ impl Writer<'_> {
                     element.push_str(&el);
                 }
             }
+            // A glazed face is never merged, so the element is all its own.
+            if !self.glazes[i].is_empty() {
+                element = self.glazed(i, &element);
+            }
             // One element is one paint: its members share a rank, so none of them reaches
             // under another -- inside one compound path an overlap would cancel to a hole
             // (or, wound for nonzero, count twice), and a shared edge inside one path cannot
@@ -1261,7 +1396,7 @@ impl Writer<'_> {
             }
             // A face with things inside it becomes a group, so selecting the group
             // selects the shape and its contents together.
-            out.push_str(&format!("<g id=\"{}-group\">", ids[i]));
+            out.push_str(&format!("<g id=\"{}-group\">", self.ids[i]));
             out.push_str(&element);
             for &j in &group {
                 self.emit_level(&self.children[j], under, painted, out);
@@ -1271,134 +1406,17 @@ impl Writer<'_> {
     }
 }
 
-/// The colour a face shows on average: the ground under a recovered layer, its flat fill,
-/// the mean of a gradient's two end stops, or its palette ink. sRGB 0..1.
-fn mean_ink(doc: &ColorDoc, base_of: &[Option<[f32; 3]>], i: usize) -> Option<[f32; 3]> {
-    if let Some(b) = base_of.get(i).copied().flatten() {
-        return Some(b);
-    }
-    match doc.fill_fits.get(i).map(|f| &f.model) {
-        Some(gradient::FillModel::Flat(c)) => Some(*c),
-        Some(gradient::FillModel::Linear { c0, c1, .. })
-        | Some(gradient::FillModel::Radial { c0, c1, .. }) => Some([
-            0.5 * (c0[0] + c1[0]),
-            0.5 * (c0[1] + c1[1]),
-            0.5 * (c0[2] + c1[2]),
-        ]),
-        None => doc
-            .face_color
-            .get(i)
-            .and_then(|&ci| doc.pal.rgb.get(ci))
-            .copied(),
-    }
-}
-
-/// Stage 8: the edges to move so side-by-side faces reach under each other, or `None`
-/// when the underlap is switched off or nothing moves.
-///
-/// `painted` is the paint rank of every face the first writing pass wrote. A face may
-/// reach under a neighbour (be the *lower* face) when its outline is written from its own
-/// rings -- not a harmonized consensus, a symbol or a stroke. It may be reached under (be
-/// the *upper* face) only when it paints opaque everywhere: no opacity attribute, no fade,
-/// no alpha ramp. A pair where one is already painted whole beneath the other (an
-/// ancestor in the stack) cannot seam and is skipped.
-///
-/// The seam between faces `v` and `u` shows a quarter of the ground `g` under the pair in
-/// place of their mix, so its strength is judged by the RGB distance
-/// `|g - (c_v + c_u)/2|` (Euclidean, channels 0..1), where `g` is the mean ink of their
-/// nearest common painted ancestor. Two faces with nothing painted under them seam against
-/// the page, which may be anything, and count as full contrast (1.0).
-fn seam_overrides(
+/// The document's elements, faces and then strokes, and the paint rank of each face written.
+fn write_body(
     doc: &ColorDoc,
-    nest: &Nesting,
-    stack: &Stacking,
-    paint: &Paint,
     writer: &Writer,
-    painted: &[(usize, usize)],
-) -> Option<seams::Overrides> {
-    let reach = seams::underlap_width();
-    if reach <= 0.0 {
-        return None;
-    }
-    let n = doc.order.len();
-    let (parent, dropped) = (&nest.parent, &stack.dropped);
-    let surviving = |i: usize| surviving_parent(parent, dropped, i);
-    let mut z = vec![None; n];
-    for &(f, rank) in painted {
-        z[f] = Some(rank);
-    }
-    let lower_ok: Vec<bool> = (0..n)
-        .map(|i| {
-            z[i].is_some()
-                && !writer.harmonized_d.contains_key(&i)
-                && !writer.symbol_use.contains_key(&i)
-                && !writer.strokes.contains_key(&i)
-                && !writer.completed.contains_key(&i)
-                && !doc.ribbons.elements.contains_key(&i)
-        })
-        .collect();
-    let upper_ok: Vec<bool> = (0..n)
-        .map(|i| {
-            z[i].is_some()
-                && paint.opac[i].is_empty()
-                && doc.fades.get(i).is_none_or(|f| f.is_none())
-                && doc.alpha_ramps.get(i).is_none_or(|r| r.is_none())
-        })
-        .collect();
-    // Already painted whole beneath: an ancestor in the stack.
-    let under = |v: usize, u: usize| -> bool {
-        let mut k = u;
-        while let Some(p) = surviving(k) {
-            if p == v {
-                return true;
-            }
-            k = p;
-        }
-        false
-    };
-    let ink = |i: usize| mean_ink(doc, &paint.base_of, i);
-    let contrast = |v: usize, u: usize| -> f32 {
-        let mut up = Vec::new();
-        let mut k = v;
-        while let Some(p) = surviving(k) {
-            up.push(p);
-            k = p;
-        }
-        let mut k = u;
-        let ground = loop {
-            match surviving(k) {
-                Some(p) if up.contains(&p) => break Some(p),
-                Some(p) => k = p,
-                None => break None,
-            }
-        };
-        match (ground.and_then(ink), ink(v), ink(u)) {
-            (Some(g), Some(a), Some(b)) => {
-                let d: f32 = (0..3)
-                    .map(|c| (g[c] - 0.5 * (a[c] + b[c])).powi(2))
-                    .sum::<f32>()
-                    .sqrt();
-                d
-            }
-            _ => 1.0,
-        }
-    };
-    let moved = seams::underlap(
-        &seams::Faces {
-            order: doc.order,
-            fitted: doc.fitted,
-            pts: &nest.pts,
-            drawn: &nest.outer,
-            outer: &nest.outer,
-            z: &z,
-            lower_ok: &lower_ok,
-            upper_ok: &upper_ok,
-            contrast: &contrast,
-        },
-        &under,
-        reach,
-    );
-    (!moved.is_empty()).then_some(moved)
+    roots: &[usize],
+    under: &seams::Overrides,
+) -> (String, Vec<(usize, usize)>) {
+    let mut painted = Vec::new();
+    let mut body = writer.body(roots, under, &mut painted);
+    write_ribbons(doc, &mut body, &mut painted);
+    (body, painted)
 }
 
 /// `--detect-strokes`: the faces written as strokes, appended after every

@@ -43,7 +43,7 @@ fn test_coincident_bezier_control_points() {
     assert!(!cubic_self_intersects(p, p, p, p));
 
     let seg = Segment::Cubic(p, p, p);
-    assert_eq!(seg.params(), 6.0);
+    assert_eq!(seg.params(), crate::multimodel::PARAMS_CUBIC);
     assert_eq!(seg.end(), p);
 
     // Case 2: p0 = p1 (start endpoint coincides with first control point)

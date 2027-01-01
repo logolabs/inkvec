@@ -78,7 +78,7 @@ option added to the tracer after this struct was generated can be passed with `T
 <!-- inkvec:options:begin -->
 | Option | Type | Default | Range | Meaning |
 |---|---|---|---|---|
-| `precision` | number | `0.1` | > 0 | Sets the description-length cost of a coordinate, in pixels: lambda = ln(extent / precision). Smaller values buy more detail with more coordinates. It does not set the digits written; coordinates are always written at 2 decimals. |
+| `precision` | number | `0.1` | > 0 | How far the drawing may stray from the measured edges for the sake of fewer coordinates, in pixels. At the default, 0.1, as far as the measurements themselves are in doubt; 0.05 follows them twice as closely with more coordinates, 0.2 half as closely with fewer. It does not set the digits written; coordinates are always written at 2 decimals. |
 | `min_area` | number | `2.0` | > 0 | Discard features smaller than this area, in square pixels. |
 | `colors` | integer | `64` | >= 1 and <= 4096 | Maximum palette size. |
 | `merge` | number | `0.035` | >= 0 | OKLab distance below which two colours are treated as one ink. |

@@ -21,48 +21,80 @@ const INK: [f32; 4] = [0.2, 0.4, 0.6, 1.0];
 const CLEAR: [f32; 4] = [0.0, 0.0, 0.0, 0.0];
 
 #[test]
-fn only_transparent_rasters_with_ink_on_the_ring_are_padded() {
-    // Opaque everywhere: never padded, whatever is on the border.
-    assert!(!touches_border(&flat(6, 5, INK)));
-    // Transparent, ink well inside: not padded.
+fn a_transparent_raster_with_ink_on_the_ring_has_a_clear_ground() {
+    // Transparent, ink well inside: nothing to do.
     let mut inside = flat(6, 5, CLEAR);
     set(&mut inside, 2, 2, INK);
-    assert!(!touches_border(&inside));
+    assert_eq!(ground(&inside), None);
     // Ink on each side of the ring in turn.
     for (x, y) in [(3, 0), (3, 4), (0, 2), (5, 2), (0, 0), (5, 4)] {
         let mut img = flat(6, 5, CLEAR);
         set(&mut img, x, y, INK);
-        assert!(touches_border(&img), "ink at ({x}, {y})");
+        assert_eq!(ground(&img), Some(CLEAR), "ink at ({x}, {y})");
     }
     // A faint fringe counts: any alpha above zero.
     let mut faint = flat(6, 5, CLEAR);
     set(&mut faint, 0, 3, [0.0, 0.0, 0.0, 1.0 / 255.0]);
-    assert!(touches_border(&faint));
+    assert_eq!(ground(&faint), Some(CLEAR));
     // An opaque sticker filling the canvas but for one transparent corner.
     let mut sticker = flat(6, 5, INK);
     set(&mut sticker, 0, 0, CLEAR);
-    assert!(touches_border(&sticker));
+    assert_eq!(ground(&sticker), Some(CLEAR));
     // One row, one column, empty.
-    assert!(touches_border(&flat(1, 1, [0.0, 0.0, 0.0, 0.5])));
-    assert!(!touches_border(&flat(0, 0, CLEAR)));
+    assert_eq!(ground(&flat(1, 1, [0.0, 0.0, 0.0, 0.5])), Some(CLEAR));
+    assert_eq!(ground(&flat(0, 0, CLEAR)), None);
 }
 
 #[test]
-fn the_pad_embeds_the_raster_at_pad_pad_in_clear_pixels() {
-    let mut img = flat(3, 2, CLEAR);
-    set(&mut img, 0, 0, INK);
-    set(&mut img, 2, 1, [1.0, 0.0, 0.0, 0.5]);
-    let p = pad(&img);
-    assert_eq!((p.width, p.height), (3 + 2 * PAD, 2 + 2 * PAD));
-    for y in 0..p.height {
-        for x in 0..p.width {
-            let inside = (PAD..PAD + 3).contains(&x) && (PAD..PAD + 2).contains(&y);
-            let want = if inside {
-                img.pixel(x - PAD, y - PAD)
-            } else {
-                CLEAR
-            };
-            assert_eq!(p.pixel(x, y), want, "({x}, {y})");
+fn an_opaque_raster_lies_on_the_page_its_corners_and_sides_show() {
+    const PAPER: [f32; 4] = [1.0, 1.0, 1.0, 1.0];
+    let with = |ink: &[(usize, usize)]| {
+        let mut img = flat(12, 10, PAPER);
+        ink.iter().for_each(|&(x, y)| set(&mut img, x, y, INK));
+        img
+    };
+    // One colour all over, or art that keeps off the border: nothing to do.
+    assert_eq!(ground(&flat(6, 5, INK)), None);
+    assert_eq!(ground(&with(&[(4, 4), (5, 4)])), None);
+    // Art on a side, and in two of the corners.
+    assert_eq!(ground(&with(&[(5, 0)])), Some(PAPER));
+    assert_eq!(ground(&with(&[(0, 9), (1, 9), (11, 9)])), Some(PAPER));
+    // The colour of a page is moved a little by a JPEG beside the art.
+    let mut jpeg = with(&[(5, 0), (6, 0)]);
+    set(&mut jpeg, 4, 0, [0.96, 0.97, 0.99, 1.0]);
+    assert_eq!(ground(&jpeg), Some(PAPER));
+    // Water all along the bottom ends with the picture, not a pixel before it.
+    let bottom: Vec<_> = (0..12).map(|x| (x, 9)).collect();
+    assert_eq!(ground(&with(&bottom)), None);
+    // A sky whose colour changes from pixel to pixel is no page.
+    let mut sky = with(&[(5, 0)]);
+    for i in 0..12 * 10 {
+        let v = 0.95 + 0.05 * (i % 37) as f32 / 37.0;
+        if sky.data[4 * i] == 1.0 {
+            sky.data[4 * i..4 * i + 3].fill(v);
+        }
+    }
+    assert_eq!(ground(&sky), None);
+}
+
+#[test]
+fn the_pad_embeds_the_raster_at_pad_pad_in_its_ground() {
+    for around in [CLEAR, [0.9, 0.9, 1.0, 1.0]] {
+        let mut img = flat(3, 2, around);
+        set(&mut img, 0, 0, INK);
+        set(&mut img, 2, 1, [1.0, 0.0, 0.0, 0.5]);
+        let p = pad(&img, around);
+        assert_eq!((p.width, p.height), (3 + 2 * PAD, 2 + 2 * PAD));
+        for y in 0..p.height {
+            for x in 0..p.width {
+                let inside = (PAD..PAD + 3).contains(&x) && (PAD..PAD + 2).contains(&y);
+                let want = if inside {
+                    img.pixel(x - PAD, y - PAD)
+                } else {
+                    around
+                };
+                assert_eq!(p.pixel(x, y), want, "({x}, {y})");
+            }
         }
     }
 }
@@ -108,13 +140,33 @@ fn every_emitted_form_moves_by_minus_pad() {
 #[test]
 fn relative_commands_keep_their_deltas_but_a_leading_m_moves() {
     assert_eq!(
-        shift_path_data("m5,6l1,1c1,2 3,4 5,6z", 2.0).unwrap(),
+        shift_path_data("m5,6l1,1c1,2 3,4 5,6z", 2.0, [20, 20]).unwrap(),
         "m3,4l1,1c1,2 3,4 5,6z"
     );
     // Several pairs after one M are linetos, all absolute.
-    assert_eq!(shift_path_data("M5,6 7,8", 2.0).unwrap(), "M3,4 5,6");
+    assert_eq!(
+        shift_path_data("M5,6 7,8", 2.0, [20, 20]).unwrap(),
+        "M3,4 5,6"
+    );
     // After the first pair, a relative m's further pairs are relative linetos.
-    assert_eq!(shift_path_data("m5,6 7,8", 2.0).unwrap(), "m3,4 7,8");
+    assert_eq!(
+        shift_path_data("m5,6 7,8", 2.0, [20, 20]).unwrap(),
+        "m3,4 7,8"
+    );
+}
+
+#[test]
+fn what_is_as_good_as_on_the_edge_goes_on_it() {
+    // A canvas of 12 by 10: its edges are at -0.5, 11.5 and 9.5.
+    assert_eq!(
+        shift_path_data(
+            "M1.53,11.46L13.52,1.44A9.53,9.53 0 0 1 11.50,1.48",
+            2.0,
+            [12, 10]
+        )
+        .unwrap(),
+        "M-0.50,9.50L11.50,-0.56A9.53,9.53 0 0 1 9.50,-0.50"
+    );
 }
 
 #[test]
@@ -163,4 +215,22 @@ fn comments_metadata_and_text_between_tags_pass_through() {
     assert!(out.contains("<!-- a <path d=\"M9,9\"/> comment -->"));
     assert!(out.contains("<path d=\"M1,1Z\"/>"));
     assert!(out.ends_with("\n</svg>"));
+}
+
+/// The outline of a layered fill is in a clip, and moves with the sheets it cuts.
+#[test]
+fn a_clip_moves_with_what_it_cuts() {
+    let svg = format!(
+        "{}<clipPath id=\"a-clip\"><path d=\"M3,3L9,3L9,9Z\"/></clipPath>\
+         <g id=\"a\" clip-path=\"url(#a-clip)\"><rect x=\"-1.5\" y=\"-1.5\" width=\"18\" \
+         height=\"18\" fill=\"#f00\"/></g></svg>",
+        head(12, 12)
+    );
+    let out = crop(&svg, 12, 12).expect("a clip is a known form");
+    for want in [
+        "<clipPath id=\"a-clip\"><path d=\"M1,1L7,1L7,7Z\"/>",
+        "clip-path=\"url(#a-clip)\"><rect x=\"-3.5\" y=\"-3.5\"",
+    ] {
+        assert!(out.contains(want), "missing {want}\nin {out}");
+    }
 }

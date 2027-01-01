@@ -1,5 +1,5 @@
-//! Label-map clean-up: connected components, blend absorption, despeckle and the
-//! research-only saddle join (region proposal, `docs/DESIGN.md` S1).
+//! Label-map clean-up: connected components, blend absorption and
+//! despeckle (region proposal, `docs/DESIGN.md` S1).
 //!
 //! # Where this sits
 //!
@@ -33,174 +33,7 @@
 use crate::color::Palette;
 
 mod components;
-#[cfg(feature = "research")]
-use crate::gradient;
 pub(crate) use components::Components;
-
-/// How far from the half-way mark a corner must sit before the image is taken to have
-/// answered: three sigma of the propagated coverage noise. Below that the two readings
-/// are indistinguishable, and the corner keeps the junction it has always had.
-#[cfg(feature = "research")]
-pub const SADDLE_SIGMAS: f64 = 3.0;
-
-/// Join the faces that four pixels meeting at one corner say are one shape.
-///
-/// An experiment: compiled only with the `research` feature, and even then a no-op unless
-/// `INKVEC_SADDLE` is set.
-///
-/// # The idea
-///
-/// Where a 2x2 block reads ink A on one diagonal and ink C on the other (`nw, se` = A,
-/// `ne, sw` = C), the pixel grid cannot say whether the two A pixels touch through the
-/// corner or the two C pixels do. The pixel *values* can: each is a coverage of A over C,
-/// and the bilinear surface through the four coverages has a saddle whose height says
-/// which diagonal is connected. This is the asymptotic decider used to resolve ambiguous
-/// cells in marching squares.
-///
-/// # The formula
-///
-/// Coverage of pixel `p` along the ink axis, in sRGB `[0, 1]`:
-/// `t(p) = clamp(((p − C) · (A − C)) / |A − C|², 0, 1)`.
-/// With `c_nw, c_ne, c_sw, c_se` the four coverages, the saddle of the bilinear patch is
-/// `s = (c_nw c_se − c_ne c_sw) / (c_nw + c_se − c_ne − c_sw)`.
-/// When the denominator vanishes the patch has no saddle and `s` is the mean of the four.
-/// The per-pixel noise `σ` (sRGB units) projects onto the axis as `σ_t = σ / |A − C|`, and
-/// first-order error propagation gives `σ_s = σ_t · |∇s|`, with
-/// `∂s/∂c_nw = (c_se·den − num) / den²` and so on (the mean's `σ_t / 2` in the degenerate
-/// case). The corner is decided only when `|s − 0.5| > SADDLE_SIGMAS · σ_s`; `s > 0.5`
-/// joins the A faces, `s < 0.5` the C faces. Faces are joined with a union-find.
-///
-/// # Edge cases
-///
-/// Images narrower or shorter than 2 px, faces with no ink and inks with no palette colour
-/// are skipped. Only `labels` is rewritten; `face_fill`, `face_color` and `n_faces` are
-/// returned unchanged, so absorbed faces keep their (now unused) entries.
-#[cfg(feature = "research")]
-#[allow(clippy::too_many_arguments)]
-pub fn merge_saddle_faces(
-    mut labels: Vec<u16>,
-    w: usize,
-    h: usize,
-    rgb: &[[f32; 3]],
-    pal: &Palette,
-    face_fill: Vec<gradient::FillFit>,
-    face_color: Vec<usize>,
-    n_faces: usize,
-    sigma_noise: f64,
-) -> (Vec<u16>, Vec<gradient::FillFit>, Vec<usize>, usize) {
-    if !inkvec_core::env::flag("INKVEC_SADDLE") || w < 2 || h < 2 {
-        return (labels, face_fill, face_color, n_faces);
-    }
-    let dbg = inkvec_core::env::flag("INKVEC_SADDLEDBG");
-    let mut parent: Vec<u16> = (0..n_faces as u16).collect();
-    fn find(parent: &mut [u16], x: u16) -> u16 {
-        let mut r = x;
-        while parent[r as usize] != r {
-            r = parent[r as usize];
-        }
-        let mut c = x;
-        while parent[c as usize] != r {
-            let next = parent[c as usize];
-            parent[c as usize] = r;
-            c = next;
-        }
-        r
-    }
-
-    let mut joined = 0usize;
-    for j in 1..h {
-        for i in 1..w {
-            let at = |x: usize, y: usize| labels[y * w + x];
-            let (nw, ne) = (at(i - 1, j - 1), at(i, j - 1));
-            let (sw, se) = (at(i - 1, j), at(i, j));
-            if nw == ne || nw == sw || ne == se || sw == se {
-                continue;
-            }
-            let ink = |f: u16| face_color.get(f as usize).copied();
-            let (Some(a), Some(b), Some(c), Some(d)) = (ink(nw), ink(se), ink(ne), ink(sw)) else {
-                continue;
-            };
-            if a != b || c != d || a == c {
-                continue;
-            }
-            let (Some(ca), Some(cb)) = (pal.rgb.get(a), pal.rgb.get(c)) else {
-                continue;
-            };
-            let sep = [ca[0] - cb[0], ca[1] - cb[1], ca[2] - cb[2]];
-            let norm = (sep[0] * sep[0] + sep[1] * sep[1] + sep[2] * sep[2]) as f64;
-            if norm < 1e-6 {
-                continue;
-            }
-            let cover = |x: usize, y: usize| -> f64 {
-                let p = rgb[y * w + x];
-                let t = ((p[0] - cb[0]) * sep[0]
-                    + (p[1] - cb[1]) * sep[1]
-                    + (p[2] - cb[2]) * sep[2]) as f64
-                    / norm;
-                t.clamp(0.0, 1.0)
-            };
-            let (cnw, cne) = (cover(i - 1, j - 1), cover(i, j - 1));
-            let (csw, cse) = (cover(i - 1, j), cover(i, j));
-            let den = cnw + cse - cne - csw;
-            let num = cnw * cse - cne * csw;
-            let degenerate = den.abs() < 1e-9;
-            let at_corner = if degenerate {
-                (cnw + cne + csw + cse) / 4.0
-            } else {
-                num / den
-            };
-            let sigma_t = sigma_noise / norm.sqrt();
-            let sigma_corner = if degenerate {
-                sigma_t / 2.0
-            } else {
-                let d2 = den * den;
-                let g = [
-                    (cse * den - num) / d2,
-                    (cnw * den - num) / d2,
-                    (num - csw * den) / d2,
-                    (num - cne * den) / d2,
-                ];
-                sigma_t * g.iter().map(|x| x * x).sum::<f64>().sqrt()
-            };
-            let decisive = (at_corner - 0.5).abs() > SADDLE_SIGMAS * sigma_corner;
-            let (x, y) = if at_corner > 0.5 { (nw, se) } else { (ne, sw) };
-            if dbg {
-                let verdict = if decisive {
-                    format!("joining faces {x} and {y}")
-                } else {
-                    "TIED, left a junction".to_string()
-                };
-                eprintln!(
-                    "  [saddle] ({i},{j}) inks {a}/{c} corner {at_corner:.4} \
-+-{sigma_corner:.4} -> {verdict}"
-                );
-            }
-            if !decisive {
-                continue;
-            }
-
-            let (rx, ry) = (find(&mut parent, x), find(&mut parent, y));
-            if rx != ry {
-                parent[rx.max(ry) as usize] = rx.min(ry);
-                joined += 1;
-            }
-        }
-    }
-    if joined == 0 {
-        return (labels, face_fill, face_color, n_faces);
-    }
-
-    for l in labels.iter_mut() {
-        *l = find(&mut parent, *l);
-    }
-    if dbg {
-        eprintln!(
-            "  [saddle] joined {joined} corner(s), {} face(s) absorbed",
-            joined
-        );
-    }
-    (labels, face_fill, face_color, n_faces)
-}
 
 /// Most faces a face map can number: ids are `u16`, and `u16::MAX` is reserved for the
 /// outside of the image in the planar map (and for "not yet visited" in
@@ -225,9 +58,8 @@ pub const MAX_FACES: usize = u16::MAX as usize;
 /// with exactly 65,535 faces, a 2.5 MB SVG and 15 minutes of work (r2-product, 2026-10-02).
 /// Now, when the image has more components than ids, the smallest components are first
 /// merged into their neighbours until the rest fit (`cap_components`), and the result is
-/// numbered as usual. A map with at most [`MAX_FACES`] components takes exactly the old
-/// path: the first loop below is the old loop, and it only gives up where the old one
-/// started folding.
+/// numbered as usual. A map with at most [`MAX_FACES`] components keeps every
+/// component it has.
 pub fn split_components(labels: &[u16], w: usize, h: usize) -> (Vec<u16>, Vec<usize>) {
     if let Some(split) = split_within(labels, w, h) {
         return split;
@@ -241,52 +73,19 @@ pub fn split_components(labels: &[u16], w: usize, h: usize) -> (Vec<u16>, Vec<us
     split_within(&capped, w, h).expect("cap_components leaves at most MAX_FACES components")
 }
 
-/// [`split_components`] when the map has at most [`MAX_FACES`] components; `None` (after
-/// numbering as many as fit) when it has more.
+/// [`split_components`] when the map has at most [`MAX_FACES`] components; `None` when
+/// it has more.
 fn split_within(labels: &[u16], w: usize, h: usize) -> Option<(Vec<u16>, Vec<usize>)> {
-    let n = w * h;
-    let mut out = vec![u16::MAX; n];
-    let mut face_color: Vec<usize> = Vec::new();
-    let mut stack: Vec<usize> = Vec::new();
-
-    for seed in 0..n {
-        if out[seed] != u16::MAX {
-            continue;
-        }
-        if face_color.len() >= MAX_FACES {
-            return None;
-        }
-        let lab = labels[seed];
-        let id = face_color.len() as u16;
-        face_color.push(lab as usize);
-
-        out[seed] = id;
-        stack.push(seed);
-        while let Some(p) = stack.pop() {
-            let (x, y) = (p % w, p / w);
-            let visit = |q: usize, stack: &mut Vec<usize>, out: &mut Vec<u16>| {
-                if out[q] == u16::MAX && labels[q] == lab {
-                    out[q] = id;
-                    stack.push(q);
-                }
-            };
-            if x > 0 {
-                visit(p - 1, &mut stack, &mut out);
-            }
-            if x + 1 < w {
-                visit(p + 1, &mut stack, &mut out);
-            }
-            if y > 0 {
-                visit(p - w, &mut stack, &mut out);
-            }
-            if y + 1 < h {
-                visit(p + w, &mut stack, &mut out);
-            }
-        }
+    // The components are numbered in raster order of their first pixel, as faces are.
+    let comps = Components::of(labels, w, h);
+    if comps.len() > MAX_FACES {
+        return None;
     }
-    // Every pixel was reached from some seed, so no "not yet visited" marker is left (the
-    // old loop rewrote leftover markers to face 0; with the early return above there are
-    // none to rewrite).
+    let mut face_color = vec![usize::MAX; comps.len()];
+    for (&c, &l) in comps.comp.iter().zip(labels) {
+        face_color[c as usize] = l as usize;
+    }
+    let out = comps.comp.iter().map(|&c| c as u16).collect();
     Some((out, face_color))
 }
 
@@ -1110,6 +909,27 @@ mod reference_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Faces numbered from the run components are the ones the flood fill numbered.
+    #[test]
+    fn faces_are_the_flood_filled_components() {
+        let mut st = 3u64;
+        for case in 0..60usize {
+            let (w, h) = (1 + case % 23, 1 + (case * 7) % 31);
+            let labels: Vec<u16> = (0..w * h)
+                .map(|_| {
+                    st = st
+                        .wrapping_mul(6364136223846793005)
+                        .wrapping_add(1442695040888963407);
+                    ((st >> 40) % (2 + case as u64 % 4)) as u16
+                })
+                .collect();
+            let (comp, members) = label_components(&labels, w, h);
+            let want: Vec<u16> = comp.iter().map(|&c| c as u16).collect();
+            let inks: Vec<usize> = members.iter().map(|m| labels[m[0]] as usize).collect();
+            assert_eq!(split_components(&labels, w, h), (want, inks), "{w}x{h}");
+        }
+    }
 
     #[test]
     fn test_split_components_disjoint() {

@@ -24,17 +24,8 @@ fn interp_attr(interp: Interp) -> &'static str {
 /// [`fill_to_svg`] writes. Returns the `<defs>` fragment and the `fill` value; a flat
 /// opacity profile is a plain colour, and the caller writes its `fill-opacity`.
 pub fn fade_to_svg(alpha: &FillModel, color: &FillModel, id: &str) -> (String, String) {
-    let stops = |m: &FillModel| -> Vec<[f32; 3]> {
-        match m {
-            FillModel::Flat(c) => vec![*c],
-            FillModel::Linear { c0, c1, mids, .. } | FillModel::Radial { c0, c1, mids, .. } => {
-                let mut v = vec![*c0];
-                v.extend(mids.iter().map(|m| m.1));
-                v.push(*c1);
-                v
-            }
-        }
-    };
+    let stops =
+        |m: &FillModel| -> Vec<[f32; 3]> { m.stops().into_iter().map(|(_, c)| c).collect() };
     let (alphas, colours) = (stops(alpha), stops(color));
     if !alpha.is_gradient() {
         return (String::new(), to_hex(colours[0]));
@@ -64,8 +55,35 @@ pub fn fade_to_svg(alpha: &FillModel, color: &FillModel, id: &str) -> (String, S
     (out, attr)
 }
 
+/// The `gradientTransform` that turns a circle about `c` into the ellipse squashed by
+/// `aspect` across the direction `angle`; empty for a circle.
+///
+/// It maps the gradient's own (circular) frame to user space, so it reads right to left:
+/// move the centre to the origin, squash, rotate, move back.
+///
+/// Rounding the angle or the scale by `δ` moves a colour by `aspect·δ` of the ramp, so past
+/// 10:1 each takes a digit more for every tenfold.
+pub(super) fn squash(c: (f64, f64), aspect: f64, angle: f64) -> String {
+    if aspect == 1.0 {
+        return String::new();
+    }
+    let more = (0..4).take_while(|&k| aspect > 10f64.powi(k + 1)).count();
+    format!(
+        " gradientTransform=\"translate({:.3} {:.3}) rotate({:.*}) scale(1 {:.*}) translate({:.3} {:.3})\"",
+        c.0,
+        c.1,
+        2 + more,
+        angle.to_degrees(),
+        4 + more,
+        1.0 / aspect,
+        -c.0,
+        -c.1
+    )
+}
+
 /// Render a fill as SVG: the `<defs>` fragment it needs (empty for a flat colour) and the
-/// value of the `fill` attribute that references it.
+/// value of the `fill` attribute that references it. Of a glazed fill, its base: each glaze
+/// is a gradient of its own ([`super::Glaze::to_svg`]) for the same shape once more.
 ///
 /// Gradient coordinates are emitted in user space (pixel-centre units), so the fragment
 /// belongs in a document whose user space is the tracer's: `viewBox="-0.5 -0.5 w h"`.
@@ -87,6 +105,7 @@ pub fn fill_to_svg(fit: &FillModel, id: &str) -> (String, String) {
         s
     }
     match *fit {
+        FillModel::Glazed { ref base, .. } => fill_to_svg(base, id),
         FillModel::Flat(c) => (String::new(), to_hex(c)),
         FillModel::Linear {
             p0,
@@ -117,23 +136,7 @@ pub fn fill_to_svg(fit: &FillModel, id: &str) -> (String, String) {
             angle,
             ref mids,
         } => {
-            // An ellipse is a circle in a frame that is rotated by `angle` and squashed
-            // across the major axis by `1/aspect`. The transform maps the gradient's
-            // own (circular) frame to user space, so it reads right to left: move the
-            // centre to the origin, squash, rotate, move back.
-            let transform = if aspect == 1.0 {
-                String::new()
-            } else {
-                format!(
-                    " gradientTransform=\"translate({:.3} {:.3}) rotate({:.2}) scale(1 {:.4}) translate({:.3} {:.3})\"",
-                    c.0,
-                    c.1,
-                    angle.to_degrees(),
-                    1.0 / aspect,
-                    -c.0,
-                    -c.1
-                )
-            };
+            let transform = squash(c, aspect, angle);
             (
                 format!(
                     "<radialGradient id=\"{id}\" gradientUnits=\"userSpaceOnUse\"{}{transform} cx=\"{:.3}\" cy=\"{:.3}\" r=\"{:.3}\">{}</radialGradient>",

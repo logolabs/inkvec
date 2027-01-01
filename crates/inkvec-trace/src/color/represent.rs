@@ -130,6 +130,25 @@ pub(crate) fn represented(votes: usize, total_px: f32) -> bool {
     votes as f32 >= MIN_VOTES.max(VOTE_SHARE * total_px)
 }
 
+/// Which pixels around one [`unexplained`] looks at for inks that may mix to it.
+#[derive(Clone, Copy)]
+pub(crate) struct Around<'a> {
+    /// How far off, px, at most 3.
+    pub(crate) px: i64,
+    /// Most inks, the most frequent first.
+    pub(crate) inks: usize,
+    /// Per distinct point its distance to its ink, and the most at which it shows that ink rather
+    /// than being a mixture itself. Without it every pixel counts for its nearest ink.
+    pub(crate) shown: Option<(&'a [f32], f32)>,
+}
+
+/// The pixels that touch it.
+pub(crate) const BESIDE: Around<'static> = Around {
+    px: 1,
+    inks: MIX_INKS,
+    shown: None,
+};
+
 /// The claimed pixels no mixture of the inks around them explains, in pixels (the count of
 /// claimed visited pixels that vote, times the visiting stride). See the module docs.
 ///
@@ -155,11 +174,12 @@ pub(crate) fn unexplained<const N: usize>(
     claim: &Claim,
     nearest_ink: &[u32],
     value: impl Fn(usize) -> [f32; N],
-    inks: &[[f32; N]],
-    ground: Option<[f32; N]>,
+    (inks, ground): (&[[f32; N]], Option<[f32; N]>),
     tol: f32,
+    around_it: Around,
 ) -> usize {
     let (w, h) = (img.width, img.height);
+    let far = around_it.px.min(3);
     let mut votes = 0usize;
     let mut cols: Vec<[f32; N]> = Vec::with_capacity(MIX_INKS + 1);
     for i in img.claimed_pixels(claim) {
@@ -168,25 +188,19 @@ pub(crate) fn unexplained<const N: usize>(
         // one, which the Go binding runs this through).
         let y = i / w;
         let x = i - y * w;
-        // (ink, count) of the accepted inks nearest to the unclaimed neighbours; at most 8.
-        let mut around: [(u32, u8); 8] = [(u32::MAX, 0); 8];
+        // (ink, count) of the accepted inks nearest to the unclaimed neighbours.
+        let mut around: [(u32, u8); 48] = [(u32::MAX, 0); 48];
         let mut k = 0usize;
-        for (dx, dy) in [
-            (-1i64, -1i64),
-            (0, -1),
-            (1, -1),
-            (-1, 0),
-            (1, 0),
-            (-1, 1),
-            (0, 1),
-            (1, 1),
-        ] {
+        for (dx, dy) in (-far..=far).flat_map(|dy| (-far..=far).map(move |dx| (dx, dy))) {
+            if (dx, dy) == (0, 0) {
+                continue;
+            }
             let (nx, ny) = (x as i64 + dx, y as i64 + dy);
             if nx < 0 || ny < 0 || nx >= w as i64 || ny >= h as i64 {
                 continue;
             }
             let d = img.cid[ny as usize * w + nx as usize] as usize;
-            if claim.claimed[d] {
+            if claim.claimed[d] || around_it.shown.is_some_and(|(off, most)| off[d] > most) {
                 continue;
             }
             let ink = nearest_ink[d];
@@ -207,23 +221,36 @@ pub(crate) fn unexplained<const N: usize>(
         cols.clear();
         cols.extend(
             near.iter()
-                .take(MIX_INKS)
+                .take(around_it.inks)
                 .map(|&(ink, _)| inks[ink as usize]),
         );
         if let Some(g) = ground {
             cols.push(g);
         }
-        let v = value(img.cid[i] as usize);
-        let r = match cols.len() {
-            0 => f32::INFINITY,
-            1 => dist(v, cols[0]),
-            _ => crate::native::mixture(v, &cols).map_or(f32::INFINITY, |(r, _)| r),
-        };
-        if r > tol && overshoot_residual(v, &cols, ground.is_some()) > tol {
-            votes += 1;
-        }
+        votes += usize::from(unmixed(
+            value(img.cid[i] as usize),
+            &cols,
+            ground.is_some(),
+            tol,
+        ));
     }
     votes * img.stride_px
+}
+
+/// Whether `v` is no mixture of `cols`, to within `tol`, nor their resampling overshoot. The last
+/// of them is the ground if `has_ground`.
+pub(crate) fn unmixed<const N: usize>(
+    v: [f32; N],
+    cols: &[[f32; N]],
+    has_ground: bool,
+    tol: f32,
+) -> bool {
+    let off = match cols.len() {
+        0 => f32::INFINITY,
+        1 => dist(v, cols[0]),
+        _ => crate::native::mixture(v, cols).map_or(f32::INFINITY, |(r, _)| r),
+    };
+    off > tol && overshoot_residual(v, cols, has_ground) > tol
 }
 
 /// How far, as a share of the step, resampling overshoots an edge: [`overshoot_residual`].
@@ -383,7 +410,15 @@ mod tests {
         let img = DistinctImage::new(&ids, w, h);
         let near = nearest(&colours, &inks);
         assert_eq!(
-            unexplained(&img, &claim, &near, value(&colours), &inks, None, tol),
+            unexplained(
+                &img,
+                &claim,
+                &near,
+                value(&colours),
+                (&inks, None),
+                tol,
+                BESIDE
+            ),
             9
         );
         // The seam: every pixel is the red-blue mixture of its neighbours.
@@ -391,7 +426,15 @@ mod tests {
         let img = DistinctImage::new(&ids, w, h);
         let near = nearest(&colours, &inks);
         assert_eq!(
-            unexplained(&img, &claim, &near, value(&colours), &inks, None, tol),
+            unexplained(
+                &img,
+                &claim,
+                &near,
+                value(&colours),
+                (&inks, None),
+                tol,
+                BESIDE
+            ),
             0
         );
     }

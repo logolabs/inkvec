@@ -317,3 +317,97 @@ fn banded_gradient_labels_merge_into_one_linear() {
     };
     assert!(angle_diff_deg(axis_angle_deg(p0, p1), 0.0) <= 2.0);
 }
+
+/// Stops from Noto's files, blended in sRGB as SVG does. On ramps as faint as these the two
+/// blendings differ by less than the rounding, and five came back marked as linear light.
+#[test]
+fn an_ordinary_gradient_is_not_called_linear_light() {
+    let hex = |h: u32| [16, 8, 0].map(|s| ((h >> s) & 255) as f32 / 255.0);
+    for (c0, c1, radial) in [
+        (0xf30000, 0xe90000, false),
+        (0xfafafa, 0xeeeeee, false),
+        (0xffff00, 0xfff200, false),
+        (0x842aa6, 0x8a29b0, true),
+        (0xfedcbb, 0xfee5c3, true),
+    ] {
+        let (a, b) = (hex(c0), hex(c1));
+        let at = |t: f32| [0, 1, 2].map(|k| a[k] + (b[k] - a[k]) * t.clamp(0.0, 1.0));
+        let (rgb, mut labels) = render(|x, y| {
+            if !(8..88).contains(&x) || !(8..88).contains(&y) {
+                return (BG, 0);
+            }
+            let (x, y) = (x as f32, y as f32);
+            let r = (x - 30.0).hypot(y - 40.0);
+            (at(if radial { r / 60.0 } else { (x - 8.0) / 79.0 }), 1)
+        });
+        let mut rgbs = vec![BG];
+        rgbs.extend([0.125, 0.375, 0.625, 0.875].map(at));
+        let pal = Palette {
+            colors: rgbs.iter().map(|&c| rgb_to_oklab(c)).collect(),
+            rgb: rgbs,
+            weight: vec![0.2; 5],
+            alpha: vec![1.0; 5],
+        };
+        for (l, &c) in labels.iter_mut().zip(&rgb).filter(|(l, _)| **l == 1) {
+            *l = pal.nearest(rgb_to_oklab(c)).0 as u16;
+        }
+        let fills = merge_gradient_bands(&mut labels, &rgb, W, H, &pal, SIGMA, bic_lambda(W * H));
+        let fill = &fills[labels[48 * W + 48] as usize].model;
+        let (FillModel::Linear { interp, .. } | FillModel::Radial { interp, .. }) = fill else {
+            panic!("{c0:06x} to {c1:06x} became {fill:?}");
+        };
+        assert_eq!(*interp, Interp::Srgb, "{c0:06x} to {c1:06x}");
+    }
+}
+
+/// The devil's face of Noto (`emoji_u1f608` at 128 px): one radial gradient that darkens in its
+/// last few pixels. The palette cuts such a rim into strips a pixel wide. No two of them make a
+/// gradient, and each came back as a flat strip with a jagged outline.
+#[test]
+fn a_steep_rim_is_part_of_the_shading_inside_it() {
+    const R: f32 = 43.0;
+    let hex = |h: u32| [16, 8, 0].map(|s| ((h >> s) & 255) as f32 / 255.0);
+    let stops = [
+        (0.0, hex(0xff00ff)),
+        (0.8, hex(0xdf0be2)),
+        (1.0, hex(0x792d85)),
+    ];
+    let at = |t: f32| {
+        let (a, b) = if t < 0.8 {
+            (stops[0], stops[1])
+        } else {
+            (stops[1], stops[2])
+        };
+        let u = ((t - a.0) / (b.0 - a.0)).clamp(0.0, 1.0);
+        [0, 1, 2].map(|k| a.1[k] + (b.1[k] - a.1[k]) * u)
+    };
+    let (rgb, mut labels) = render(|x, y| {
+        let r = (x as f32 - 47.5).hypot(y as f32 - 47.5);
+        if r > R {
+            (BG, 0)
+        } else {
+            (at(r / R), 1)
+        }
+    });
+    // The inks the palette finds in the real picture.
+    let inks = [0xf404f5, 0xe609e8, 0xde0be1, 0xcc11d0, 0xa71eaf, 0x7a2d86];
+    let mut rgbs = vec![BG];
+    rgbs.extend(inks.map(hex));
+    let pal = Palette {
+        colors: rgbs.iter().map(|&c| rgb_to_oklab(c)).collect(),
+        weight: vec![1.0 / rgbs.len() as f32; rgbs.len()],
+        alpha: vec![1.0; rgbs.len()],
+        rgb: rgbs,
+    };
+    for (l, &c) in labels.iter_mut().zip(&rgb).filter(|(l, _)| **l == 1) {
+        *l = pal.nearest(rgb_to_oklab(c)).0 as u16;
+    }
+    // A clean picture: with noise the blur of a codec is allowed for, which is as wide as the rim.
+    let fills = merge_gradient_bands(&mut labels, &rgb, W, H, &pal, 0.0, bic_lambda(W * H));
+    let mut face: Vec<u16> = labels.iter().copied().filter(|&l| l != labels[0]).collect();
+    face.sort_unstable();
+    face.dedup();
+    assert_eq!(face.len(), 1, "the face came back in {} pieces", face.len());
+    let fill = &fills[face[0] as usize].model;
+    assert!(matches!(fill, FillModel::Radial { .. }), "{fill:?}");
+}

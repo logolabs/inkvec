@@ -30,8 +30,46 @@ pub type Shape = Vec<Contour>;
 /// A set of shapes.
 pub type Region = Vec<Shape>;
 
-/// Chord tolerance of round joins, as `segment length / radius`.
-const ROUND_STEP: f64 = 0.25;
+/// How far the chords of a round join may stand off its arc, millimetres.
+const ROUND_OFF_MM: f64 = 0.005;
+
+/// The angle between the vertices of a round join of radius `r`: chords that stay within
+/// [`ROUND_OFF_MM`] of the arc, `r·(1 − cos(step/2)) ≈ r·step²/8`, and no coarser than a
+/// quarter of a radian.
+fn round_step(r: f64) -> f64 {
+    (8.0 * ROUND_OFF_MM / r.abs().max(1e-9)).sqrt().min(0.25)
+}
+
+/// The grid every result is rounded to: a power of two, so that it is exact, and about a
+/// micrometre, the last digit a file is written with.
+const GRID_PER_MM: f64 = 1024.0;
+
+/// `r` with its points on the grid, and the edges and contours that leaves no length dropped.
+///
+/// `i_overlay` works on integers, on a grid of its own for every call, thousands of times finer
+/// than anything here means. Its results handed straight back to it therefore nearly touch
+/// where they should touch: shapes come apart along shared edges, and among edges a few of its
+/// units long its search for crossings may never end. On one grid, what touches stays touching.
+fn on_grid(r: Region) -> Region {
+    let snap = |v: f64| (v * GRID_PER_MM).round() / GRID_PER_MM;
+    r.into_iter()
+        .filter_map(|shape| {
+            let mut contours = shape.into_iter().map(|c| {
+                let mut c: Contour = c.into_iter().map(|p| [snap(p[0]), snap(p[1])]).collect();
+                c.dedup();
+                while c.len() > 1 && c.first() == c.last() {
+                    c.pop();
+                }
+                c
+            });
+            // A shape whose outline is gone is gone, whatever it had in it.
+            let outline = contours.next().filter(|c| c.len() > 2)?;
+            let mut kept = vec![outline];
+            kept.extend(contours.filter(|c| c.len() > 2));
+            Some(kept)
+        })
+        .collect()
+}
 
 /// Every contour of every shape, flattened into one list: the form `i_overlay` takes as a
 /// subject or clip, with nonzero winding telling outers from holes.
@@ -49,7 +87,12 @@ pub fn normalise(contours: &[Contour], even_odd: bool) -> Region {
     } else {
         FillRule::NonZero
     };
-    contours.to_vec().simplify_shape(rule)
+    on_grid(contours.to_vec().simplify_shape(rule))
+}
+
+/// `a` and `b` combined by `rule`.
+fn overlay(a: &Region, b: &Region, rule: OverlayRule) -> Region {
+    on_grid(all_contours(a).overlay(&all_contours(b), rule, FillRule::NonZero))
 }
 
 /// Everything in either region.
@@ -58,7 +101,7 @@ pub fn union(a: &Region, b: &Region) -> Region {
         (true, true) => Vec::new(),
         (true, false) => b.clone(),
         (false, true) => a.clone(),
-        _ => all_contours(a).overlay(&all_contours(b), OverlayRule::Union, FillRule::NonZero),
+        _ => overlay(a, b, OverlayRule::Union),
     }
 }
 
@@ -68,7 +111,7 @@ pub fn union_all<'a>(regions: impl IntoIterator<Item = &'a Region>) -> Region {
     if contours.is_empty() {
         return Vec::new();
     }
-    contours.simplify_shape(FillRule::NonZero)
+    on_grid(contours.simplify_shape(FillRule::NonZero))
 }
 
 /// What is in `a` and not in `b`.
@@ -76,7 +119,7 @@ pub fn difference(a: &Region, b: &Region) -> Region {
     if a.is_empty() || b.is_empty() {
         return a.clone();
     }
-    all_contours(a).overlay(&all_contours(b), OverlayRule::Difference, FillRule::NonZero)
+    overlay(a, b, OverlayRule::Difference)
 }
 
 /// What is in both.
@@ -84,7 +127,7 @@ pub fn intersection(a: &Region, b: &Region) -> Region {
     if a.is_empty() || b.is_empty() {
         return Vec::new();
     }
-    all_contours(a).overlay(&all_contours(b), OverlayRule::Intersect, FillRule::NonZero)
+    overlay(a, b, OverlayRule::Intersect)
 }
 
 /// Grow (`d > 0`) or shrink (`d < 0`) a region by `d` millimetres, with round joins so a
@@ -95,8 +138,8 @@ pub fn offset(r: &Region, d: f64) -> Region {
     if r.is_empty() || d == 0.0 {
         return r.clone();
     }
-    let style = OutlineStyle::new(d).line_join(LineJoin::Round(ROUND_STEP));
-    r.outline(&style)
+    let style = OutlineStyle::new(d).line_join(LineJoin::Round(round_step(d)));
+    on_grid(r.outline(&style))
 }
 
 /// Morphological opening: what survives shrinking by `w / 2` and growing back. Parts and
@@ -118,11 +161,12 @@ pub fn stroke(path: &[Pt], width: f64, closed: bool) -> Region {
     if path.len() < 2 || width <= 0.0 {
         return Vec::new();
     }
+    let step = round_step(width / 2.0);
     let style = StrokeStyle::new(width)
-        .line_join(LineJoin::Round(ROUND_STEP))
-        .start_cap(LineCap::Round(ROUND_STEP))
-        .end_cap(LineCap::Round(ROUND_STEP));
-    path.to_vec().stroke(style, closed)
+        .line_join(LineJoin::Round(step))
+        .start_cap(LineCap::Round(step))
+        .end_cap(LineCap::Round(step));
+    on_grid(path.to_vec().stroke(style, closed))
 }
 
 /// The parts of a polyline inside `r`, each with whether it is still a closed loop. A line
@@ -268,15 +312,43 @@ pub fn fill_holes(r: &Region) -> Region {
     normalise(&outers, false)
 }
 
-/// Mirror horizontally about `x = axis`: `x ↦ 2·axis − x`. Each contour's point order is
-/// reversed as well, since a reflection flips orientation, and the result is renormalised.
-pub fn mirror_x(r: &Region, axis: f64) -> Region {
-    let flipped: Vec<Contour> = r
-        .iter()
+/// Every point of `r` moved by `f`. Say `flips` when `f` is a reflection: each contour is then
+/// reversed as well, since a reflection turns outlines into holes.
+pub fn map(r: &Region, f: impl Fn(Pt) -> Pt, flips: bool) -> Region {
+    let contour = |c: &Contour| -> Contour {
+        let moved = c.iter().map(|&p| f(p));
+        if flips {
+            moved.rev().collect()
+        } else {
+            moved.collect()
+        }
+    };
+    r.iter().map(|s| s.iter().map(contour).collect()).collect()
+}
+
+/// The smallest bounds holding both.
+pub fn join_bounds(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
+    [
+        a[0].min(b[0]),
+        a[1].min(b[1]),
+        a[2].max(b[2]),
+        a[3].max(b[3]),
+    ]
+}
+
+/// The length of every contour, outlines and holes: how far a knife or a beam travels.
+pub fn perimeter(r: &Region) -> f64 {
+    r.iter()
         .flatten()
-        .map(|c| c.iter().rev().map(|p| [2.0 * axis - p[0], p[1]]).collect())
-        .collect();
-    normalise(&flipped, false)
+        .map(|c| {
+            (0..c.len())
+                .map(|i| {
+                    let (a, b) = (c[i], c[(i + 1) % c.len()]);
+                    (b[0] - a[0]).det_hypot(b[1] - a[1])
+                })
+                .sum::<f64>()
+        })
+        .sum()
 }
 
 #[cfg(test)]
@@ -296,6 +368,28 @@ mod tests {
         let want = 144.0 - 4.0 + std::f64::consts::PI;
         assert!((g - want).abs() < 0.2, "{g} vs {want}");
         assert!((area(&offset(&a, -1.0)) - 64.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn what_touches_stays_touching() {
+        // A disc cut in two along a slanted line: whatever is done to the halves, no crack
+        // opens between them.
+        let disc: Contour = (0..200)
+            .map(|i| {
+                let t = f64::from(i) / 200.0 * std::f64::consts::TAU;
+                [40.0 + 31.7 * t.cos(), 40.0 + 31.7 * t.sin()]
+            })
+            .collect();
+        let disc = normalise(&[disc], false);
+        let knife = normalise(
+            &[vec![[0.3, 0.7], [90.1, 71.3], [90.0, 90.0], [0.0, 90.0]]],
+            false,
+        );
+        let (a, b) = (intersection(&disc, &knife), difference(&disc, &knife));
+        let both = union(&a, &b);
+        assert_eq!((both.len(), both[0].len()), (1, 1));
+        assert!((area(&both) - area(&disc)).abs() < 0.01);
+        assert!(intersection(&a, &b).is_empty());
     }
 
     #[test]

@@ -935,3 +935,14 @@ fn srgb_lookup_matches_the_reference_for_byte_and_continuous_samples() {
         );
     }
 }
+
+#[test]
+fn an_ink_is_one_colour_and_a_blend_is_all_sorts() {
+    let at = |v: f32| [v / 255.0, 0.5];
+    let mut ramp: Vec<_> = (0..100).map(|i| (at(2.0 * i as f32), 1)).collect();
+    assert!((one_colour(&mut ramp) - 0.01).abs() < 1e-6);
+    // Ten more pixels of one of them, a level off, and as many far off in the other coordinate.
+    ramp.extend([(at(101.0), 10), ([100.0 / 255.0, 0.9], 10)]);
+    assert!((one_colour(&mut ramp) - 12.0 / 120.0).abs() < 1e-6);
+    assert_eq!(one_colour::<2>(&mut []), 1.0);
+}

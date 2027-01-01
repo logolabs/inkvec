@@ -18,7 +18,7 @@
 //!
 //! **The decision** ([`decide`]) is by description length, in the fitter's own units
 //! (nats), on the same evidence for both descriptions -- the face's measured boundary
-//! points with their sigmas:
+//! points, each with its sigma or [`SEEN`], whichever is larger:
 //!
 //! `ΔL = (χ²_stroke - χ²_outline)/2 + λ·(k_stroke - k_vanish)`
 //!
@@ -36,9 +36,10 @@
 //! The face becomes strokes when `ΔL < 0` and `k_stroke < k_vanish`: cheaper overall and
 //! strictly fewer parameters, because a representation change that spends more
 //! parameters to buy fidelity is not what this stage is for; and when the strokes fit
-//! the boundary as well as the outline does, to within the noise of the chi-squared
-//! statistic ([`FIT_MARGIN_SD`]), because parameters saved do not buy back a visibly
-//! worse edge.
+//! the boundary as well as the outline does, or as well as the picture tells or anyone could
+//! see, to within the noise of the chi-squared statistic ([`allowed`]), because parameters
+//! saved do not buy back a visibly worse edge. And a stroke is as wide as its face
+//! ([`drop_scribbles`]).
 //!
 //! Method from: Rissanen (1978), Modeling by shortest data description, Automatica 14(5),
 //! doi:10.1016/0005-1098(78)90005-5 -- the two-part code the whole fitter uses, here
@@ -70,20 +71,26 @@ pub(crate) fn on(args: &crate::args::Args) -> bool {
     inkvec_core::env::switch("INKVEC_RIBBONS", args.detect_strokes)
 }
 
-/// The stage as the colour pipeline calls it, on the colour document `doc` before its
-/// strokes are added (its rings, fits, primitives, fills and transparency), the planar map
-/// and the label map. Nothing (an empty map) unless the switch is on, the trace is Quality
-/// and the output is in colour (fast mode and `--monochrome` never run it). `cfg`'s lambda
-/// is scaled by `--lambda-scale` here, as the pipeline scales it for the repair. The report
-/// line goes to stderr (unless `--quiet`).
-pub(crate) fn stage(
-    args: &crate::args::Args,
-    cfg: &FitConfig,
-    fast: bool,
-    doc: &crate::emit::ColorDoc,
-    map: &planar::PlanarMap,
-    labels: &[u16],
-) -> Ribbons {
+/// What the colour pipeline hands the stage: the map, the drawing on it before any strokes,
+/// and the label map. The fields are [`Inputs`]'s of the same names.
+#[derive(Clone, Copy)]
+pub(crate) struct Drawn<'a> {
+    pub(crate) map: &'a planar::PlanarMap,
+    pub(crate) order: &'a [FaceRings],
+    pub(crate) fitted: &'a [FittedPath],
+    pub(crate) prims: &'a [Option<PrimitiveFit>],
+    pub(crate) fills: &'a [gradient::FillFit],
+    pub(crate) clear: &'a [bool],
+    pub(crate) opacity: &'a [f32],
+    pub(crate) labels: &'a [u16],
+}
+
+/// The stage as the colour pipeline calls it. Nothing (an empty map) unless the switch is on,
+/// the trace is Quality and the output is in colour (fast mode and `--monochrome` never run
+/// it). `cfg`'s lambda is scaled by `--lambda-scale` here, as the pipeline scales it for the
+/// repair. It prints nothing: it may run beside another stage, so its report line is the
+/// caller's to write ([`Ribbons::line`]).
+pub(crate) fn stage(args: &crate::args::Args, cfg: &FitConfig, fast: bool, doc: Drawn) -> Ribbons {
     if !on(args) || fast || args.monochrome {
         return Ribbons::default();
     }
@@ -91,25 +98,21 @@ pub(crate) fn stage(
         lambda: cfg.lambda * args.lambda_scale,
         ..*cfg
     };
-    let out = choose(&Inputs {
-        map,
+    choose(&Inputs {
+        map: doc.map,
         order: doc.order,
         fitted: doc.fitted,
         prims: doc.prims,
-        fills: doc.fill_fits,
+        fills: doc.fills,
         clear: doc.clear,
         opacity: doc.opacity,
-        labels,
-        w: map.width,
-        h: map.height,
+        labels: doc.labels,
+        w: doc.map.width,
+        h: doc.map.height,
         cfg: &cfg_r,
         decimals: crate::pathdata::emit_decimals(args.precision),
         editable: args.editability,
-    });
-    if let Some(line) = &out.line {
-        crate::diag::stage(args.quiet, || line.clone());
-    }
-    out
+    })
 }
 
 /// Whether to print one line per candidate face to stderr (`INKVEC_RIBBONS_DEBUG=1`).
@@ -164,6 +167,15 @@ pub(crate) struct Ribbons {
     pub(crate) shapes: BTreeMap<usize, crate::layers::StrokeShape>,
 }
 
+impl Ribbons {
+    /// The report line, on stderr unless `quiet`.
+    pub(crate) fn report(&self, quiet: bool) {
+        if let Some(line) = &self.line {
+            crate::diag::stage(quiet, || line.clone());
+        }
+    }
+}
+
 /// The geometry a ribbon's strokes paint: centrelines (a primitive centreline as its
 /// primitive), width, cap and join.
 fn stroke_shape(r: &Ribbon) -> crate::layers::StrokeShape {
@@ -198,6 +210,8 @@ struct Outcome {
     fit: Result<Ribbon, ribbon::Decline>,
     /// The outline's chi-squared on the same points.
     chi2_outline: f64,
+    /// What the picture's noise alone costs a point of it ([`noise`]).
+    noise: f64,
     /// Parameters that leave the document with the face.
     k_vanish: f64,
 }
@@ -245,21 +259,26 @@ pub(crate) fn choose(inp: &Inputs) -> Ribbons {
                 return None;
             }
             // The fidelity half of [`decide`], for the solve's merges to stay within.
-            let cap = |n: usize| chi2_outline + FIT_MARGIN_SD * (2.0 * n as f64).sqrt();
+            let noise = noise(inp, f);
+            let cap = |n: usize| allowed(chi2_outline, noise, n);
             let fit = ribbon::fit_face(&face_rings(inp, f), &mask, inp.cfg, k_vanish, &cap);
             Some(Outcome {
                 face: f,
                 fit,
                 chi2_outline,
+                noise,
                 k_vanish,
             })
         })
         .collect();
     let mut out = Ribbons::default();
     let (mut saved, mut n_tried) = (0.0, 0usize);
-    for o in &outcomes {
+    let mut verdicts: Vec<Option<f64>> = (outcomes.iter())
+        .map(|o| decide(o, inp.cfg.lambda))
+        .collect();
+    drop_scribbles(&outcomes, &mut verdicts);
+    for (o, verdict) in outcomes.iter().zip(verdicts) {
         n_tried += 1;
-        let verdict = decide(o, inp.cfg.lambda);
         if debug() {
             debug_line(o, verdict);
         }
@@ -302,8 +321,40 @@ fn decide(o: &Outcome, lambda: f64) -> Option<f64> {
     let r = o.fit.as_ref().ok()?;
     let k = r.params();
     let dl = 0.5 * (r.score.chi2 - o.chi2_outline) + lambda * (k - o.k_vanish);
-    let as_good = r.score.chi2 - o.chi2_outline <= FIT_MARGIN_SD * (2.0 * r.points as f64).sqrt();
+    let as_good = r.score.chi2 <= allowed(o.chi2_outline, o.noise, r.points);
     (dl < 0.0 && as_good && k < o.k_vanish && dl.is_finite()).then_some(dl)
+}
+
+/// How far a stroke's width may be from the distance between the two sides of its face, as a
+/// share.
+///
+/// Any shape can be covered by a pen that is thin enough: a nose with a straight top became a
+/// scribbled W of 2.8 px where its sides are 4.3 px apart, close to every boundary point and
+/// still nothing like the shape. In a stroke the two are one number. Of the 1,456 strokes that
+/// the other rules let through in the test icons at 128 and 512 px, 1,434 have it to 9 %, and
+/// the scribbles miss it by 20 to 64 %.
+const WIDTH_OFF: f64 = 0.15;
+
+/// How far apart, as a share, the widths of two strokes of one pen may be.
+const ONE_PEN: f64 = 0.02;
+
+/// Turn back the strokes whose width is not the one measured across their face ([`WIDTH_OFF`]),
+/// unless the picture has another stroke of that width where it is: then it is the pen's, and
+/// only the measurement failed.
+fn drop_scribbles(outcomes: &[Outcome], verdicts: &mut [Option<f64>]) {
+    let off = |a: f64, b: f64| (a / b - 1.0).abs();
+    let taken = |o: &Outcome, v: Option<f64>| v.and(o.fit.as_ref().ok().map(|r| r.width));
+    let pens: Vec<f64> = (outcomes.iter().zip(verdicts.iter()))
+        .filter(|(o, _)| (o.fit.as_ref()).is_ok_and(|r| off(r.width, r.paired_width) <= WIDTH_OFF))
+        .filter_map(|(o, v)| taken(o, *v))
+        .collect();
+    for (o, v) in outcomes.iter().zip(verdicts) {
+        let Ok(r) = &o.fit else { continue };
+        let measured = off(r.width, r.paired_width) <= WIDTH_OFF;
+        if !measured && !pens.iter().any(|&p| off(r.width, p) <= ONE_PEN) {
+            *v = None;
+        }
+    }
 }
 
 /// How much worse than the outline the strokes may fit the face's `N` boundary points,
@@ -334,12 +385,32 @@ fn decide(o: &Outcome, lambda: f64) -> Option<f64> {
 /// 88 parameters).
 const FIT_MARGIN_SD: f64 = 2.0;
 
+/// The doubt a boundary point has at least when strokes are weighed against an outline, px:
+/// what can be seen, not what can be measured. The curve fitter's own doubts go down to
+/// 0.012 px, and a true stroke misses the points by more: a renderer rounds its curves and
+/// caps, and the boundary solve its joins. At the fitter's doubts 45 of the 244 strokes in
+/// the gate's icons at 512 px were turned back to fills, for misses of 0.02 px.
+const SEEN: f64 = 0.05;
+
+/// The chi-squared a point may cost in strokes however well the outline fits: a miss of
+/// 0.035 px, root mean square. Of the test icons' strokes the true ones cost up to 0.44 a
+/// point, the false ones 2 and more.
+const PER_POINT: f64 = 0.5;
+
+/// The most the strokes' chi-squared on a face's `n` boundary points may be when the
+/// outline's is `outline` ([`decide`]), and the picture's own noise costs a point `noise`: an
+/// outline has the numbers to follow that noise and a stroke has not, which is to its credit.
+fn allowed(outline: f64, noise: f64, n: usize) -> f64 {
+    let n = n as f64;
+    outline.max(noise.max(PER_POINT) * n) + FIT_MARGIN_SD * (2.0 * n).sqrt()
+}
+
 /// `INKVEC_RIBBONS_DEBUG`: one line per candidate on stderr.
 fn debug_line(o: &Outcome, verdict: Option<f64>) {
     let msg = match &o.fit {
         Err(e) => format!("  ribbon face {:>4}: declined {e:?}", o.face),
         Ok(r) => format!(
-            "  ribbon face {:>4}: {:?}/{:?} w {:.3} (paired {:.3}, share {:.2}) lines {} junctions {} caps {} | k {:.0} vs vanish {:.0} | chi2 {:.0} vs outline {:.0} | rms {:.3} (pre {:.3}) worst {:.2} out {} uncov {} | {}",
+            "  ribbon face {:>4}: {:?}/{:?} w {:.3} (paired {:.3}, share {:.2}) lines {} junctions {} caps {} points {} | k {:.0} vs vanish {:.0} | chi2 {:.0} vs outline {:.0} | rms {:.3} (pre {:.3}) worst {:.2} out {} uncov {} | {}",
             o.face,
             r.join,
             r.cap,
@@ -349,6 +420,7 @@ fn debug_line(o: &Outcome, verdict: Option<f64>) {
             r.lines.len(),
             r.junctions,
             r.caps,
+            r.points,
             r.params(),
             o.k_vanish,
             r.score.chi2,
@@ -365,7 +437,7 @@ fn debug_line(o: &Outcome, verdict: Option<f64>) {
 }
 
 /// Face `f`'s rings as closed polylines of the map's solved boundary points and sigmas,
-/// each edge walked in the ring's direction.
+/// each edge walked in the ring's direction, no point doubted by less than [`SEEN`].
 fn face_rings(inp: &Inputs, f: usize) -> Vec<Polyline> {
     inp.order[f]
         .iter()
@@ -377,7 +449,7 @@ fn face_rings(inp: &Inputs, f: usize) -> Vec<Polyline> {
                 for i in 0..n {
                     let j = if rev { n - 1 - i } else { i };
                     pts.push(e.points[j]);
-                    sig.push(e.sigma.get(j).copied().unwrap_or(0.1));
+                    sig.push(e.sigma.get(j).copied().unwrap_or(0.1).max(SEEN));
                 }
             }
             Polyline::new(pts, sig, true)
@@ -398,10 +470,25 @@ fn outline_chi2(inp: &Inputs, f: usize) -> f64 {
             }
             let e = &inp.map.edges[k];
             let p = &inp.fitted[k];
-            chi2 += ribbon::path_chi2(&e.points, &e.sigma, p);
+            let sigma: Vec<f64> = e.sigma.iter().map(|s| s.max(SEEN)).collect();
+            chi2 += ribbon::path_chi2(&e.points, &sigma, p);
         }
     }
     chi2
+}
+
+/// What the noise of the picture alone costs a boundary point of face `f` on average, in
+/// chi-squared: nothing to speak of where the points are known far better than [`SEEN`], one
+/// where they are not.
+fn noise(inp: &Inputs, f: usize) -> f64 {
+    let (mut sum, mut n) = (0.0, 0usize);
+    for &(k, _) in inp.order[f].iter().flatten() {
+        for s in &inp.map.edges[k].sigma {
+            sum += (s / s.max(SEEN)).powi(2);
+            n += 1;
+        }
+    }
+    sum / n.max(1) as f64
 }
 
 /// Per edge, the painted faces that write it as part of their outline in the stacked
@@ -559,6 +646,12 @@ fn element(r: &Ribbon, hex: &str, decimals: usize, id: &str, editable: bool) -> 
                 if let Some(sp) = el.find(' ') {
                     el.insert_str(sp, &format!(" id=\"{id}-{k}\""));
                 }
+                // A rectangle's square corners are joins, mitred unless it says otherwise.
+                if el.starts_with("<rect ") && !el.contains(" rx=") && r.join == ribbon::Join::Round
+                {
+                    el.truncate(el.len() - 2);
+                    el.push_str(" stroke-linejoin=\"round\"/>");
+                }
                 parts.push(el);
             }
             None => {
@@ -595,6 +688,7 @@ mod tests {
     use super::*;
     use inkvec_core::Point;
     use inkvec_fit::curves::Segment;
+    use inkvec_fit::primitives::PrimitiveKind;
     use inkvec_trace::ribbon::{Cap, Centreline, Join, Score};
 
     /// A one-line ribbon of width 4 with the given chi-squared.
@@ -634,6 +728,7 @@ mod tests {
             face: 1,
             fit,
             chi2_outline,
+            noise: 0.1,
             k_vanish,
         }
     }
@@ -652,10 +747,48 @@ mod tests {
         assert!(decide(&outcome(Ok(r.clone()), -150.0, 20.0), 7.0).is_none());
         // Not fewer parameters: never, however good the fit.
         assert!(decide(&outcome(Ok(r.clone()), 1e6, 5.0), 7.0).is_none());
+        // A precise outline fits its points far better than any stroke does. Then a stroke
+        // still wins at half a point's doubt, and not at two.
+        let fits = |chi2| decide(&outcome(Ok(ribbon(chi2, Join::Round)), 3.0, 40.0), 7.0);
+        assert!(fits(44.0).is_some() && fits(200.0).is_none());
+        // Where the points themselves are off by all of their doubt, it may be off by that too.
+        let noisy = |chi2| {
+            let o = Outcome {
+                noise: 1.0,
+                ..outcome(Ok(ribbon(chi2, Join::Round)), 3.0, 40.0)
+            };
+            decide(&o, 7.0)
+        };
+        assert!(fits(110.0).is_none() && noisy(110.0).is_some() && noisy(200.0).is_none());
         // An outline that could not be measured (infinite) keeps the outline.
         assert!(decide(&outcome(Ok(r), f64::INFINITY, 20.0), 7.0).is_none());
         // A declined face is never written as strokes.
         assert!(decide(&outcome(Err(ribbon::Decline::NoCentreline), 0.0, 20.0), 7.0).is_none());
+    }
+
+    #[test]
+    fn a_pen_that_is_not_as_wide_as_the_shape_scribbles() {
+        let of = |width: f64, paired_width: f64| {
+            let r = Ribbon {
+                width,
+                paired_width,
+                ..ribbon(1.0, Join::Round)
+            };
+            outcome(Ok(r), 1.0, 40.0)
+        };
+        let left = |all: &[Outcome]| {
+            let mut v: Vec<Option<f64>> = all.iter().map(|o| decide(o, 7.0)).collect();
+            assert!(v.iter().all(Option::is_some));
+            drop_scribbles(all, &mut v);
+            v.iter().map(Option::is_some).collect::<Vec<_>>()
+        };
+        // The nose of a student at 128 px, a stroke of the same picture, and the face of a cat
+        // whose eyes are drawn with the same pen.
+        let (nose, line, cat) = (of(2.83, 4.32), of(2.0, 2.02), of(42.7, 64.0));
+        assert_eq!(left(&[nose, line]), [false, true]);
+        assert_eq!(left(&[cat, of(42.67, 42.5)]), [true, true]);
+        // Two scribbles do not vouch for each other.
+        assert_eq!(left(&[of(2.83, 4.32), of(2.83, 4.32)]), [false, false]);
     }
 
     #[test]
@@ -667,6 +800,23 @@ mod tests {
         );
         assert!(element(&ribbon(1.0, Join::Round), "#123456", 2, "s", false)
             .contains("stroke-linejoin=\"round\""));
+        // A square-cornered rectangle, which openmoji's flags are framed with.
+        let mut frame = ribbon(1.0, Join::Round);
+        frame.lines[0].prim = Some(PrimitiveFit {
+            kind: PrimitiveKind::RoundRect {
+                x: 1.0,
+                y: 2.0,
+                w: 30.0,
+                h: 20.0,
+                rx: 0.0,
+            },
+            chi2: 0.0,
+            params: 4.0,
+        });
+        let rounded = |r: &Ribbon| element(r, "#000", 2, "s", false).contains("join=\"round\"");
+        assert!(rounded(&frame));
+        frame.join = Join::Miter;
+        assert!(!rounded(&frame));
         // Two centrelines: one path each, under a group that carries the style.
         let mut two = ribbon(1.0, Join::Round);
         two.lines.push(two.lines[0].clone());

@@ -146,11 +146,11 @@ pub fn stage_label(internal: &str) -> Option<&'static str> {
         "decode" | "intake" | "restore" | "sr" => "intake",
         "palette" | "labels" | "labels_in" | "despeckle" | "blend_absorb" | "merge_bands"
         | "carve" | "split" | "fades" | "slivers" | "ramps" | "merge_colors" => "palette",
-        "saddles" | "build_map" | "contours" | "strokes" => "planar map",
+        "build_map" | "contours" | "strokes" => "planar map",
         "refine_subpix" | "refine_junc" | "boundary_opt" => "boundary solve",
         "symmetry" | "symmetry_detect" => "symmetry",
         "repair" => "repair",
-        "fit_dp" => "segments",
+        "fit_dp" | "refit" | "pieces" => "segments",
         "fills" => "lambda",
         "emit" => "wrote",
         // Unknown: it happened after the palette and before the emit, which is where
@@ -177,7 +177,6 @@ pub fn describe(internal: &str) -> &'static str {
         "carve" => "carving out small features",
         "split" => "splitting regions into shapes",
         "fades" => "finding fades",
-        "saddles" => "settling saddle points",
         "build_map" => "building the planar map",
         "contours" => "tracing contours",
         "strokes" => "finding strokes",
@@ -188,6 +187,8 @@ pub fn describe(internal: &str) -> &'static str {
         "boundary_opt" => "solving every boundary against the image",
         "fit_dp" => "fitting curves",
         "repair" => "repairing crossing rings",
+        "refit" => "moving the curves onto the pixels",
+        "pieces" => "trying other curves where the pixels disagree",
         "fills" => "choosing fills",
         "emit" => "writing the SVG",
         "measure" => "measuring the result against the image",
@@ -796,9 +797,9 @@ pub fn draw(
     // without this it silently writes a single rectangle and the app would present that
     // as a trace.
     args.strict = true;
-    // `lossy` is a question about the container, and its first bytes answer it — the same
+    // `lossy` is a question about the container, and its beginning answers it — the same
     // resolution `inkvec::trace` does for a caller who handed over a file.
-    let head: Vec<u8> = source.bytes[..source.bytes.len().min(32)].to_vec();
+    let head: Vec<u8> = source.bytes[..source.bytes.len().min(inkvec_cli::HEAD)].to_vec();
     let args = inkvec_cli::resolve_lossy(&args, move || Some(head));
 
     // The drawing, either from the pipeline or from the one already in hand. Only the
@@ -1226,6 +1227,7 @@ fn trace_denoised(
     let restore_s = started.elapsed().as_secs_f64();
     // Restored input is traced with soft intake on, as the engine's pre-pass forces it.
     intake.args.lossy = inkvec_sr::Mode::On;
+    intake.args.no_undo = true; // the network has done it
     let (w, h) = (intake.img.width, intake.img.height);
     let mut traced = inkvec_cli::trace_prepared(intake)?;
     traced.stats.insert(
@@ -1429,7 +1431,6 @@ mod tests {
             "carve",
             "split",
             "fades",
-            "saddles",
             "build_map",
             "symmetry_detect",
             "symmetry",
@@ -1438,6 +1439,8 @@ mod tests {
             "boundary_opt",
             "repair",
             "fit_dp",
+            "refit",
+            "pieces",
             "fills",
             "emit",
             "something_new_in_2027",
@@ -2596,7 +2599,7 @@ mod cache_tests {
                 ..s.clone()
             },
             Settings {
-                bezier_cost: 3.0,
+                bezier_cost: 5.0,
                 ..s.clone()
             },
             Settings {

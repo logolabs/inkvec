@@ -246,6 +246,35 @@ jobs:
           printf '%s\n' "${files}"
           printf '%s\n' "${files}" | wc -l | tr -d ' ' | xargs -I{} echo "{} file(s)"
 
+      # A package that builds can still open on a blank window. This opens the app with the
+      # fox logo and looks for the picture and its trace on the screen.
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+      - name: The app opens and traces a picture
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install --quiet pillow==12.3.0
+          release=studio/src-tauri/target/release
+          case "${RUNNER_OS}" in
+            Linux)
+              sudo apt-get install -y --no-install-recommends xvfb dbus-x11
+              xvfb-run -a -s "-screen 0 1280x800x24" dbus-run-session \
+                python studio/tools/open_app.py "${release}/inkvec-studio" ;;
+            macOS)
+              python studio/tools/open_app.py \
+                "${release}/bundle/macos/Inkvec Studio.app/Contents/MacOS/inkvec-studio" ;;
+            Windows)
+              python studio/tools/open_app.py "${release}/inkvec-studio.exe" ;;
+          esac
+      - uses: actions/upload-artifact@v7
+        if: success() || failure()
+        with:
+          name: app-window-${{ matrix.os }}
+          path: window.png
+          if-no-files-found: ignore
+
       # The installer's hooks replace an old "Inkvec Studio Lite" install. Running the
       # installer here would test the runner, not the hooks: this compiles them into a
       # harness and dry-runs it against a staged old install (.exe and .msi), in a private

@@ -1,7 +1,15 @@
-"""Build wide, GitHub-readable README visuals from verified local assets and metrics."""
+"""Build wide, GitHub-readable README visuals from the repository's own files.
+
+    python tools/make_github_readme_assets.py
+
+The numbers are those of the front page's 21 comparison pictures, read from `web/showcase.json`
+(`tools/showcase_data.py` measures them), and the fonts are the website's, so the pictures come
+out the same on any machine. The hero's drawing is `docs/assets/github-hero-example.svg`, which is
+`inkvec docs/assets/example.png -o docs/assets/github-hero-example.svg`.
+"""
 import io
+import json
 from pathlib import Path
-from urllib.request import urlopen
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
@@ -9,7 +17,8 @@ import resvg_py
 
 ROOT = Path(__file__).resolve().parents[1]
 ASSETS = ROOT / "docs" / "assets"
-PLAYFAIR_URL = "https://github.com/google/fonts/raw/main/ofl/playfairdisplay/PlayfairDisplay%5Bwght%5D.ttf"
+FONTS = ROOT / "studio" / "web" / "public" / "fonts"
+SHOWCASE = ROOT / "web" / "showcase.json"
 W, H = 1600, 720
 BG = (23, 20, 17)
 CREAM = (250, 248, 245)
@@ -20,18 +29,24 @@ MINT = (52, 211, 153)
 
 
 def font(size: int, semibold: bool = False) -> ImageFont.FreeTypeFont:
-    f = ImageFont.truetype(io.BytesIO(urlopen(PLAYFAIR_URL, timeout=30).read()), size)
-    if semibold:
-        try:
-            f.set_variation_by_name("SemiBold")
-        except OSError:
-            pass
-    return f
+    return typeface("playfair-latin.woff2", size, 600 if semibold else 400)
 
 
 def sans(size: int, bold: bool = False) -> ImageFont.FreeTypeFont:
-    name = "segoeuib.ttf" if bold else "segoeui.ttf"
-    return ImageFont.truetype(f"C:/Windows/Fonts/{name}", size)
+    return typeface("inter-latin.woff2", size, 700 if bold else 400)
+
+
+def typeface(name: str, size: int, weight: int) -> ImageFont.FreeTypeFont:
+    f = ImageFont.truetype(str(FONTS / name), size)
+    # Inter has an axis for the optical size before the weight's.
+    f.set_variation_by_axes([weight if b"eight" in axis["name"] else min(max(size, axis["minimum"]), axis["maximum"])
+                             for axis in f.get_variation_axes()])
+    return f
+
+
+def engines() -> dict[str, dict]:
+    """The engines' means over the 21 comparison pictures, by id."""
+    return {e["id"]: e for e in json.loads(SHOWCASE.read_text(encoding="utf-8"))["engines"]}
 
 
 def canvas(width: int, height: int) -> Image.Image:
@@ -64,6 +79,12 @@ def rounded(draw: ImageDraw.ImageDraw, box: tuple[int, int, int, int], fill, out
     draw.rounded_rectangle(box, radius=22, fill=fill, outline=outline, width=2)
 
 
+def arrow(draw: ImageDraw.ImageDraw, x: int, y: int, length: int, fill) -> None:
+    """Drawn, as the website's fonts hold no arrows."""
+    draw.line([(x, y), (x + length, y)], fill=fill, width=3)
+    draw.line([(x + length - 9, y - 9), (x + length, y), (x + length - 9, y + 9)], fill=fill, width=3, joint="curve")
+
+
 def fit_cover(image: Image.Image, size: tuple[int, int]) -> Image.Image:
     ratio = max(size[0] / image.width, size[1] / image.height)
     scaled = image.resize((round(image.width * ratio), round(image.height * ratio)), Image.Resampling.LANCZOS)
@@ -82,7 +103,7 @@ def hero() -> None:
     draw = ImageDraw.Draw(image)
     centered_brand(image, 30)
     draw.rounded_rectangle((560, 103, 1040, 137), radius=17, fill=(*COPPER, 255))
-    label = "OPEN-SOURCE RASTER  →  VECTOR"
+    label = "OPEN-SOURCE RASTER TO VECTOR"
     box = draw.textbbox((0, 0), label, font=sans(15, True))
     draw.text(((W - (box[2] - box[0])) // 2, 111), label, font=sans(15, True), fill=CREAM)
     draw.text((84, 188), "Inkvec", font=font(102, True), fill=CREAM)
@@ -97,9 +118,13 @@ def hero() -> None:
         rounded(draw, (x - 10, 208, x + 260, 528), (31, 28, 24, 255), (74, 66, 57, 255))
         draw.text((x, 224), title, font=sans(13, True), fill=GOLD if title == "RASTER INPUT" else MINT)
         image.alpha_composite(card, (x, 262))
-    draw.text((1174, 361), "→", font=font(46), fill=COPPER)
+    arrow(draw, 1172, 387, 30, COPPER)
 
-    stats = [("0.132", "MEAN dE00 ↓", COPPER), ("0.991", "DINO ↑", MINT), ("446", "COORDINATES", GOLD), ("1.17 s", "PER IMAGE", CREAM)]
+    ours, other = engines()["inkvec"], engines()["vtracer-default"]
+    stats = [(f"{ours['de_mean']:.3f}", "MEAN COLOUR ERROR, dE00", COPPER),
+             (f"{other['de_mean'] / ours['de_mean']:.0f}×", "LOWER ERROR THAN VTRACER", MINT),
+             (f"{ours['geometry_median']:.1f}×", "THE ARTIST'S COORDINATES (MEDIAN)", GOLD),
+             (f"{other['coordinates'] / ours['coordinates']:.1f}×", "FEWER COORDINATES THAN VTRACER", CREAM)]
     x = 86
     for value, caption, colour in stats:
         rounded(draw, (x, 558, x + 332, 670), (31, 28, 24, 255), (66, 59, 51, 255))
@@ -114,21 +139,22 @@ def benchmarks() -> None:
     draw = ImageDraw.Draw(image)
     centered_brand(image, 26, 210)
     draw.text((74, 108), "Quality without coordinate sprawl.", font=font(58, True), fill=CREAM)
-    draw.text((78, 181), "21 cases: 14 icons, 4 probes, 3 logos · lower error is better", font=sans(19), fill=MUTED)
-    headers = [("Inkvec", "0.132", "mean dE00", "446", "coordinates", COPPER),
-               ("VTracer", "1.303", "mean dE00", "1,943", "coordinates", (181, 168, 157)),
-               ("VTracer tuned", "1.264", "mean dE00", "1,239", "coordinates", (181, 168, 157)),
-               ("Trazor", "0.518", "mean dE00", "1,172", "coordinates", (181, 168, 157))]
+    draw.text((78, 187), "21 pictures: 14 icons, 4 probes, 3 logos. Lower is better, in both.", font=sans(19), fill=MUTED)
+    names = [("inkvec", "Inkvec"), ("trazor-auto", "Trazor"), ("vtracer-default", "VTracer"),
+             ("vtracer-1.0-simplify", "VTracer, simplified")]
+    grey, all_engines = (181, 168, 157), engines()
+    headers = [(name, f"{all_engines[key]['de_mean']:.3f}", "MEAN dE00", f"{all_engines[key]['coordinates']:,.0f}",
+                "COORDINATES", COPPER if key == "inkvec" else grey) for key, name in names]
     x = 74
     for name, error, e_label, coords, c_label, colour in headers:
         rounded(draw, (x, 244, x + 350, 457), (46, 34, 27, 255) if name == "Inkvec" else (31, 28, 24, 255), colour if name == "Inkvec" else (66, 59, 51, 255))
         draw.text((x + 24, 266), name, font=font(27, True), fill=CREAM)
         draw.text((x + 24, 320), error, font=font(42, True), fill=colour)
-        draw.text((x + 24, 370), e_label.upper(), font=sans(12, True), fill=MUTED)
+        draw.text((x + 24, 386), e_label, font=sans(12, True), fill=MUTED)
         draw.text((x + 204, 324), coords, font=sans(27, True), fill=CREAM)
-        draw.text((x + 204, 370), c_label.upper(), font=sans(12, True), fill=MUTED)
+        draw.text((x + 204, 386), c_label, font=sans(12, True), fill=MUTED)
         x += 378
-    draw.text((76, 488), "Full methodology and all engine versions: docs/results/2026-09-15.md", font=sans(16), fill=MUTED)
+    draw.text((76, 488), "Data: web/showcase.json. Every engine was given the same 1024 px raster.", font=sans(16), fill=MUTED)
     image.convert("RGB").save(ASSETS / "github-benchmarks.png", "PNG", optimize=True)
 
 
@@ -147,7 +173,7 @@ def pipeline() -> None:
         draw.text((x + 24, 259), name, font=font(32, True), fill=CREAM)
         draw.text((x + 24, 318), detail, font=sans(16), fill=MUTED)
         if i < len(steps) - 1:
-            draw.text((x + 286, 271), "→", font=font(30), fill=GOLD)
+            arrow(draw, x + 281, 289, 20, GOLD)
         x += 310
     draw.text((80, 414), "Minimum description length keeps detail that explains the image and rejects coordinates that only explain noise.", font=sans(17), fill=MUTED)
     image.convert("RGB").save(ASSETS / "github-pipeline.png", "PNG", optimize=True)

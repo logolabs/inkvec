@@ -25,6 +25,7 @@ API in particular should be treated as unstable release to release).
 
 ### Changed
 
+- **The README's results are the new engine's.** The comparison with Trazor and VTracer is the one of the front page, on 21 pictures at 1024 px, and its pictures and charts are drawn from the same file, `web/showcase.json`, where the numbers used to be typed into the scripts.
 - **Studio: nothing covers the result.** The card that opened over every new trace is one line under it, and the engine log stays folded until asked for. The Result half leads with what came out: the engine, the denoiser and Editable take a row each, and the quality report says in words what its number means.
 - **Studio on a phone:** two rows of header instead of three, the progress line is a line again (it took most of the screen), and **Tune** opens where it can be seen.
 - **Studio: Fabricate** starts on the app's own ground rather than a white one.

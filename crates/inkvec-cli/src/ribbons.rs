@@ -33,6 +33,14 @@
 //!   inside is another painted face is that face's to write and stays too. A ring wholly
 //!   written by this face also loses its move-to (2).
 //!
+//! **A colour with a line round it** is one shape to the artist who drew it, filled and
+//! stroked. Counted as above the line has nothing to save, because the colour's own edge stays,
+//! and it came out as a black shape with the colour on top. But a yellow disc on a blue one has
+//! the same pixels as a yellow disc with a blue line round it, and there the blue disc is the
+//! truth. What tells them apart is the rest of the picture: a pen is used more than once. So
+//! where another line has the same colour and width ([`own_pen`]), the edges of the faces the
+//! line surrounds alone ([`enclosed_by`]) go too: they are where the pen went.
+//!
 //! The face becomes strokes when `ΔL < 0` and `k_stroke < k_vanish`: cheaper overall and
 //! strictly fewer parameters, because a representation change that spends more
 //! parameters to buy fidelity is not what this stage is for; and when the strokes fit
@@ -214,6 +222,8 @@ struct Outcome {
     noise: f64,
     /// Parameters that leave the document with the face.
     k_vanish: f64,
+    /// Those that go as well when the face is a line of the picture's pen ([`own_pen`]).
+    k_inside: f64,
 }
 
 /// Run the stage over every candidate face and decide each by [`decide`].
@@ -224,53 +234,20 @@ pub(crate) fn choose(inp: &Inputs) -> Ribbons {
     let bboxes = FaceMask::bounding_boxes(inp.labels, inp.w, inp.h, n_faces);
     let image_area = (inp.w * inp.h) as f64;
     let candidates: Vec<usize> = (0..n_faces)
-        .filter(|&f| {
-            !inp.order[f].is_empty()
-                && matches!(
-                    inp.fills.get(f).map(|x| &x.model),
-                    Some(gradient::FillModel::Flat(_))
-                )
-                && !inp.clear.get(f).copied().unwrap_or(false)
-                && inp.opacity.get(f).copied().unwrap_or(1.0) >= 1.0
-                && bboxes[f].is_some()
-        })
+        .filter(|&f| !inp.order[f].is_empty() && flat_ink(inp, f).is_some() && bboxes[f].is_some())
         .collect();
     let drawers = edge_drawers(inp, &nest);
-    let outcomes: Vec<Outcome> = candidates
+    let mut outcomes: Vec<Outcome> = candidates
         .par_iter()
         .filter_map(|&f| {
             let mask = FaceMask::from_labels(inp.labels, inp.w, f as u16, bboxes[f]?);
             let area = mask.area() as f64;
-            if area < 16.0 || area > 0.5 * image_area {
-                return None;
-            }
-            let k_vanish = vanishing_params(inp, &nest, &drawers, f)
-                + absorbed_by(inp, &nest, f)
-                    .iter()
-                    .map(|&g| outline_params(inp, &nest, g))
-                    .sum::<f64>();
-            // Nothing to save: no stroke description can beat writing nothing more.
-            if k_vanish < 4.0 {
-                return None;
-            }
-            let chi2_outline = outline_chi2(inp, f);
-            // No finite fit can win a comparison with an undefined outline score.
-            if !chi2_outline.is_finite() {
-                return None;
-            }
-            // The fidelity half of [`decide`], for the solve's merges to stay within.
-            let noise = noise(inp, f);
-            let cap = |n: usize| allowed(chi2_outline, noise, n);
-            let fit = ribbon::fit_face(&face_rings(inp, f), &mask, inp.cfg, k_vanish, &cap);
-            Some(Outcome {
-                face: f,
-                fit,
-                chi2_outline,
-                noise,
-                k_vanish,
-            })
+            (16.0..=0.5 * image_area)
+                .contains(&area)
+                .then(|| as_strokes(inp, &nest, &drawers, f, &mask))?
         })
         .collect();
+    own_pen(&mut outcomes, inp.cfg.lambda, |f| flat_ink(inp, f));
     let mut out = Ribbons::default();
     let (mut saved, mut n_tried) = (0.0, 0usize);
     let mut verdicts: Vec<Option<f64>> = (outcomes.iter())
@@ -283,10 +260,9 @@ pub(crate) fn choose(inp: &Inputs) -> Ribbons {
             debug_line(o, verdict);
         }
         if let (Some(_), Ok(r)) = (verdict, &o.fit) {
-            let Some(gradient::FillModel::Flat(c)) = inp.fills.get(o.face).map(|x| &x.model) else {
+            let Some(hex) = flat_ink(inp, o.face) else {
                 continue;
             };
-            let hex = inkvec_trace::color::to_hex(*c);
             out.elements.insert(
                 o.face,
                 element(
@@ -315,14 +291,90 @@ pub(crate) fn choose(inp: &Inputs) -> Ribbons {
     out
 }
 
+/// Face `f`, whose pixels are `mask`, fitted with strokes, and what [`decide`] weighs them
+/// against. `None` where there is nothing to save or nothing to compare with.
+fn as_strokes(
+    inp: &Inputs,
+    nest: &rings::Nesting,
+    drawers: &[Vec<usize>],
+    f: usize,
+    mask: &FaceMask,
+) -> Option<Outcome> {
+    let params = |faces: Vec<usize>| -> f64 {
+        let each = faces.into_iter().map(|g| outline_params(inp, nest, g));
+        each.sum()
+    };
+    let absorbed = params(absorbed_by(inp, nest, f));
+    let k_vanish = vanishing_params(inp, nest, drawers, f) + absorbed;
+    let k_inside = params(enclosed_by(inp, nest, f).collect()) - absorbed;
+    // Nothing to save: no stroke description can beat writing nothing more.
+    if k_vanish + k_inside < 4.0 {
+        return None;
+    }
+    let chi2_outline = outline_chi2(inp, f);
+    // No finite fit can win a comparison with an undefined outline score.
+    if !chi2_outline.is_finite() {
+        return None;
+    }
+    // The fidelity half of [`decide`], for the solve's merges to stay within.
+    let noise = noise(inp, f);
+    let cap = |n: usize| allowed(chi2_outline, noise, n);
+    let most = k_vanish + k_inside;
+    Some(Outcome {
+        face: f,
+        fit: ribbon::fit_face(&face_rings(inp, f), mask, inp.cfg, most, &cap),
+        chi2_outline,
+        noise,
+        k_vanish,
+        k_inside,
+    })
+}
+
+/// The one opaque colour face `f` is painted, `#rrggbb`.
+fn flat_ink(inp: &Inputs, f: usize) -> Option<String> {
+    let painted = !inp.clear.get(f).copied().unwrap_or(false)
+        && inp.opacity.get(f).copied().unwrap_or(1.0) >= 1.0;
+    match inp.fills.get(f).map(|x| &x.model) {
+        Some(gradient::FillModel::Flat(c)) if painted => Some(inkvec_trace::color::to_hex(*c)),
+        _ => None,
+    }
+}
+
 /// The verdict for one outcome: `Some(ΔL)` when the face should become strokes (see the
 /// module documentation for `ΔL`), `None` otherwise.
 fn decide(o: &Outcome, lambda: f64) -> Option<f64> {
+    worth(o, o.k_vanish, lambda)
+}
+
+/// [`decide`] if `k_vanish` parameters left with the face.
+fn worth(o: &Outcome, k_vanish: f64, lambda: f64) -> Option<f64> {
     let r = o.fit.as_ref().ok()?;
     let k = r.params();
-    let dl = 0.5 * (r.score.chi2 - o.chi2_outline) + lambda * (k - o.k_vanish);
+    let dl = 0.5 * (r.score.chi2 - o.chi2_outline) + lambda * (k - k_vanish);
     let as_good = r.score.chi2 <= allowed(o.chi2_outline, o.noise, r.points);
-    (dl < 0.0 && as_good && k < o.k_vanish && dl.is_finite()).then_some(dl)
+    (dl < 0.0 && as_good && k < k_vanish && dl.is_finite()).then_some(dl)
+}
+
+/// Count the edges inside a line as gone with it ([`Outcome::k_inside`]) where the picture has
+/// another line of its colour and width ([`ONE_PEN`]). Lines are the faces that would be strokes
+/// if all of those edges went.
+fn own_pen(outcomes: &mut [Outcome], lambda: f64, colour: impl Fn(usize) -> Option<String>) {
+    let line = |o: &Outcome| {
+        worth(o, o.k_vanish + o.k_inside, lambda)?;
+        let r = o.fit.as_ref().ok().filter(|r| is_measured(r))?;
+        Some((r.width, colour(o.face)))
+    };
+    let lines: Vec<_> = outcomes.iter().map(line).collect();
+    for (i, o) in outcomes.iter_mut().enumerate() {
+        let Some((width, ink)) = &lines[i] else {
+            continue;
+        };
+        let others = (lines.iter().enumerate()).filter_map(|(j, l)| l.as_ref().filter(|_| j != i));
+        let mut same = others.filter(|(w, c)| c == ink && off(*w, *width) <= ONE_PEN);
+        if same.next().is_some() {
+            o.k_vanish += o.k_inside;
+        }
+    }
 }
 
 /// How far a stroke's width may be from the distance between the two sides of its face, as a
@@ -338,20 +390,28 @@ const WIDTH_OFF: f64 = 0.15;
 /// How far apart, as a share, the widths of two strokes of one pen may be.
 const ONE_PEN: f64 = 0.02;
 
+/// How far apart two widths are, as a share.
+fn off(a: f64, b: f64) -> f64 {
+    (a / b - 1.0).abs()
+}
+
+/// Whether a stroke is as wide as its face measures across ([`WIDTH_OFF`]).
+fn is_measured(r: &Ribbon) -> bool {
+    off(r.width, r.paired_width) <= WIDTH_OFF
+}
+
 /// Turn back the strokes whose width is not the one measured across their face ([`WIDTH_OFF`]),
 /// unless the picture has another stroke of that width where it is: then it is the pen's, and
 /// only the measurement failed.
 fn drop_scribbles(outcomes: &[Outcome], verdicts: &mut [Option<f64>]) {
-    let off = |a: f64, b: f64| (a / b - 1.0).abs();
     let taken = |o: &Outcome, v: Option<f64>| v.and(o.fit.as_ref().ok().map(|r| r.width));
     let pens: Vec<f64> = (outcomes.iter().zip(verdicts.iter()))
-        .filter(|(o, _)| (o.fit.as_ref()).is_ok_and(|r| off(r.width, r.paired_width) <= WIDTH_OFF))
+        .filter(|(o, _)| o.fit.as_ref().is_ok_and(is_measured))
         .filter_map(|(o, v)| taken(o, *v))
         .collect();
     for (o, v) in outcomes.iter().zip(verdicts) {
         let Ok(r) = &o.fit else { continue };
-        let measured = off(r.width, r.paired_width) <= WIDTH_OFF;
-        if !measured && !pens.iter().any(|&p| off(r.width, p) <= ONE_PEN) {
+        if !is_measured(r) && !pens.iter().any(|&p| off(r.width, p) <= ONE_PEN) {
             *v = None;
         }
     }
@@ -548,10 +608,35 @@ fn vanishing_params(inp: &Inputs, nest: &rings::Nesting, drawers: &[Vec<usize>],
     total
 }
 
-/// The faces that leave the document with face `f` when it is written as strokes: its
-/// children in the nesting that `f` alone encloses (every edge of their outline has `f`
-/// on its other side) and that are painted exactly the colour of the face `f` sits in --
-/// flat, opaque, not transparent, the same `#rrggbb`. In a stacked document `f`'s parent
+/// The painted faces face `f` alone encloses: its children in the nesting, every edge of
+/// whose outline has `f` on its other side.
+fn enclosed_by<'a>(
+    inp: &'a Inputs,
+    nest: &'a rings::Nesting,
+    f: usize,
+) -> impl Iterator<Item = usize> + 'a {
+    let beside = move |g: usize, k: usize| {
+        let e = &inp.map.edges[k];
+        let other = if e.left as usize == g {
+            e.right
+        } else {
+            e.left
+        };
+        other as usize == f
+    };
+    let round = move |g: usize, r: usize| inp.order[g][r].iter().all(|&(k, _)| beside(g, k));
+    (0..inp.order.len()).filter(move |&g| {
+        g != f
+            && nest.parent[g] == Some(f)
+            && !inp.clear.get(g).copied().unwrap_or(false)
+            && !nest.outer[g].is_empty()
+            && nest.outer[g].iter().all(|&r| round(g, r))
+    })
+}
+
+/// The faces that leave the document with face `f` when it is written as strokes: those it
+/// encloses ([`enclosed_by`]) that are painted exactly the colour of the face `f` sits in --
+/// flat, opaque, the same `#rrggbb`. In a stacked document `f`'s parent
 /// is painted across all of `f`'s area, so once `f` is not, such a child paints what
 /// already shows: the white inside a black ring on a white page. The emitter drops them
 /// only where that still holds after its own stacking ([`crate::emit`]).
@@ -559,35 +644,17 @@ fn vanishing_params(inp: &Inputs, nest: &rings::Nesting, drawers: &[Vec<usize>],
 /// This is the stacking the artist would have written: a ring drawn as one stroke over the
 /// page, not a black disc with a white disc on top. Not from the literature.
 pub(crate) fn absorbed_by(inp: &Inputs, nest: &rings::Nesting, f: usize) -> Vec<usize> {
-    let hex = |i: usize| -> Option<String> {
-        let painted = !inp.clear.get(i).copied().unwrap_or(false)
-            && inp.opacity.get(i).copied().unwrap_or(1.0) >= 1.0;
-        match inp.fills.get(i).map(|x| &x.model) {
-            Some(gradient::FillModel::Flat(c)) if painted => Some(inkvec_trace::color::to_hex(*c)),
-            _ => None,
-        }
-    };
-    let Some(under) = nest.parent.get(f).copied().flatten().and_then(hex) else {
+    let Some(under) = nest
+        .parent
+        .get(f)
+        .copied()
+        .flatten()
+        .and_then(|p| flat_ink(inp, p))
+    else {
         return Vec::new();
     };
-    (0..inp.order.len())
-        .filter(|&g| {
-            g != f
-                && nest.parent[g] == Some(f)
-                && !nest.outer[g].is_empty()
-                && hex(g).as_deref() == Some(under.as_str())
-                && nest.outer[g].iter().all(|&r| {
-                    inp.order[g][r].iter().all(|&(k, _)| {
-                        let e = &inp.map.edges[k];
-                        let other = if e.left as usize == g {
-                            e.right
-                        } else {
-                            e.left
-                        };
-                        other as usize == f
-                    })
-                })
-        })
+    enclosed_by(inp, nest, f)
+        .filter(|&g| flat_ink(inp, g).as_deref() == Some(under.as_str()))
         .collect()
 }
 
@@ -730,7 +797,37 @@ mod tests {
             chi2_outline,
             noise: 0.1,
             k_vanish,
+            k_inside: 0.0,
         }
+    }
+
+    /// A yellow disc on a blue one is not a yellow disc with a blue line round it, though the
+    /// pixels are the same and the line is a number cheaper. Two such lines of one width and
+    /// colour are a pen's.
+    #[test]
+    fn a_line_round_a_colour_is_a_line_where_the_pen_is_used_twice() {
+        let round = |face: usize, width: f64| Outcome {
+            face,
+            k_inside: 10.0,
+            ..outcome(
+                Ok(Ribbon {
+                    width,
+                    paired_width: width,
+                    ..ribbon(1.0, Join::Round)
+                }),
+                1.0,
+                4.0,
+            )
+        };
+        let lines = |mut all: Vec<Outcome>| -> Vec<bool> {
+            own_pen(&mut all, 7.0, |f| Some(["blue", "red"][f % 2].into()));
+            all.iter().map(|o| decide(o, 7.0).is_some()).collect()
+        };
+        assert_eq!(lines(vec![round(0, 6.0)]), [false]);
+        assert_eq!(lines(vec![round(0, 6.0), round(2, 6.05)]), [true, true]);
+        // Another width, or another colour.
+        assert_eq!(lines(vec![round(0, 6.0), round(2, 8.0)]), [false, false]);
+        assert_eq!(lines(vec![round(0, 6.0), round(1, 6.0)]), [false, false]);
     }
 
     #[test]

@@ -784,8 +784,8 @@ const COARSE_STRIDE: usize = 8;
 /// full fit reads, already cost this many times the caller's budget is declined as
 /// [`Decline::NoGain`] without the full fit.
 ///
-/// Most declines for cost are a stroke that encloses a fill (openmoji's black outlines:
-/// the fill writes the inner side either way, so only the outer one can vanish) and they
+/// Most declines for cost are a stroke that encloses a fill (openmoji's black outlines,
+/// when the inner side was always counted as the fill's) and they
 /// are clear by a wide margin; their full fits were 40% of openmoji's stage time at 512
 /// px (125 of 332 ms per icon, summed over threads). Measured on every reading of the
 /// screen set at 128 px (1481, of which 391 declined for cost by the full fit): the

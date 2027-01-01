@@ -158,6 +158,7 @@ pub(super) fn seam_faces<R>(
         lower_ok: &lower_ok,
         upper_ok: &upper_ok,
         holes: &stack.holes,
+        middle: &|i| doc.ribbons.shapes.get(&i).map(|s| 0.5 * s.width),
         contrast: &contrast,
         under: &under,
     })

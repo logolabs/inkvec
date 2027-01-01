@@ -41,10 +41,10 @@ This document outlines Inkvec's known limitations, failure modes, performance tr
 - **Failure Mode:** The linear unmixing pass cannot distinguish a sub-pixel background gap from an intermediate blend color. As a result, the two shapes will either be topologically merged into a single connected component, or linked by a spurious diagonal saddle connection.
 - **Guidance:** For tiny graphics with ultra-fine line work, utilize the `--sr on` super-resolution pre-pass to synthesize sub-pixel separation before contouring.
 
-### 2.5 Occlusion & Hidden Layer Inpainting (Amodal Vectorization)
-- **Assumption:** Inkvec traces visible surface boundaries that project light onto the camera / sensor grid.
-- **Limitation:** Inkvec generates a 2D planar partition (DCEL) or recovers layer ordering strictly through boundary containment and alpha-channel heuristics (`--layers`).
-- **Failure Mode:** Inkvec completes a covered shape only where its visible outline says how it goes on, and continues it under the shape in front. On drawings with many overlapping shapes most covered shapes still come back cut: of 630 shapes at least 10% covered in 120 OpenMoji pictures it drew 75 whole, of 162 in product logos 46. What the picture does not show is not guessed.
+### 2.5 Hidden parts of shapes (Amodal Vectorization)
+- **What is done:** In Quality mode a shape that lies partly under another is completed behind it when a whole shape costs fewer numbers than the part that shows, and never where that would change a visible pixel. A colour beside a line reaches the middle of that line.
+- **Limitation:** The pixels say nothing about what is covered, so the completion is the *simplest* shape that fits, not the one the artist had. A circle, a rectangle or a corner comes back; a hairline under a hat or a body behind a table does not.
+- **Failure Mode:** Most partly covered shapes still come back as less than the whole. On icons that nothing was tuned on, a shape at least 10% covered is drawn whole in 20% of the cases on OpenMoji, 17% on Twemoji and 28% on Devicon. Where two shapes of one colour touch, no border shows and they are one shape. A ring round a disc is read as two discs, unless the picture has another line of the same colour and width.
 
 ---
 

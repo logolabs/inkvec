@@ -61,6 +61,7 @@ fn a_shape_reaches_under_the_outline_all_round_it() {
         lower_ok: &[true, true],
         upper_ok: &[true, true],
         holes: &[vec![], vec![]],
+        middle: &|_| None,
         contrast: &|_, _| 1.0,
         under: &|_, _| false,
     };
@@ -74,6 +75,13 @@ fn a_shape_reaches_under_the_outline_all_round_it() {
         [at(30.5, 9.5), at(30.5, 30.5), at(9.5, 30.5), at(9.5, 9.5)]
     );
     assert!((least_move(&fitted[0], is) - 0.5).abs() < 1e-9);
+
+    // Where the outline is a line 4 px wide, the colour goes to the middle of it.
+    let line = Faces {
+        middle: &|u| (u == 1).then_some(2.0),
+        ..faces
+    };
+    assert_eq!(underlap(&line, 0.5)[&(0, 0)].start, at(8.0, 8.0));
 }
 
 /// A straight edge between two junctions too short for two full tapers reaches half as
@@ -453,6 +461,7 @@ fn a_long_curve_moves_under_the_cover_it_bulges_out_of() {
             lower_ok: &[true, true],
             upper_ok: &[true, true],
             holes: &[vec![], vec![]],
+            middle: &|_| None,
             contrast: &|_, _| 1.0,
             under: &|_, _| false,
         },

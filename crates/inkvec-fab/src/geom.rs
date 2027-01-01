@@ -30,8 +30,15 @@ pub type Shape = Vec<Contour>;
 /// A set of shapes.
 pub type Region = Vec<Shape>;
 
-/// Chord tolerance of round joins, as `segment length / radius`.
-const ROUND_STEP: f64 = 0.25;
+/// How far the chords of a round join may stand off its arc, millimetres.
+const ROUND_OFF_MM: f64 = 0.005;
+
+/// The angle between the vertices of a round join of radius `r`: chords that stay within
+/// [`ROUND_OFF_MM`] of the arc, `r·(1 − cos(step/2)) ≈ r·step²/8`, and no coarser than a
+/// quarter of a radian.
+fn round_step(r: f64) -> f64 {
+    (8.0 * ROUND_OFF_MM / r.abs().max(1e-9)).sqrt().min(0.25)
+}
 
 /// Every contour of every shape, flattened into one list: the form `i_overlay` takes as a
 /// subject or clip, with nonzero winding telling outers from holes.
@@ -95,7 +102,7 @@ pub fn offset(r: &Region, d: f64) -> Region {
     if r.is_empty() || d == 0.0 {
         return r.clone();
     }
-    let style = OutlineStyle::new(d).line_join(LineJoin::Round(ROUND_STEP));
+    let style = OutlineStyle::new(d).line_join(LineJoin::Round(round_step(d)));
     r.outline(&style)
 }
 
@@ -118,10 +125,11 @@ pub fn stroke(path: &[Pt], width: f64, closed: bool) -> Region {
     if path.len() < 2 || width <= 0.0 {
         return Vec::new();
     }
+    let step = round_step(width / 2.0);
     let style = StrokeStyle::new(width)
-        .line_join(LineJoin::Round(ROUND_STEP))
-        .start_cap(LineCap::Round(ROUND_STEP))
-        .end_cap(LineCap::Round(ROUND_STEP));
+        .line_join(LineJoin::Round(step))
+        .start_cap(LineCap::Round(step))
+        .end_cap(LineCap::Round(step));
     path.to_vec().stroke(style, closed)
 }
 

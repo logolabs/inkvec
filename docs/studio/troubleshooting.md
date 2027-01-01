@@ -119,9 +119,9 @@ macOS use **Open With**, where the app is already listed.
 **`inkvec` is not found after "Add inkvec to PATH".** Open a new terminal. On macOS, add
 `~/.local/bin` to your `PATH`.
 
-**A cutter imports the file at the wrong size.** In Fabricate, set **The files state their size
-in** to the pixel rate the program uses (Cricut and Silhouette: 72/in), and cut the size-check
-square to confirm. See [Fabricate](fabricate.md#size).
+**A cutter imports the file at the wrong size.** In Fabricate, open **Files** and set **Sizes
+written in** to the pixel rate the program uses (Cricut and Silhouette: 72 px/in), and turn on **A
+square to measure** under **Fine-tuning** to confirm. See [Fabricate](fabricate.md#files).
 
 ## Help and settings
 

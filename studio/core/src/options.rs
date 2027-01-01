@@ -863,7 +863,7 @@ pub const CONTROLS: &[Control] = &[
         curve: 1.0,
         decimals: 0,
         stops: &[],
-        help: "Post-fit passes that trade parameters for structure an artist can edit: G1-smooth joins, axis-aligned and equal-length handles, aligned nodes, and self-symmetric rings locked into exact mirrors. Fidelity stays within the same tolerance; only structure and parameters move.",
+        help: "Post-fit passes that trade parameters for structure an artist can edit: G1-smooth joins, axis-aligned and equal-length handles, and self-symmetric rings locked into exact mirrors. Fidelity stays within the same tolerance; only structure and parameters move.",
         modes: Modes::Both,
     },
     Control {

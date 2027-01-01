@@ -20,6 +20,16 @@ The three buttons at the left of the toolbar arrange the two panes.
   release to go back. Flicking between the two in place is the quickest way to see a small
   difference.
 
+## The loupe
+
+Point at either pane and a lens follows the pointer, about six times closer than the view. Its
+left half is the source's own pixels and its right half is the SVG, at the same spot, so you can
+see what the trace did to an edge without zooming in. **Loupe** in the toolbar turns it off and on.
+It steps aside while you drag, once you have zoomed in far enough to see the pixels anyway, and on
+a touch screen.
+
+![The loupe over an edge of a worn JPEG: blocky pixels on its left, a clean line on its right](../../studio/public/guide/img/loupe.webp)
+
 ## Zooming and panning
 
 | To | Do this |
@@ -39,7 +49,7 @@ measured against.
 
 ## Overlays: what the SVG is made of
 
-The **Show** toggles draw on the SVG pane.
+These toggles draw on the SVG pane.
 
 - **Fill**: the drawing's colours. Turned off, the fill dims rather than disappears, so the
   outlines still have something to sit on.
@@ -114,8 +124,8 @@ Only the full trace is ever exported: [Export](export.md) always runs one first.
 The small panel at the bottom right of the stage, **Engine log**, is what the engine is doing,
 line by line: each stage of the trace with the time it started, what it does and how long it took
 (or, while it runs, its own clock), and the notes the engine makes on the way (*8 inks*). It keeps
-the last trace's log, with the total time in its header, until the next trace starts. **Hide** and
-**Show** fold it to its header; on a phone it starts folded so it does not cover the drawing.
+the last trace's log, with the total time in its header, until the next trace starts. It starts
+folded to that header, so that it does not cover the drawing; **Show** opens it.
 
 ## The status strip
 

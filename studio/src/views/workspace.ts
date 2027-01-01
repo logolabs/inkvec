@@ -14,6 +14,7 @@ import { DESKTOP_URL, WEB } from "../lib/platform";
 import { fetchBar, fetchPercent } from "../components/denoiserfetch";
 import { createActivity } from "../components/activity";
 import { elapsedText, runningLabel } from "../lib/live";
+import demoSvg from "../assets/demo.svg?url";
 
 /** What the stage's buttons ask the app to do. */
 export interface WorkspaceActions {
@@ -27,8 +28,6 @@ export interface WorkspaceActions {
   /** Inkvec Studio Lite: try the denoiser's download again after it failed. */
   retryDenoiser(): void;
   showUpdate(): void;
-  /** The first-run introduction has been read. */
-  markSeen(): void;
   changeSetting?: (key: keyof Settings, value: Settings[keyof Settings]) => void;
 }
 
@@ -63,7 +62,7 @@ export function createWorkspace(store: Store, act: WorkspaceActions, samples: ()
     const st = store.state;
     const on = Boolean(st.source);
     const stops = [1, 4, 12].map((z) => !st.fitted && Math.abs(st.zoom - z) < 0.01);
-    const key = JSON.stringify([on, st.view, st.show, st.fitted, stops, st.detail, Boolean(st.svg), st.bandsMissing, st.settings.mode]);
+    const key = JSON.stringify([on, st.view, st.show, st.fitted, stops, st.detail, st.loupe, Boolean(st.svg), st.bandsMissing, st.settings.mode]);
     if (key === toolsDrawn) return;
     toolsDrawn = key;
     // Pressing a stop changes what the bar shows, so the bar is rebuilt under the key that
@@ -111,18 +110,18 @@ export function createWorkspace(store: Store, act: WorkspaceActions, samples: ()
               "aria-pressed": String(st.view === v),
               disabled: !on,
               "data-ctl": `view:${v}`,
+              title: v === "ab" ? "One at a time: hold Space to flick to the source" : undefined,
               onclick: () => store.set({ view: v }),
             },
             v === "side" ? "Side by side" : v === "wipe" ? "Wipe" : "A/B",
           ),
         ),
       ),
-      h("span.muted.flickhint", { style: { fontSize: "11.5px" } }, "hold ", h("kbd", null, "Space"), " to flick"),
+      st.view === "ab" ? h("span.muted.flickhint", { style: { fontSize: "11.5px" } }, "hold ", h("kbd", null, "Space"), " to flick") : null,
       h("div.sep"),
-      h("span.eyebrow", null, "Show"),
       h(
         "div",
-        { style: { display: "flex", gap: "6px" } },
+        { role: "group", "aria-label": "Show", style: { display: "flex", gap: "2px" } },
         ...(
           [
             ["fill", "Fill"],
@@ -174,12 +173,23 @@ export function createWorkspace(store: Store, act: WorkspaceActions, samples: ()
             )
           : null,
         h(
+          "button.toggle.loupetoggle",
+          {
+            "aria-pressed": String(st.loupe),
+            disabled: !st.svg,
+            "data-ctl": "loupe",
+            title: "A lens under the pointer: the source's pixels beside the vector, up close",
+            onclick: () => store.set({ loupe: !st.loupe }),
+          },
+          "Loupe",
+        ),
+        h(
           "button.toggle",
           {
             "aria-pressed": String(st.detail),
             disabled: !st.svg,
             "data-ctl": "detail",
-            title: "Show the source's pixel grid under the vector edge",
+            title: "Zoom in and show the source's pixel grid under the vector edge",
             onclick: () => {
               const on = !st.detail;
               store.set({ detail: on });
@@ -258,7 +268,7 @@ export function createWorkspace(store: Store, act: WorkspaceActions, samples: ()
     );
   };
 
-  store.on(["source", "view", "show", "zoom", "fitted", "detail", "svg", "bandsMissing", "settings"], renderTools);
+  store.on(["source", "view", "show", "zoom", "fitted", "detail", "loupe", "svg", "bandsMissing", "settings"], renderTools);
   store.on(["source", "svg", "stageState", "result", "detail", "worstCorner", "prefs"], renderStage);
   store.on(["tracing", "tracingEngine", "liveStages", "liveNow", "report", "result", "resultEngine", "source", "update", "denoiserFetch", "settings"], renderStrip);
 
@@ -331,8 +341,8 @@ function resultChip(store: Store): HTMLElement {
     ? `re-tracing · ${plannedTracePx(st, st.tracingTier) ?? "—"} px`
     : `${st.result?.tier ?? "final"} · ${st.report?.tracedPx ?? "—"} px`;
   return h(
-    `span.chip.${kind}${st.justSwapped ? ".swapped" : ""}`,
-    { style: { position: "absolute", top: "46px", right: "20px" } },
+    `span.chip.result.${kind}${st.justSwapped ? ".swapped" : ""}`,
+    null,
     h("i"),
     label,
   );
@@ -424,37 +434,6 @@ function stateOverlay(state: StageState, st: ReturnType<Store["state"]["valueOf"
 }
 
 /**
- * What happens when an image is opened, said once, on the first launch: the automatic
- * trace starts at once, and a card offers the Custom wizard beside it. Three lines and a
- * button, over the empty stage; never shown again once read or once an image has been
- * opened and the card answered.
- */
-function firstRunIntro(store: Store, act: WorkspaceActions): HTMLElement | null {
-  const p = store.state.prefs;
-  if (!p || p.seenFirstRun) return null;
-  const step = (n: string, title: string, body: string) =>
-    h("li", null, h("span.introstep.num", null, n), h("div", null, h("span.introtitle", null, title), h("span.faint", null, body)));
-  return h(
-    "div.intro",
-    { role: "note" },
-    h("span.eyebrow", null, "How opening an image works"),
-    h(
-      "ol",
-      null,
-      step("1", "Auto traces it at once.", "The moment it opens, with nothing to choose first."),
-      step("2", "A small card offers Custom.", "A few short steps, each explained, with the result beside Auto's as you go. Ignore it and Auto stands."),
-      step("3", "Everything is an ordinary setting.", "What Custom chooses is under Tune afterwards, to change like any other control."),
-    ),
-    h(
-      "div.introfoot",
-      null,
-      h("span.muted", null, "Settings has a switch to always use Auto, or always Custom."),
-      h("button.btn.compact", { "data-ctl": "intro-seen", onclick: act.markSeen }, "Got it"),
-    ),
-  );
-}
-
-/**
  * The status strip's words: its lead in `colour`, then the rest. The engine named is the one
  * that runs the trace in flight, or drew the result shown (`tracingEngine`, `resultEngine`),
  * not the controls' choice: in Inkvec Studio Lite an image just opened gets a Fast draft
@@ -526,9 +505,66 @@ export function plainMessage(message: string, withoutFormats = false): string {
 /** The formats the open dialog and the drop zone take, as the drop zone says them. */
 export const OPENS = "PNG, JPEG, WebP, GIF, BMP, TIFF or SVG";
 
+/** The invitation: drop an image, press the shortcut, or choose a file. */
+function dropZone(store: Store, act: WorkspaceActions, failed: Failure | null): HTMLElement {
+  const mod = modKey(store.state.caps?.platform);
+  return h(
+    "div.drop",
+    null,
+    h("span.glyph", null, icon("image", 32)),
+    h(
+      "div",
+      { style: { display: "flex", flexDirection: "column", gap: "6px" } },
+      h("span.headline.resting", null, "Drop an image"),
+      h("span.headline.release", null, "Release to trace"),
+      // Every format the open dialog takes, not three of them (the old line named PNG, JPEG
+      // and WebP while seven were accepted).
+      h("span.faint.resting", { style: { fontSize: "13px" } }, OPENS),
+      h(
+        "span.faint.resting.kbdhint",
+        { style: { fontSize: "13px" } },
+        "or press ",
+        h("kbd", null, `${mod}+O`),
+        " to choose a file",
+      ),
+    ),
+    h("button.btn.primary.resting", { onclick: act.openFile }, failed ? "Open another image" : "Open an image"),
+  );
+}
+
+/**
+ * What the app does, shown before anything is opened: the bundled 64 px icon enlarged until
+ * its pixels are plain, and the SVG the engine drew from it, either side of a line that
+ * follows the pointer. Both are the real thing (`assets/demo.svg` is the CLI's own trace of
+ * that sample), so it promises nothing opening the sample does not show.
+ */
+function demo(samples: SampleInfo[]): HTMLElement | null {
+  const icon64 = samples.find((x) => x.file === DEMO);
+  if (!icon64) return null;
+  const el = h(
+    "div.demo",
+    {
+      role: "img",
+      "aria-label": "A 64 pixel icon enlarged: blocky pixels on the left, the traced vector's clean edges on the right",
+      onpointermove: (e: PointerEvent) => {
+        const r = el.getBoundingClientRect();
+        el.style.setProperty("--at", `${(((e.clientX - r.left) / r.width) * 100).toFixed(1)}%`);
+      },
+    },
+    h("img.pixels", { src: icon64.preview, alt: "", draggable: "false" }),
+    h("img.vector", { src: demoSvg, alt: "", draggable: "false" }),
+    h("i"),
+    h("span.l", null, "64 px PNG"),
+    h("span.r", null, "Inkvec SVG"),
+  );
+  return el;
+}
+
+/** The bundled sample the demo enlarges. */
+const DEMO = "icon-64.png";
+
 /** First run, and the empty state the app returns to; `failed` leads it when a file did not open. */
 function firstRun(store: Store, act: WorkspaceActions, samples: SampleInfo[], failed: Failure | null = null): HTMLElement {
-  const mod = modKey(store.state.caps?.platform);
   return h(
     "div.firstrun",
     null,
@@ -554,28 +590,19 @@ function firstRun(store: Store, act: WorkspaceActions, samples: SampleInfo[], fa
           ),
         )
       : null,
-    failed ? null : firstRunIntro(store, act),
-    h(
-      "div.drop",
-      null,
-      h("span.glyph", null, icon("image", 32)),
-      h(
-        "div",
-        { style: { display: "flex", flexDirection: "column", gap: "6px" } },
-        h("span.headline.resting", null, "Drop an image"),
-        h("span.headline.release", null, "Release to trace"),
-        // Every format the open dialog takes, not three of them (the old line named PNG, JPEG
-        // and WebP while seven were accepted).
-        h("span.faint.resting", { style: { fontSize: "13px" } }, OPENS),
-        h(
-          "span.faint.resting.kbdhint",
-          { style: { fontSize: "13px" } },
-          "or press ",
-          h("kbd", null, `${mod}+O`),
-          " to choose a file",
+    failed
+      ? null
+      : h(
+          "div.welcome",
+          null,
+          h("h2", null, "Your logo, drawn again as clean vectors"),
+          h("p", null, "Open a PNG, a JPEG or a screenshot and get back an SVG that stays sharp at any size, with few, well-placed points."),
         ),
-      ),
-      h("button.btn.primary.resting", { onclick: act.openFile }, failed ? "Open another image" : "Open an image"),
+    h(
+      "div.openers",
+      null,
+      dropZone(store, act, failed),
+      demo(samples),
     ),
     samples.length
       ? h(

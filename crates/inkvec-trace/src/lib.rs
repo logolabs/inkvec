@@ -33,30 +33,27 @@
 //!
 //! From here `finish_color_trace_alpha` takes over, shared by every entry point:
 //!
-//! 10. **saddles** (research only, `regions::merge_saddle_faces`);
-//! 11. **build_map** ([`planar::build`]): faces, and the edges and junctions they share. In
+//! 10. **build_map** ([`planar::build`]): faces, and the edges and junctions they share. In
 //!     Quality, on a picture whose pixels are known to be exact, shapes that the labels have
-//!     no pixel for are found first ([`fine`]), and their boundaries need no 13 and 14;
-//! 12. **symmetry_detect** ([`symmetry::detect`]): mirrors of the label map;
-//! 13. **refine_subpix** ([`planar::refine_subpixel_alpha`]): each boundary point moved to
-//!     its sub-pixel position by unmixing the two faces' fills. Stages 12 and 13 both only
+//!     no pixel for are found first ([`fine`]), and their boundaries need no 12 and 13;
+//! 11. **symmetry_detect** ([`symmetry::detect`]): mirrors of the label map;
+//! 12. **refine_subpix** ([`planar::refine_subpixel_alpha`]): each boundary point moved to
+//!     its sub-pixel position by unmixing the two faces' fills. Stages 11 and 12 both only
 //!     read the lattice map, so they run side by side and are timed together as this one;
-//! 14. **refine_junc** ([`planar::refine_junctions`]): where three or more faces meet;
-//! 15. **boundary_opt** ([`boundary_opt`]): all boundary points solved at once against an
+//! 13. **refine_junc** ([`planar::refine_junctions`]): where three or more faces meet;
+//! 14. **boundary_opt** ([`boundary_opt`]): all boundary points solved at once against an
 //!     exact coverage render of the image (Quality; Fast when `boundary_iters` caps it);
-//! 16. **decode** (research only);
-//! 17. **symmetry** ([`symmetry::enforce`]): mirrored boundaries made exactly symmetric.
+//! 15. **symmetry** ([`symmetry::enforce`]): mirrored boundaries made exactly symmetric.
 //!
 //! The result, a [`ColorTrace`], goes to the curve fitter (`inkvec-fit`, stage `fit_dp`)
 //! and the SVG emitter in `inkvec-cli`. Fast mode ([`fast`]) and the native-alpha path
-//! ([`native`]) replace stages 1–9 and share 10–17 (Fast skips 15 unless `--mode balanced`
+//! ([`native`]) replace stages 1–9 and share 10–15 (Fast skips 14 unless `--mode balanced`
 //! caps it); [`trace_color_from_labels`] replaces
 //! 2–5 with a caller's label map.
 //!
 //! Two things run beside that path rather than in it: [`alpha`] recovers a translucent
 //! layer seen against two grounds, and [`centerline`] recovers strokes rather than
-//! regions. `decode` is a research stage: compiled only with the `research` feature, and
-//! off even then unless `INKVEC_DECODE` is set.
+//! regions.
 //!
 //! One rule governs every stage: a model is kept only when it lowers squared residual
 //! against the image by more than `lambda` times the parameters it adds.
@@ -74,16 +71,12 @@
 pub mod alpha;
 pub mod boundary_opt;
 pub mod centerline;
-// Exact polygon clipping and pixel coverage: the stroke solve's, and in a `research` build
-// also `decode`'s (the parts only `decode` calls are unused without it).
-#[cfg_attr(not(feature = "research"), allow(dead_code))]
+// Exact polygon clipping and pixel coverage, for the stroke solve.
 mod clip;
 pub mod codec_noise;
 pub mod color;
 pub mod contour;
 pub mod coverage;
-#[cfg(feature = "research")]
-pub mod decode;
 pub mod diag;
 pub mod evidence;
 pub mod fast;
@@ -92,8 +85,6 @@ mod fine;
 mod front_end;
 pub mod gradient;
 pub mod grain;
-#[cfg(feature = "research")]
-pub mod ink_ideas;
 mod load;
 pub mod native;
 pub mod occlusion;
@@ -104,6 +95,8 @@ pub mod regularize;
 // Stroke-drawn faces as centrelines plus one width, in the CLI's colour pipeline
 // (`Options::detect_strokes`, on by default).
 pub mod ribbon;
+#[doc(hidden)]
+pub mod share;
 pub mod softness;
 pub mod symmetry;
 pub mod taper;
@@ -123,8 +116,6 @@ pub use planar::PlanarMap;
 pub use regions::{
     absorb_blend_slivers, despeckle, dump_labels, reassign_blend_pixels, split_components,
 };
-#[cfg(feature = "research")]
-pub use regions::{merge_saddle_faces, SADDLE_SIGMAS};
 
 /// The clock behind [`ColorOptions::deadline`] and [`Stopwatch`], re-exported so a caller
 /// can build a deadline with the same `Instant` type on every target.
@@ -221,6 +212,9 @@ pub struct ColorOptions {
     /// them: colours are still looked for as on a lossy intake, but the edges are true enough
     /// for the boundary solve and what follows it.
     pub undone: bool,
+    /// How coarsely the codec that the intake went through rounded its colours, in units of the
+    /// steps at quality 80, where the limits for a codec's colours were measured. 1 if unknown.
+    pub colour_step: f32,
     /// Where they were, how far off its colours may still be.
     pub codec_noise: Option<std::sync::Arc<CodecNoise>>,
     /// Whether each pixel is the average of what it covers. Then Quality also looks for shapes
@@ -263,6 +257,7 @@ impl Default for ColorOptions {
             lossy_intake: false,
             restored: false,
             undone: false,
+            colour_step: 1.0,
             codec_noise: None,
             exact_pixels: Exact::No,
             subpixel: None,
@@ -291,9 +286,6 @@ pub struct ColorTrace {
     pub solved: Vec<boundary_opt::Solved>,
     /// What the global boundary solve did, when it ran and gained anything.
     pub boundary_opt: Option<boundary_opt::Report>,
-    /// What order-first decoding did, when it ran and changed anything.
-    #[cfg(feature = "research")]
-    pub decode: Option<decode::Report>,
     /// Mirrors of the label map, and how the boundaries pair off under them.
     pub symmetry: symmetry::Symmetry,
     /// Boundary points the symmetry pass moved.
@@ -357,8 +349,7 @@ pub fn trace_color_full(img: &Rgba, opts: &ColorOptions) -> ColorTrace {
 /// `σ` (`sigma_noise`, sRGB units per channel) is estimated once from the luminance
 /// before the palette exists and is then only ever raised: on a soft intake, by
 /// `regularize::residual_sigma` measured against the labels (scaled by
-/// [`color::MEASURED_SIGMA_SCALE`] and capped at [`color::MEASURED_SIGMA_CAP`] levels). The
-/// value the palette saw is kept as `detail_sigma` for the research carve variant.
+/// [`color::MEASURED_SIGMA_SCALE`] and capped at [`color::MEASURED_SIGMA_CAP`] levels).
 pub fn trace_color_full_with_alpha(
     img: &Rgba,
     opts: &ColorOptions,
@@ -382,7 +373,6 @@ pub fn trace_color_full_with_alpha(
     // Noise first: the palette needs it to judge whether two nearby modes are two inks or
     // one ink measured twice.
     let mut sigma_noise = front_end::luminance_noise(&rgb, img.width, img.height);
-    let detail_sigma = sigma_noise;
     front_end::report_noise(sigma_noise);
 
     let min_region = opts.min_region;
@@ -394,9 +384,6 @@ pub fn trace_color_full_with_alpha(
     gates.report(img, opts);
     let (mut pal, mut labels, plateaus) =
         front_end::quality_palette_and_labels(img, &rgb, opts, sigma_noise, &gates, &mut sw);
-    if opts.lossy_intake && research_lossy_regularize() {
-        sigma_noise = front_end::lossy_regularize(&rgb, &mut labels, img, &pal, sigma_noise);
-    }
     // MEASURE the noise now that there are labels to measure it against; see
     // `front_end::settle_noise`.
     sigma_noise = front_end::settle_noise(&rgb, &mut labels, img, &pal, &gates, sigma_noise);
@@ -411,7 +398,15 @@ pub fn trace_color_full_with_alpha(
 
     despeckle(&mut labels, img.width, img.height, min_region);
     if let Some(known) = plateaus.as_ref().map(|p| p.colours.len()) {
-        fast::clean_lossy_labels(&mut labels, img, &rgb, &pal, known, source_alpha);
+        fast::clean_lossy_labels(
+            &mut labels,
+            img,
+            &rgb,
+            &pal,
+            known,
+            opts.colour_step,
+            source_alpha,
+        );
         // It moves borders pixel by pixel, and leaves crumbs of the codec's noise behind.
         let least = fine::crumb(img.width, img.height).max(min_region);
         despeckle(&mut labels, img.width, img.height, least);
@@ -472,12 +467,7 @@ pub fn trace_color_full_with_alpha(
     // end — is a cluster of pixels no fill explains. Carve it out as its own region
     // before the fitter is left to explain it with a gradient. See
     // `gradient::carve_residual_features`.
-    let carved = stages.carve(
-        &mut labels,
-        &mut fills_by_label,
-        &mut label_ink,
-        (opts.lossy_intake && research_lossy_regularize()).then_some(detail_sigma),
-    );
+    let carved = stages.carve(&mut labels, &mut fills_by_label, &mut label_ink);
     front_end::report_carved(carved);
     if let Some(p) = &plateaus {
         p.settle(&mut labels, &mut fills_by_label, &rgb);
@@ -555,13 +545,13 @@ pub fn trace_color_full_with_alpha(
 ///    `fit_flat` uses and carries the classical palette's meaning, "representative ink
 ///    colour". A label with no pixels gets a black entry of weight zero;
 /// 4. when `opts.gradients`, [`gradient::merge_gradient_bands_with_ink`] and (unless
-///    `INKVEC_NO_CARVE` is set) [`gradient::carve_residual_features_with_detail_noise`],
+///    `INKVEC_NO_CARVE` is set) [`gradient::carve_residual_features`],
 ///    with the same lambda and sigma the classical path passes. These are why the fills
 ///    are *not* fitted per face here: the merge stage returns one fill per label, and a
 ///    per-face fit would re-shatter a gradient the merge stage had just reassembled;
 /// 5. `split_components`, then `face_fill` / `face_color` read off `fills_by_label` /
 ///    `label_ink` exactly as above;
-/// 6. `finish_color_trace_alpha`: saddles, planar map, sub-pixel and junction refinement, the
+/// 6. `finish_color_trace_alpha`: planar map, sub-pixel and junction refinement, the
 ///    global boundary solve, decoding and symmetry.
 ///
 /// What is *not* run: palette extraction (`extract_palette_mdl`), `label_image`, alpha-ink
@@ -617,7 +607,7 @@ pub fn trace_color_from_labels(
     // the same way a palette does, and more of them. No separate interior noise estimate:
     // that exists on the classical path to undo what lossy regularisation did to
     // `sigma_noise`, and nothing here raises it.
-    let carved = stages.carve(&mut labels, &mut fills_by_label, &mut label_ink, None);
+    let carved = stages.carve(&mut labels, &mut fills_by_label, &mut label_ink);
     front_end::report_carved(carved);
     sw.mark("carve");
     progress::begin("split");
@@ -630,7 +620,7 @@ pub fn trace_color_from_labels(
 
     // Each face inherits the fill of the label it came from, and the palette entry that
     // label was cut from — the same derivation as on the classical path, which is what
-    // lets `merge_saddle_faces` and symmetry compare faces by ink.
+    // lets symmetry compare faces by ink.
     let face_fill = front_end::face_fills(&face_src, &fills_by_label, &pal, [0.0, 0.0, 0.0]);
     let face_color = front_end::face_inks(&face_src, &label_ink);
 
@@ -704,7 +694,7 @@ fn mirrors_and_points(
     sym
 }
 
-/// Everything from saddle disambiguation onwards: the geometry stages, which do not care
+/// Everything from the planar map onwards: the geometry stages, which do not care
 /// how the labels were arrived at. Shared by [`trace_color_full_with_alpha`],
 /// [`trace_color_from_labels`] and [`native::trace_color`], so no entry can drift from
 /// another. Told the source's alpha, the sub-pixel refinement and the boundary solve unmix in
@@ -714,12 +704,12 @@ fn mirrors_and_points(
 ///
 /// # Stages
 ///
-/// saddles (research only) → `build_map` ([`fine::shapes`] where it finds something, else
+/// `build_map` ([`fine::shapes`] where it finds something, else
 /// [`planar::build`]) → `symmetry_detect` →
 /// `refine_subpix` ([`planar::refine_subpixel_alpha`]) → `refine_junc` → `boundary_opt`
 /// (skipped in Fast mode unless `opts.boundary_iters` caps it, and with `INKVEC_BOPT=0`)
-/// → decode (research only) → `symmetry`
-/// ([`symmetry::enforce`]). Stages 10–17 of the crate overview.
+/// → `symmetry`
+/// ([`symmetry::enforce`]). Stages 10–15 of the crate overview.
 ///
 /// # Arguments
 ///
@@ -746,25 +736,6 @@ pub(crate) fn finish_color_trace_alpha(
     sw: &mut Stopwatch,
     source_alpha: Option<&[f32]>,
 ) -> ColorTrace {
-    // Four pixels meeting at one corner are the one thing the labels cannot settle on
-    // their own. Ask the image, and record the answer where the map can read it. An
-    // experiment (`INKVEC_SADDLE`), compiled only in a `research` build.
-    #[cfg(feature = "research")]
-    {
-        let n_faces = faces.color.len();
-        (faces.labels, faces.fill, faces.color, _) = merge_saddle_faces(
-            faces.labels,
-            img.width,
-            img.height,
-            rgb,
-            &pal,
-            faces.fill,
-            faces.color,
-            n_faces,
-            sigma_noise,
-        );
-    }
-    sw.mark("saddles");
     progress::begin("build_map");
 
     let size = (img.width, img.height);
@@ -819,12 +790,6 @@ pub(crate) fn finish_color_trace_alpha(
         progress::note(|| format!("energy {from:.0} to {to:.0} in {n} iterations"));
     }
 
-    // A face too thin to own a fully covered pixel never had its colour read off the
-    // image: the palette saw only blends. Its boundary was then fitted against that
-    // biased colour. Fix the model order first and solve the two together. Research only.
-    #[cfg(feature = "research")]
-    let decode = decode::where_asked(&mut map, rgb, &mut faces, opts);
-    sw.mark("decode");
     let face_rgb: Vec<[f32; 3]> = (faces.fill.iter())
         .map(|f| f.model.representative())
         .collect();
@@ -849,8 +814,6 @@ pub(crate) fn finish_color_trace_alpha(
         symmetry: sym,
         symmetrised,
         boundary_opt,
-        #[cfg(feature = "research")]
-        decode,
         palette: pal,
         labels: faces.labels,
         face_color: faces.color,
@@ -872,12 +835,6 @@ pub(crate) fn codec_band(opts: &ColorOptions) -> usize {
     } else {
         0
     }
-}
-
-/// `INKVEC_LOSSY_REGULARIZE`: re-label a lossy intake with `regularize::labels`, an
-/// experiment never switched on by default. Research builds only.
-fn research_lossy_regularize() -> bool {
-    cfg!(feature = "research") && inkvec_core::env::flag("INKVEC_LOSSY_REGULARIZE")
 }
 
 /// Stopwatch for logging wall-clock timing across tracing stages.

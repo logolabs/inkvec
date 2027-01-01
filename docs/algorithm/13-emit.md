@@ -94,14 +94,9 @@ change that fails it is undone, one join, node or ring at a time. The passes, in
    node instead of the fit's 1, and the written count free to change, so a segment that spans
    an extremum gains a node there. Kept only if the ring still guards. These two rewrite
    segments, so they run before anything that reads a node or a handle.
-3. **Mirror lock, then node alignment** (`pass_mirror`, `pass_nodes`): the passes that move
-   nodes, before any handle is pointed. A node that alignment moves now carries its handles,
-   as in an editor; left behind, a handle a pixel long turned by up to 15° for a 0.3 px move
-   and a smooth node became a kink (`material-icons/dining`: kinked 0 → 0.18 from this pass
-   alone).
-4. **Collinear lines merged** (`pass_collinear`). Node alignment lines nodes up on shared
-   coordinates and mirror lock splits a line where its axis crosses it; both leave a node in
-   the middle of a straight run, which artists do not draw (the battery's `collinear` was
+3. **Mirror lock** (`pass_mirror`): it moves nodes, so it runs before any handle is pointed.
+4. **Collinear lines merged** (`pass_collinear`). Mirror lock splits a line where its
+   axis crosses it, which leaves a node in the middle of a straight run, which artists do not draw (the battery's `collinear` was
    15 % further from the artist's file under `--editability` than without it). Two lines
    meeting at a turn of at most `COLLINEAR_DEG` (0.5°, the battery's own threshold) are
    written as one, the closing join of a closed ring included. Only the merged line is
@@ -245,8 +240,7 @@ rect/rounded-rect corner rounding in `primitive.rs`.
 reconstruct from, not the fitter's raw floats (`pathdata.rs:195-226`):
 
 > "`S` restates a cubic whose first control point is the reflection of the previous one's
-> second -- the same curve in two fewer numbers, which is what `merge::snap_smooth_joins`
-> arranges and what artists write (60% of their smooth cubic joins are exactly this).
+> second -- the same curve in two fewer numbers, which is what artists write (60% of their smooth cubic joins are exactly this).
 >
 > Tested on the *rounded* values, not the floats: those are what the reader gets, and a
 > reflection that holds only before rounding would decode to a slightly different curve than
@@ -284,10 +278,8 @@ enough.
 **Provenance of the "60%" figure** — commit `81959fd`, "Offer the smooth cubic as a candidate,
 opt-in": "of the joins between consecutive cubics that are smooth to within a thousandth of a
 degree, 60% have equal handle lengths either side, the ratio's median being exactly 1.00 with
-its whole interquartile range at 1.00." The fitter-side producer, `merge::snap_smooth_joins`,
-is compiled only into research builds (behind `INKVEC_G1`, see `11-fitting.md`), because it
-does not pay on the objective ("objective 0.4005 -> 0.4019, fourteen icons better and
-seventy-four worse", same commit). The emitter's `S` *detection* is unconditional — a curve
+its whole interquartile range at 1.00." Asking the
+fitter for such joins did not pay (see `11-fitting.md`) and was removed. The emitter's `S` *detection* is unconditional — a curve
 that happens to come out smooth for any reason gets the short form.
 
 ### Compound paths, wound by nesting depth
@@ -677,7 +669,7 @@ let pays = pl < pf && bl <= bf;  // fewer shapes AND not more bytes
 
 ## Environment overrides
 
-Since the settings cleanup (CHANGELOG, 0.2.0, *Changed*) the engine reads its environment through one helper (`inkvec_core::env`): a switch is off when unset, empty or `0`, and every variable is read once per process. Variables marked *removed* below are gone (their defaults are constants now); those marked *research build* are read only by a binary built with `--features research`. The full list, with what is left and why, is [`docs/internal/env-vars.md`](../internal/env-vars.md).
+Since the settings cleanup (CHANGELOG, 0.2.0, *Changed*) the engine reads its environment through one helper (`inkvec_core::env`): a switch is off when unset, empty or `0`, and every variable is read once per process. Variables marked *removed* below are gone (their defaults are constants now). The full list, with what is left and why, is [`docs/internal/env-vars.md`](../internal/env-vars.md).
 
 | variable | effect |
 |---|---|

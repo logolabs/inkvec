@@ -1,19 +1,18 @@
 # Stage 04 — Regions
 
-> Turns a per-pixel palette label into a set of connected, single-ink faces: speckle gone, anti-aliasing folded into its neighbours, disconnected same-colour shapes told apart, and pixel-corner ambiguities resolved by the image.
+> Turns a per-pixel palette label into a set of connected, single-ink faces: speckle gone, anti-aliasing folded into its neighbours, and disconnected same-colour shapes told apart.
 
 **Source:** `crates/inkvec-trace/src/regions.rs` (connected components in `crates/inkvec-trace/src/regions/components.rs`), called from `crates/inkvec-trace/src/lib.rs`
-**Entry point:** `trace_color_full_with_alpha()` (`lib.rs:301`), stages within it; the saddle pass runs at the head of `finish_color_trace_alpha()` (`lib.rs:1048`)
-**Pipeline position:** after `color::label_image` (mark `"labels"`, `lib.rs:544`), before `gradient::merge_gradient_bands_with_ink` (mark `"merge_bands"`, `lib.rs:615`). The `split` sub-stage runs later, after stage 05's `carve` (`lib.rs:685`), and the saddle pass after it, just before `planar::build` (mark `"build_map"`, `lib.rs:1106`)
+**Entry point:** `trace_color_full_with_alpha()` (`lib.rs:301`), stages within it
+**Pipeline position:** after `color::label_image` (mark `"labels"`, `lib.rs:544`), before `gradient::merge_gradient_bands_with_ink` (mark `"merge_bands"`, `lib.rs:615`). The `split` sub-stage runs later, after stage 05's `carve` (`lib.rs:685`), just before `planar::build` (mark `"build_map"`, `lib.rs:1106`)
 
-This stage is four sub-stages, with stopwatch marks; the first two run before stage 05 and the last two after it:
+This stage is three sub-stages, with stopwatch marks; the first two run before stage 05 and the last one after it:
 
 | mark | line | function(s) |
 |---|---|---|
 | `despeckle` | `lib.rs:548` | `despeckle` (`regions.rs:1027-1053`) |
 | `blend_absorb` | `lib.rs:586` | `absorb_blend_slivers` (`regions.rs:754-820`), `reassign_blend_pixels` (`regions.rs:929-1025`) |
 | `split` | `lib.rs:699` | `split_components` (`regions.rs:210-242`) |
-| `saddles` | `lib.rs:1077` | `merge_saddle_faces` (`regions.rs:46-203`), compiled only in a `research` build; `planar::build`'s own corner logic acts on its result downstream |
 
 The module overview (`regions.rs:1-31`) lists the same order. The native-alpha path (`native.rs:885-896`, `native.rs:1050`) runs `despeckle` and `split_components` unchanged and four-channel counterparts of the two blend passes; `trace_color_from_labels` runs `despeckle` (`lib.rs:874`) and `split_components` (`lib.rs:971`). Fast mode has its own face writer (see [14-fast-mode.md](14-fast-mode.md)).
 
@@ -32,7 +31,6 @@ Working state through this stage is `labels: Vec<u16>`, one palette index per pi
 
 - `despeckle` and `absorb_blend_slivers`/`reassign_blend_pixels` **relabel pixels in place** — the array stays `w * h` long, only the label at each pixel changes.
 - `split_components` **changes the indexing scheme**: it turns the label map (one id per ink, or per label stage 05 minted) into a face map (a `u16` per pixel that is now a connected-component id), plus `face_color: Vec<usize>` mapping each face id back to the label it came from (`regions.rs:210-214`). `lib.rs:702-726` then gives each face its label's fill and maps a minted label back to its palette entry.
-- `merge_saddle_faces` **may reduce the number of faces in use** by unioning face ids at resolved corners. Only `labels` is rewritten; `face_fill`, `face_color` and `n_faces` are returned unchanged, so absorbed faces keep their (now unused) entries (`regions.rs:75-77`).
 
 ## How it works
 
@@ -88,36 +86,11 @@ Each relabelling removes a component: a relabelled component takes the label of 
 
 Measured (w2-robust report, section 4, 2026-10-03): on the r2-product `noise_1024` image the trace went from 65,535 faces with face 0 folded to 65,511 connected faces, none folded; the fuzz image `noise_rgb_1024` to 65,524. Both still take 16-18 minutes, in the palette (450-650 s) and the emitter (400-520 s), not here.
 
-### Saddle resolution (`saddles`, `merge_saddle_faces`, `regions.rs:46-203`)
-
-**An experiment**: compiled only with the `research` feature (`regions.rs:78`, call site `lib.rs:1062-1076`), and even then a no-op unless `INKVEC_SADDLE` is set, or when the image is narrower or shorter than 2 px (`regions.rs:91-93`). See Environment overrides.
-
-For every interior pixel corner `(i, j)` where `1 <= i < w`, `1 <= j < h`, look at the four pixels meeting there: `nw = (i-1,j-1)`, `ne = (i,j-1)`, `sw = (i-1,j)`, `se = (i,j)`.
-
-1. Skip unless the four face ids differ across every pixel edge at the corner — `nw != ne && nw != sw && ne != se && sw != se` (`regions.rs:116`). This is the four-way junction the labels cannot resolve alone.
-2. Skip unless the two **diagonals** carry exactly two distinct **inks** (palette indices via `face_color`), one ink per diagonal: `face_color[nw] == face_color[se]` and `face_color[ne] == face_color[sw]`, and the two inks differ (`regions.rs:119-125`). Faces with no ink and inks with no palette colour, or two inks closer than `1e-6` in squared distance, are skipped (`regions.rs:126-133`).
-3. Compute the coverage of ink A (the NW/SE ink) over ink C at each of the four pixels by projecting its colour onto the segment between the two palette colours: `t(p) = clamp(((p − C) · (A − C)) / |A − C|², 0, 1)` (`cover`, `regions.rs:134-141`).
-4. Evaluate the saddle of the **bilinear patch** through the four coverages (`regions.rs:144-151`):
-   ```
-   den = cnw + cse - cne - csw
-   num = cnw*cse - cne*csw
-   at_corner = num / den      (or the plain mean (cnw+cne+csw+cse)/4 if |den| < 1e-9: the patch has no saddle)
-   ```
-   The doc comment calls this "the asymptotic decider used to resolve ambiguous cells in marching squares" (`regions.rs:53-58`); it cites no paper. `at_corner > 0.5` joins the A faces (the NW/SE diagonal); otherwise the C faces.
-5. Propagate the pixel noise through this: the noise projects onto the ink axis as `σ_t = σ / |A − C|`, and first-order error propagation gives `σ_corner = σ_t · |∇s|`, with the four partial derivatives `g` of `at_corner` with respect to the coverages, or `σ_t / 2` for the degenerate mean (`regions.rs:67-70`, `regions.rs:152-164`).
-6. The reading is **decisive** only if `|at_corner - 0.5| > SADDLE_SIGMAS * sigma_corner`, with `SADDLE_SIGMAS = 3.0` (`regions.rs:40-44`, test at `regions.rs:165`): "three sigma of the propagated coverage noise. Below that the two readings are indistinguishable, and the corner keeps the junction it has always had." A perfect checkerboard corner (coverages 1, 0, 0, 1) gives `at_corner` exactly 0.5 by the formula, so it is never decisive and keeps its junction.
-7. A decisive corner unions the two faces on the winning diagonal via union-find (`find`/`parent`, `regions.rs:95-108`; the larger root is pointed at the smaller, `regions.rs:182-186`).
-
-After the scan, every pixel's label is rewritten to its union-find root (`regions.rs:193-195`). Absorbed face ids are left in `face_fill`, `face_color` and `n_faces`, unused, rather than renumbered (`regions.rs:75-77`).
-
-`planar::build`, called immediately afterward (`lib.rs:1080`), is what turns a merged corner into two boundary points instead of one junction: `split_saddle_corners` (`planar.rs:185-270`) gives the two faces on the cut diagonal their own copy of a degree-4 corner when exactly one diagonal is a single face, and leaves a corner whose diagonals are both one face, or neither, as a junction (`planar.rs:235-237`). "Which diagonal is one face is settled upstream, in `merge_saddle_faces`, where the image can be consulted" (`planar.rs:207-210`). The rule is covered by `planar.rs`'s `saddle_tests` module (`planar.rs:1312-1391`): `four_inks_meeting_at_a_corner_stay_a_junction` confirms an unreadable four-way corner keeps its junction, and `a_corner_two_shapes_share_becomes_two_points` / `splitting_gives_each_shape_its_own_copy_of_the_corner` confirm that once one diagonal is a single face, the corner becomes two independent points, one per touching shape, and every edge still separates exactly the two faces it did before.
-
 ## Constants and thresholds
 
 | name | value | controls | stated derivation |
 |---|---|---|---|
 | `ColorOptions::min_region` (default) | `4` (library default, `lib.rs:217`), but the CLI always overrides it with `args.min_area.max(1.0) as usize` (`crates/inkvec-cli/src/pipeline.rs:185`), and `args.min_area` defaults to `2.0` (`crates/inkvec-cli/src/args.rs:251`) — so the shipped default is **2 pixels**. Above the reference extent the CLI scales `--min-area` by the square of the measured oversampling factor (`price_in_raster_units`, `crates/inkvec-cli/src/lib.rs:391-408`, reasons at `lib.rs:442-473`) | `despeckle`'s `min_size`, and (via `min_region.max(2)`) the carve pass's minimum feature size (`crates/inkvec-trace/src/lib.rs:684`) | See the comment at `crates/inkvec-cli/src/pipeline.rs:173-184`, quoted below |
-| `SADDLE_SIGMAS` | `3.0` | how many propagated-noise sigma a corner's coverage value must clear the 0.5 mark by before a saddle is resolved | `regions.rs:43-45`: "three sigma of the propagated coverage noise. Below that the two readings are indistinguishable, and the corner keeps the junction it has always had." No further derivation than "three sigma" as a standard significance bar; not tuned against a benchmark in the comment. |
 | `MAX_FACES` | `65,535` (`u16::MAX`) | most faces a face map can number; past it `cap_components` merges the smallest components | derived: ids are `u16` and `u16::MAX` is reserved for the outside of the image (`regions.rs:205-208`) |
 | absorption rounds | `2` | how many rounds `absorb_blend_slivers` runs | `regions.rs:768-769`: "dissolving one sliver can leave a neighbouring one thinner or bounded by fewer inks"; no numeric derivation for two |
 | absorption thinness gate | interior pixels `< area / 5` | which components are candidate slivers | `regions.rs:678-679`: "A blob with a real interior is a shape, not a seam"; no numeric derivation for a fifth |
@@ -143,18 +116,15 @@ The comment reads in the order the idea was tried and then reverted; the operati
 - **Translucent edges**: an outer-edge pixel composited onto white is a mixture with the backdrop; the backdrop is a candidate ink whenever any pixel in the group (or the pixel, in the per-pixel pass) is translucent, and a pixel whose dominant ink is the backdrop goes to the dominant real ink instead (`regions.rs:629-636`, `regions.rs:943-944`).
 - **Deterministic tie-breaks**: `despeckle`, `cap_components` and the absorption tally break ties on the label value itself rather than on hash-map or thread order (`regions.rs:1086-1089`, `regions.rs:305-306`, `regions.rs:716`); the per-pixel pass decides every pixel of a round from the same snapshot, so the result does not depend on scan order or thread count (`regions.rs:944-946`).
 - **More components than face ids**: before `cap_components`, every component past 65,535 was folded into face 0 (a 1024 px RGB noise image: 65,535 faces, a 2.5 MB SVG, 15 minutes, `regions.rs:221-225`). Now the smallest components are merged into their neighbours until the rest fit, and every face is one connected component of one label (`regions.rs:1286-1302`, a 300 x 300 checkerboard of 90,000 components). Widening face ids to `u32` was considered and dropped: it touches the planar map, boundary solve, fitter, emitter and CLI (w2-robust report, section 6).
-- **Saddle pass in a research build**: joining two faces at a corner changes which faces the emitter's containment tree stacks and punches; the current source records no measurement of the pass's effect (see Open questions).
 
 ## Environment overrides
 
-Since the settings cleanup (CHANGELOG, 0.2.0, *Changed*) the engine reads its environment through one helper (`inkvec_core::env`): a switch is off when unset, empty or `0`, and every variable is read once per process. Variables marked *removed* below are gone (their defaults are constants now); those marked *research build* are read only by a binary built with `--features research`. The full list, with what is left and why, is [`docs/internal/env-vars.md`](../internal/env-vars.md).
+Since the settings cleanup (CHANGELOG, 0.2.0, *Changed*) the engine reads its environment through one helper (`inkvec_core::env`): a switch is off when unset, empty or `0`, and every variable is read once per process. Variables marked *removed* below are gone (their defaults are constants now). The full list, with what is left and why, is [`docs/internal/env-vars.md`](../internal/env-vars.md).
 
 | variable | effect |
 |---|---|
 | `INKVEC_NO_ABSORB` | if set, skips both `absorb_blend_slivers` and `reassign_blend_pixels` (and the despeckle after them) on the classic path (`crates/inkvec-trace/src/lib.rs:563`) and their four-channel counterparts on the native-alpha path (`native.rs:884`) |
 | `INKVEC_ABSDBG` | prints per-component rejection reasons from `absorb_blend_slivers` to stderr for components over 15 pixels: not thin, contacts too spread, blend fail (read at `regions.rs:788`, printed at `regions.rs:704-746` and `regions.rs:805-807`) |
-| `INKVEC_SADDLE` (*research build*) | must be set to turn the saddle pass **on**; it is off by default (`regions.rs:91`) |
-| `INKVEC_SADDLEDBG` (*research build*) | prints, per decided or tied corner, the two ink ids, the corner value, its uncertainty and the verdict, then a count of the joins (`regions.rs:94`, `regions.rs:167-177`, `regions.rs:196-201`) |
 | `INKVEC_DUMP_LABELS` | (path) writes the post-absorption label image as a binary PPM using palette colours, labels without a palette entry in magenta (`crates/inkvec-trace/src/lib.rs:594-596`, `dump_labels` at `regions.rs:1092-1105`) |
 | `INKVEC_DIAG` | among the engine's diagnostics, reports a split that had to merge components to fit the face-id limit (`regions.rs:237-240`) |
 | `INKVEC_TIMING` | enables the `Stopwatch` (`crates/inkvec-trace/src/lib.rs:1223-1231`, `:1268-1298`), printing each stage mark's wall-clock time |
@@ -163,7 +133,5 @@ Since the settings cleanup (CHANGELOG, 0.2.0, *Changed*) the engine reads its en
 
 - The `tol` floor of `0.025` sRGB (roughly 6.4/255) in both blend passes (`regions.rs:787`, `regions.rs:959`) is explained as a guard for near-zero `σ` on clean synthetic input (`regions.rs:764-766`), but the value itself has no stated derivation — **Unverified:** why this specific value rather than, say, `2/255` or `1/255`.
 - `reassign_blend_pixels`'s `ROUNDS = 4` and the "at least twice as well" (`0.5 · |c − own|`) margin carry no stated derivation in the source; they read as chosen values rather than measured ones. The same holds for the absorption gates' fifths and the 0.99 translucency gate.
-- `SADDLE_SIGMAS = 3.0` (`regions.rs:44`) is justified in the comment only as a standard three-sigma significance bar; the comment does not report a swept or rejected alternative value — **Unverified:** whether it was swept.
-- The saddle pass is an experiment, compiled only into a research build and off there by default, and the current source records no measurement of its effect. The source once did: a comment on `merge_saddle_faces` in `crates/inkvec-trace/src/lib.rs`, added by `7e68839` (2026-09-08) and dropped when the module was split out by `9402826` (2026-09-12), read "231 of the 246 screen icons are untouched — but it does not yet pay for itself on the set: objective 0.4005 -> 0.4010, six icons better and nine worse. The nine are the emitter's containment tree being rewritten by a merge into the background". Both commits are only on the pre-squash history branch `backup/pre-cleanup-full-history`, not in the history this tree was built from, and the measurement was not repeated after the pass moved behind the `research` feature. A second comment of the same commit, at the relabelling, gave the "two men holding hands" icon as the example: the merge cost it 0.06 dE00, "only because the face absorbed was absorbed into the background".
 - `cap_components` merges by size alone and by the longest shared border, with no colour test (the labels carry none at that point, `regions.rs:331-333`); on an image that reaches the limit, which specks are lost is decided by size and adjacency only. No image in the benchmark sets reaches the limit, so the choice has no measured effect on quality.
 - Tests: `split_components` and `despeckle` have direct unit tests in `regions.rs`'s own `#[cfg(test)] mod tests` (`test_split_components_disjoint`, `regions.rs:1114-1122`; `test_despeckle_removes_single_pixel`, `regions.rs:1124-1131`); `the_split_below_the_limit_is_the_old_split` holds the split equal, id for id, to the old split on random maps below the limit (`regions.rs:1207-1217`); `capping_components_merges_whole_components_into_neighbours` (`regions.rs:1219-1284`) and `a_map_with_more_components_than_face_ids_is_split_into_connected_faces` (`regions.rs:1286-1302`) cover the cap. `crates/inkvec-trace/tests/components.rs` exercises the split end-to-end through `trace_color_full` (e.g. `concentric_rings_are_separate_faces_and_each_is_flat`, `components.rs:154`). `absorb_blend_slivers`, `reassign_blend_pixels` and `despeckle` are held equal to their flood-fill, every-pixel-every-round versions on random scenes by `regions/reference_tests.rs` (and the four-channel ones by `native/reference_tests.rs`). The `mosaic_grid6` case cited in `lib.rs` is a corpus-level fixture, not a unit test in this crate.

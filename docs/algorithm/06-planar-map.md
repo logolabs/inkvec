@@ -9,7 +9,7 @@
 (`planar/cracks.rs:273`), `split_saddle_corners` (`planar.rs:214`), `Incidence::new`
 (`planar/cracks.rs:96`), `walk_open_chains` (`planar.rs:289`) and `walk_closed_loops`
 (`planar.rs:363`)
-**Pipeline position:** after `saddles` (`merge_saddle_faces`, research build only), before
+**Pipeline position:** after `split` (`split_components`, stage 04), before
 symmetry detection and the sub-pixel refinement, which run side by side on the map it
 builds (stage mark `"build_map"`, `lib.rs:1081`). Shared by Quality and Fast mode.
 
@@ -46,9 +46,7 @@ pub fn build(labels: &[u16], w: usize, h: usize, n_labels: usize) -> PlanarMap
 ```
 
 - `labels`: one face id per pixel, row-major, already split into connected components
-  upstream (`split_components`, `lib.rs:698`) and, optionally, coalesced across
-  diagonal-only touches by `merge_saddle_faces` (`lib.rs:1066`, off by default — see
-  Failure modes).
+  upstream (`split_components`, `lib.rs:698`).
 - `n_labels`: number of distinct face ids in `labels`.
 
 ```rust
@@ -182,9 +180,8 @@ so both copies of a split corner report the same geometric point, but are distin
 for the purposes of adjacency — able to move independently once stage 07 and 08 refine
 them.
 
-Which diagonal is "one face" is decided upstream of `build`, by `merge_saddle_faces`
-(`lib.rs:1066`) when it runs, or simply by whatever `split_components`'s 4-connected
-flood fill already produced. `build` itself makes no image-based judgement here — it only
+Which diagonal is "one face" is decided upstream of `build`, by `split_components`'s
+4-connected flood fill. `build` itself makes no image-based judgement here — it only
 reads face ids.
 
 ### 3. Incidence, junctions, and walking chains between them
@@ -349,13 +346,6 @@ Two sizes in the rewritten crack and incidence code choose only speed, never the
 | `DIGIT` (`radix_sort_by_node`, `planar/cracks.rs:185`) | 11 bits (2,048 buckets) | digit width of the incidence radix sort | motivated: 16 KiB of counters "stay in L1 cache"; three passes at 2048 px (`planar/cracks.rs:84-90, 169-170`) |
 | `LANES` (`RowRuns::new`, `planar/runs.rs:84`) | 16 labels | how many labels a run is extended by at once before the last few are compared singly | motivated: "compiles to two 128-bit compares on x86-64" (`planar/runs.rs:75-78`) |
 
-The one constant nearby that this stage's tests exercise indirectly is in the *upstream*
-saddle-merge decision:
-
-| name | value | controls | derivation |
-|---|---|---|---|
-| `SADDLE_SIGMAS` (`regions.rs:44`) | `3.0` | how far a four-pixel corner's coverage reading must sit from 0.5 before `merge_saddle_faces` (upstream of `build`) trusts it enough to merge two faces | stated: "Below that the two readings are indistinguishable, and the corner keeps the junction it has always had" (`regions.rs:40-42`) — a standard statistical significance threshold on propagated coverage noise, not a fitted constant |
-
 ## Failure modes and edge cases
 
 - **The bowtie.** Left unhandled, a shape that touches itself (or another shape of the
@@ -364,20 +354,12 @@ saddle-merge decision:
   cannot be repaired downstream, because by the time curve fitting runs the topology is
   fixed (`planar.rs:185-202`). The degree-4 split (step 2 above) exists specifically to
   prevent it, but only fires when the two faces on one diagonal already share a face id.
-- **`merge_saddle_faces` is off by default.** The stage that decides, from the *image*,
-  whether two diagonally-touching-but-currently-separate faces should be read as one
-  continuous shape is gated by `INKVEC_SADDLE` (*research build*) and does not run unless that variable is
-  set (`regions.rs:91`); its doc comment calls it an experiment (`regions.rs:45-48`).
-  Earlier revisions recorded why: 231 of the 246 screen icons untouched, objective
-  0.4005 -> 0.4010, six icons better and nine worse, the nine being the emitter's
-  containment tree rewritten by a merge into the background rather than a wrong reading;
-  the current source no longer carries that measurement. Practically, this means `build`'s degree-4 split logic mostly protects
-  *self-touching* shapes that are already one face by ordinary 4-connectivity (the
-  `touching_corner` test case, `planar.rs:1326`) rather than two visually-touching shapes
-  of matching colour that never got unioned upstream. A four-way corner where no diagonal
-  shares a face id is left as an ordinary junction (`four_inks_meeting_at_a_corner_stay_a_junction`,
-  `planar.rs:1350`) — correct when the four regions really are four regions, and a
-  missed merge when `INKVEC_SADDLE` (*research build*) would have said otherwise.
+- **Two shapes of one colour that touch at a corner stay two.** The degree-4 split protects
+  shapes that touch *themselves*, which are one face already by 4-connectivity (the
+  `touching_corner` test case). Where no diagonal shares a face id the corner stays an ordinary
+  junction (`four_inks_meeting_at_a_corner_stay_a_junction`). Reading the image at such a corner
+  to join two faces was tried and removed: on the 246 screen icons it left 231 untouched, made
+  six better and nine worse.
 - **Chain walking can stall.** If the list at the next node (`inc.end`) holds no unused
   candidate segment before a junction is reached, the walk simply stops there
   (`planar.rs:327-334, 386-388`) rather than panicking; this silently produces a shorter
@@ -389,22 +371,12 @@ saddle-merge decision:
 
 ## Environment overrides
 
-Since the settings cleanup (CHANGELOG, 0.2.0, *Changed*) the engine reads its environment through one helper (`inkvec_core::env`): a switch is off when unset, empty or `0`, and every variable is read once per process. Variables marked *removed* below are gone (their defaults are constants now); those marked *research build* are read only by a binary built with `--features research`. The full list, with what is left and why, is [`docs/internal/env-vars.md`](../internal/env-vars.md).
+Since the settings cleanup (CHANGELOG, 0.2.0, *Changed*) the engine reads its environment through one helper (`inkvec_core::env`): a switch is off when unset, empty or `0`, and every variable is read once per process. Variables marked *removed* below are gone (their defaults are constants now). The full list, with what is left and why, is [`docs/internal/env-vars.md`](../internal/env-vars.md).
 
-None inside `planar::build` itself. The upstream decision that feeds it —
-`merge_saddle_faces` — is controlled by `INKVEC_SADDLE` (*research build*) (must be set and not `"0"`,
-`regions.rs:91`) and its diagnostic output by `INKVEC_SADDLEDBG` (*research build*) (`regions.rs:94`).
+None inside `planar::build` itself.
 
 ## Open questions
 
-- `merge_saddle_faces` is implemented and tested against real corpus evidence (the
-  coverage read at a four-way corner), yet it is an experiment: compiled only in a
-  research build, and a no-op there unless `INKVEC_SADDLE` is set (`regions.rs:45-48`).
-  Earlier revisions recorded it net-positive on 231 of 246 icons and held off by a
-  downstream interaction with the emitter's containment tree on the other 9; the current
-  source no longer carries that record. Fixing that interaction would let this stage's
-  corner-splitting logic fire on genuinely separate, same-coloured touching shapes rather
-  than only self-touching ones.
 - `face_edge_order`'s ring assembly is exercised by the saddle-split test
   (`splitting_gives_each_shape_its_own_copy_of_the_corner`, `planar.rs:1372`), which
   checks that both affected faces keep a non-empty ring, but there is no test in this file

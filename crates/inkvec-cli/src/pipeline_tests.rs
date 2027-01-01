@@ -1,53 +1,6 @@
-use super::fit::{path_cost, prefer_primitive, report_ring_times, scaled};
-use super::fit::{square_corners, structural_trial_improves};
+use super::fit::square_corners;
+use super::fit::{report_ring_times, scaled};
 use super::*;
-
-#[test]
-fn structural_transaction_rejects_repair_inflation_and_accepts_exact_merges() {
-    use inkvec_core::{Point, Polyline};
-    use inkvec_fit::curves::Segment;
-    let a = Point::new(0.0, 0.0);
-    let b = Point::new(10.0, 0.0);
-    let c = Point::new(20.0, 0.0);
-    let poly = Polyline::new(vec![a, b, c], vec![0.1; 3], false);
-    let original = FittedPath {
-        start: a,
-        segments: vec![Segment::Line(b), Segment::Line(c)],
-        closed: false,
-    };
-    let compact = FittedPath {
-        start: a,
-        segments: vec![Segment::Line(c)],
-        closed: false,
-    };
-    let inflated = FittedPath {
-        start: a,
-        segments: vec![Segment::Cubic(b, b, c)],
-        closed: false,
-    };
-    let cfg = FitConfig::default();
-    assert!(structural_trial_improves(
-        std::slice::from_ref(&poly),
-        &[compact],
-        std::slice::from_ref(&original),
-        &[1.0],
-        &cfg
-    ));
-    assert!(!structural_trial_improves(
-        std::slice::from_ref(&poly),
-        &[inflated],
-        std::slice::from_ref(&original),
-        &[1.0],
-        &cfg
-    ));
-    assert!(!structural_trial_improves(
-        &[poly],
-        &[],
-        &[original],
-        &[1.0],
-        &cfg
-    ));
-}
 
 #[test]
 fn test_path_cost_computation() {
@@ -71,7 +24,7 @@ fn test_path_cost_computation() {
         false,
     );
     let cfg = FitConfig::from_precision(256.0, 0.1, 2.0);
-    let cost = path_cost(&poly, &p, &cfg);
+    let cost = choice::boundary_cost(&poly, &p, &cfg);
     assert!(cost > 0.0);
 }
 
@@ -167,7 +120,7 @@ fn test_prefer_primitive() {
         closed: true,
     };
     let cfg = FitConfig::default();
-    let (_fit, prim) = prefer_primitive(&poly, curve, &cfg);
+    let (_fit, prim) = choice::choose(&poly, curve, choice::primitive_offer(&poly, &cfg), &cfg);
     assert!(prim.is_some());
 }
 
@@ -478,7 +431,6 @@ fn a_corner_cut_by_the_pixels_is_a_right_angle() {
                     })
                 })
                 .collect(),
-            structural_baseline: None,
             ring_times: None,
         };
         let round = fits.fitted[1].clone();

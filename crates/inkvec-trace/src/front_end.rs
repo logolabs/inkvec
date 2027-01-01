@@ -193,33 +193,8 @@ pub(crate) fn quality_palette_and_labels(
     (pal, labels, plateaus)
 }
 
-/// The `INKVEC_LOSSY_REGULARIZE` experiment: re-label a lossy intake with
-/// `regularize::labels`. Returns the noise level the trace goes on with.
-pub(crate) fn lossy_regularize(
-    rgb: &[[f32; 3]],
-    labels: &mut [u16],
-    img: &Rgba,
-    pal: &Palette,
-    sigma_noise: f64,
-) -> f64 {
-    let mut sigma_noise = sigma_noise;
-    let sigma_lossy = sigma_noise.max(regularize::residual_sigma(
-        rgb, labels, img.width, img.height, pal,
-    ));
-    let changed = regularize::labels(rgb, labels, img.width, img.height, pal, sigma_lossy);
-    if !inkvec_core::env::flag("INKVEC_LOSSY_KEEP_NOISE") {
-        sigma_noise = sigma_lossy;
-    }
-    eprintln!(
-        "  lossy regularization: {changed} label updates, noise {:.2}/255",
-        sigma_lossy * 255.0
-    );
-    sigma_noise
-}
-
 /// The noise level once there are labels to measure it against (raised, never lowered,
-/// and only on a soft intake), then in a `research` build the `INKVEC_INK_IDEA`
-/// experiment, which reads both levels. Returns the noise level the trace goes on with.
+/// and only on a soft intake). Returns the noise level the trace goes on with.
 pub(crate) fn settle_noise(
     rgb: &[[f32; 3]],
     labels: &mut [u16],
@@ -255,7 +230,7 @@ pub(crate) fn settle_noise(
     // signal and this is how we find out whether it can gate itself. Without the diagnostic,
     // a shut gate and a clean build read neither number, so neither is computed (on a 2048 px
     // render the two passes cost 50 ms), and the gated branch reuses this measurement.
-    let measure = soft_intake || diag::on() || cfg!(feature = "research");
+    let measure = soft_intake || diag::on();
     let measured_always = if measure {
         regularize::residual_sigma(rgb, labels, img.width, img.height, pal)
     } else {
@@ -291,36 +266,6 @@ pub(crate) fn settle_noise(
             );
             sigma_noise = measured;
         }
-    }
-
-    // EXPERIMENT: five ink-grouping rules (`ink_ideas`). Compiled only with the `research`
-    // feature, and inert even then unless INKVEC_INK_IDEA is set. Placed after the
-    // measured-sigma step so every rule sees the same labels and the same noise level the
-    // shipped trace goes on to use.
-    #[cfg(feature = "research")]
-    if let Some(idea) = inkvec_core::env::text("INKVEC_INK_IDEA") {
-        let distinct = |ls: &[u16]| ls.iter().collect::<std::collections::HashSet<_>>().len();
-        let inks_before = distinct(labels);
-        let t0 = std::time::Instant::now();
-        let changed = crate::ink_ideas::apply(
-            idea,
-            rgb,
-            labels,
-            pal,
-            &crate::ink_ideas::Ctx {
-                w: img.width,
-                h: img.height,
-                sigma: sigma_noise,
-                measured_sigma: measured_always,
-                edge_width: gates.edge_width,
-            },
-        );
-        crate::diag!(
-            "inks",
-            "idea={idea} relabelled={changed} inks={inks_before}->{} ms={}",
-            distinct(labels),
-            t0.elapsed().as_millis()
-        );
     }
     sigma_noise
 }
@@ -520,11 +465,10 @@ impl<'a> LabelStages<'a> {
         labels: &mut [u16],
         fills_by_label: &mut Vec<gradient::FillFit>,
         label_ink: &mut Vec<usize>,
-        detail_sigma: Option<f64>,
     ) -> Option<usize> {
         let (img, opts) = (self.img, self.opts);
         if opts.gradients && !inkvec_core::env::flag("INKVEC_NO_CARVE") {
-            Some(gradient::carve_residual_features_with_detail_noise(
+            Some(gradient::carve_residual_features(
                 labels,
                 self.rgb,
                 img.width,
@@ -535,7 +479,6 @@ impl<'a> LabelStages<'a> {
                 self.sigma_noise,
                 gradient::bic_lambda(img.width * img.height),
                 opts.min_region.max(2),
-                detail_sigma,
                 crate::codec_band(opts),
             ))
         } else {

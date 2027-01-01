@@ -59,9 +59,9 @@ vector edge. That last one is the product's whole argument: a boundary lands wit
 0.05 px of where the anti-aliasing says it is, and the only way to show that is to let
 somebody watch the edge cut through a partially covered pixel.
 
-Above both halves sit the two settings people most often come for, drawn big and always
-in view: the **denoiser** (Off, Auto, On; with a *Download it* prompt if it is chosen before
-it is installed) and **Editable** (a switch). They are the same settings the groups below
+Above both halves sit the settings people most often come for, a row each and always in
+view: the **engine** (Quality, Balanced, Fast), the **denoiser** (Off, Auto, On; with a
+*Download it* prompt if it is chosen before it is installed) and **Editable** (a switch). They are the same settings the groups below
 hold, drawn once rather than twice.
 
 The rail has two halves, chosen by a switch at its top. **Result** is what came out: the
@@ -69,9 +69,9 @@ quality report, how editable the drawing is, what could not be recovered, the pa
 **Tune** is what makes it: the presets and the twenty-one controls, in four groups that fold
 and say how many of their controls have moved off the preset. They are separate because they
 are used at different moments, and because one long column put the controls a thousand
-pixels from the number they change. What both share is pinned at the foot: a live readout
-of the colour difference, the coordinates and the file size, each with what the last
-control moved it by, and **Export**, reachable without scrolling at every width. Nothing
+pixels from the number they change. Tune keeps those numbers pinned at its foot: a live
+readout of the colour difference, the coordinates and the file size, each with what the last
+control moved it by. Both halves end in **Export**, reachable without scrolling at every width. Nothing
 covers the stage while you tune; there is no sheet that slides over the drawing.
 
 The preset tray holds the eight built-ins and as many as twelve saved ones; a saved preset
@@ -95,12 +95,14 @@ the numbers inside it.
 
 **Fabricate** prepares a drawing for a cutter, in millimetres, through `inkvec-fab`: one
 colour, layered vinyl (each colour running under the ones above by the bleed, with
-registration marks), inlay, print-then-cut sticker, stencil, or Lines for a pen, a scoring
-blade or a laser line. The stage shows the sheets with what preflight found drawn over them
-(parts and gaps narrower than the material's minimum feature, specks, translucency); the
-cutting card holds kerf, mirror, weed border, a router bit's diameter for dogbones, and the
-size-check square; Save writes an SVG per sheet and a combined file, and optionally DXF and
-G-code.
+registration marks), inlay, print-then-cut sticker, a stencil per colour, or Lines for a pen,
+a scoring blade or a laser line, in as many copies as a mat holds. The stage
+(`views/fabricate/stage.ts`) shows the finished piece at its real size, the sheets pulled
+apart, or one sheet on its mat, with what the preflight found drawn over them. The rail
+(`views/fabricate/rail.ts`) asks what is being made (`kinds.ts` holds what each kind sets),
+then the size, then the colours; its foot gives one verdict (`findings.ts`). The tab follows
+the trace until an SVG is opened in it. Save writes an SVG per sheet and a combined file, and
+optionally DXF and a G-code file per sheet.
 
 **Batch** takes a folder and a preset, writes one SVG per file, and keeps failures visible
 after the run rather than letting them scroll away. Any single row can be given a preset of
@@ -321,7 +323,7 @@ dark one alike.
 
 ## Generated assets
 
-`tools/make_assets.py` draws the app icon, the NSIS bitmaps and the four bundled samples
+`tools/make_assets.py` draws the app icon, the NSIS bitmaps and the five bundled samples
 from the shapes that define them, with a `--check` mode CI runs so the committed binaries
 cannot drift from the script.
 

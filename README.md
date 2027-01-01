@@ -32,9 +32,9 @@ The full documentation lives at **[logolabs.github.io/inkvec](https://logolabs.g
 
 Flat artwork — logos, icons, emoji, illustrations — and two readers of the result at once: whoever looks at the SVG, and whoever has to edit it later.
 
-- **A designer opening the file in Figma or Illustrator.** A circle comes back as a `<circle>` and a rounded rectangle as a `<rect>`. Neighbouring shapes of one flat colour are one compound path, the way an artist draws a word. Shapes are stacked rather than cut into a jigsaw, so moving one does not open a hole in the one behind it. A smooth ramp is a real gradient, and a transparent area is still transparent. On the 246-icon regression set the file carries 1.48× the parameters of the artist's own SVG. What tracing cannot give back: layer names (ids are colour names such as `dark-grey-6`), live text (lettering comes back as outlines), and stroke widths you can drag — unless the drawing uses uniform strokes and you pass `--strokes`.
-- **A developer shipping a smaller asset.** On the 21 comparison cases below, Inkvec writes 4.4× fewer coordinates than VTracer's defaults at a tenth of the colour error, and `--minify` respells the paths in fewer bytes without moving anything (a third off the 246-icon screen set). The default Quality mode costs time — about a second per graphic where VTracer takes 0.04 s — so trace at build time, not per request; `--mode fast` is the quick path (see [Speed](#speed-quality-and-fast)).
-- **A brand team that needs the logo exact.** Boundaries land within ~0.05 px on analytic test shapes, and on the regression set the mean colour error is dE00 0.148 (median 0.110; around 1.0 is where a trained eye starts to see a difference). A trace is still a reconstruction from pixels, not a recovery of the source file: if the original vector exists, use it. The colours written are the ones measured in the image, so whatever a JPEG or a screenshot did to them comes along — check them against your brand values.
+- **A designer opening the file in Figma or Illustrator.** A circle comes back as a `<circle>` and a rounded rectangle as a `<rect>`. Neighbouring shapes of one flat colour are one compound path, the way an artist draws a word. Shapes are stacked rather than cut into a jigsaw, so moving one does not open a hole in the one behind it. A smooth ramp is a real gradient, and a transparent area is still transparent. On the 246-icon regression set the file carries about as many parameters as the artist's own SVG (0.97× at 128 px, 1.14× at 512 px). What tracing cannot give back: layer names (ids are colour names such as `dark-grey-6`), live text (lettering comes back as outlines), and stroke widths you can drag — unless the drawing uses uniform strokes and you pass `--strokes`.
+- **A developer shipping a smaller asset.** On the 21 comparison pictures below, Inkvec writes 4.2× fewer coordinates than VTracer's defaults at an eighteenth of the colour error, and `--minify` respells the paths in fewer bytes without moving anything (a third off the 246-icon screen set). The default Quality mode costs time — about a second per graphic where VTracer takes 0.04 s — so trace at build time, not per request; `--mode fast` is the quick path (see [Speed](#speed-quality-and-fast)).
+- **A brand team that needs the logo exact.** Boundaries land within ~0.05 px on analytic test shapes, and on the regression set the mean colour error is dE00 0.028 (median 0.016; around 1.0 is where a trained eye starts to see a difference). A trace is still a reconstruction from pixels, not a recovery of the source file: if the original vector exists, use it. The colours written are the ones measured in the image, so whatever a JPEG or a screenshot did to them comes along — check them against your brand values.
 
 Not for photographs, text you need to edit as text, or pencil and brush work; see [`docs/LIMITATIONS.md`](docs/LIMITATIONS.md).
 
@@ -43,26 +43,29 @@ Not for photographs, text you need to edit as text, or pencil and brush work; se
 ## Results
 
 <p align="center">
-  <img src="docs/assets/github-benchmarks.png" width="100%" alt="Benchmark summary: on these 21 cases, Inkvec has the lowest mean colour error and fewest coordinates among the compared engines">
+  <img src="docs/assets/github-benchmarks.png" width="100%" alt="Benchmark summary: on these 21 pictures, Inkvec has the lowest mean colour error and fewest coordinates among the compared engines">
 </p>
 
-Inkvec vs two other engines (VTracer and Trazor) on **21 cases**, scored with CIEDE2000 colour error, DISTS, DINOv3, and coordinate count. The set is fixed from the selection seed `crosscompare-2026-09-15-v1` (`bench/crosscompare_current.py`): 14 hash-selected real icons (2 per family across lucide, material-icons, simple-icons, twemoji, noto-emoji, openmoji and fluent-emoji), 4 hand-picked synthetic probes (`prim_circle`, `mosaic_pie6`, `gradient_linear`, `gradient_radial`), and 3 real brand logos drawn from an external brand dataset that is not part of this repository — a clean clone selects only the other 18 (see [`docs/results/2026-09-15.md`](docs/results/2026-09-15.md)):
+Inkvec against two other engines, VTracer and Trazor, on **21 pictures**. They were fixed before tracing, from the selection seed `crosscompare-2026-09-15-v1` (`bench/crosscompare_current.py`): 14 hash-selected icons (2 per family across lucide, material-icons, simple-icons, twemoji, noto-emoji, openmoji and fluent-emoji), 4 hand-picked synthetic probes (`prim_circle`, `mosaic_pie6`, `gradient_linear`, `gradient_radial`) and 3 brand logos. Every engine is given the same 1024 px raster, and its SVG is compared with the artist's at 1024 px:
 
-| Engine | Mean dE00 ↓ | Median dE00 ↓ | DISTS ↓ | DINO ↑ | Coords vs Inkvec | Time |
-|---|---|---|---|---|---|---|
-| **Inkvec** | **0.132** | **0.054** | **0.0236** | **0.991** | **1×** (446) | 1.17 s |
-| VTracer (default; 0.6.15 / 1.0.0-alpha.4) | 1.303 | 0.598 | 0.051 | 0.963 | 4.4× (1,943) | 0.04–0.05 s |
-| VTracer (tuned, 1.0.0-alpha.4) | 1.264 | 0.579 | 0.064 | 0.954 | 2.8× (1,239) | 0.06 s |
-| Trazor | 0.518 | 0.227 | 0.048 | 0.971 | 2.6× (1,172) | 2.19 s |
+| Engine | Mean dE00 ↓ | Median dE00 ↓ | Coordinates against the artist's, median | Coordinates against Inkvec's |
+|---|---|---|---|---|
+| **Inkvec** | **0.062** | **0.012** | **1.11×** | **1×** (618) |
+| Inkvec 0.3.6, the release before | 0.089 | 0.027 | 1.18× | 0.8× (491) |
+| Trazor | 0.416 | 0.121 | 2.01× | 2.3× (1,440) |
+| VTracer 1.0.0-alpha.4, `--simplify` | 1.052 | 0.373 | 2.73× | 2.2× (1,348) |
+| VTracer 0.6.15, default | 1.115 | 0.399 | 5.64× | 4.2× (2,601) |
 
-The two VTracer defaults (0.6.15 and 1.0.0-alpha.4) are the **same engine**: they emit byte-different files but near-identical geometry (per-case dE00 0.0001–0.0012), and only the tuned setting differs materially — they are not independent corroboration. "Coords vs Inkvec" counts each primitive (`<circle>`, `<ellipse>`, `<rect>`) as 2 coordinates and each cubic as 6, which favours engines that emit primitives. Against the artist's own file, Inkvec's like-for-like ratio (`geom_ratio`: geometry parameters ÷ ground-truth geometry parameters) is 1.402 on this set. n = 21, with no error bars or significance test; the timings are approximate.
+The new engine is closer than the release before, and on average it writes more coordinates. On the front page's 50 brand logos 0.3.6 wrote 0.68× the artist's, and it writes 0.90×. Each `<circle>`, `<ellipse>` and `<rect>` counts as 2 coordinates and each cubic as 6, which favours engines that emit primitives.
 
-One engine is deliberately absent from the table: `color-trace` ("potrace-color", [`migvel/color_trace`](https://github.com/migvel/color_trace) — pngquant quantisation + per-layer Potrace) is not apples-to-apples, because it reproduces the raster by drawing every pixel back rather than tracing artist-shaped geometry — on these same 21 cases its median dE00 is 0.229 at a median 25,018 coordinates, against Inkvec's 0.054 at 202 — roughly 124× the coordinates. Full detail in the non-apples-to-apples section of [`docs/results/2026-09-15.md`](docs/results/2026-09-15.md).
+Not in the table: two measures of likeness and the time, which were last taken on 2026-09-25, before the new engine. DISTS (lower is better) was 0.016 for Inkvec 0.3.6, 0.038 for Trazor, 0.043 and 0.037 for the two VTracers; DINOv3 (higher is better) 0.997, 0.975, 0.967 and 0.966; median time 1.7 s, 2.4 s, 0.15 s and 0.14 s. n = 21, with no error bars or significance test. The pictures and every engine's drawing of them are in `web/showcase/`, `tools/showcase_data.py` makes the numbers, and the first such comparison is [`docs/results/2026-09-15.md`](docs/results/2026-09-15.md).
+
+One engine is deliberately absent: `color-trace` ("potrace-color", [`migvel/color_trace`](https://github.com/migvel/color_trace) — pngquant quantisation + per-layer Potrace) draws every pixel back rather than tracing artist-shaped geometry. In that first comparison it wrote a median of 25,018 coordinates, where Inkvec wrote 202.
 
 ### Speed: Quality and Fast
 
-The table's Inkvec row is the default **Quality** mode, and against it VTracer is much faster
-(1.17 s against 0.04-0.06 s per case): Quality spends its time on the boundary solve and a
+The table's Inkvec rows are the default **Quality** mode, and against it VTracer is much faster
+(1.17 s against 0.04-0.06 s per case when last timed, with 0.1.1 at 512 px): Quality spends its time on the boundary solve and a
 global fit per boundary, and that is a quality/speed trade, not a free win. Source:
 [`docs/results/2026-09-15.md`](docs/results/2026-09-15.md).
 
@@ -84,7 +87,7 @@ differ slightly from it):
 So at 512 and 2048 px Fast is faster *and* has 7-8× lower mean colour error; at 128 px
 VTracer's polygon mode is 3.7× faster, at about 4× Fast's error. On every core, Fast traces a
 2048 px opaque image in about 69 ms of wall time (v0.2.4, measured 2026-10-01). Quality is
-still the more faithful of the two (mean dE00 0.1425 against Fast's 0.3640 on the 246-icon
+still the more faithful of the two (mean dE00 0.028 against Fast's 0.284 on the 246-icon
 screen set at 128 px), with fewer parameters.
 
 **`--mode balanced`** (opt-in) sits between them: Fast plus eight iterations of Quality's
@@ -99,21 +102,30 @@ dE00 from 0.327 to 0.203 at 128 px (v0.2.5 Quality 0.128) and from 0.100 to 0.08
   <img src="docs/assets/engine-distribution.png" width="100%" alt="Per-case colour error (dE00) across the 21 cases, one panel per engine">
 </p>
 
-Per-case colour error (dE00) over the 21 cases — the distribution behind the table's mean and median, not only the summary. Reproduce with `python tools/make_engine_distribution.py`, which reads `bench/engine_per_item.json` (one row per case × engine).
+Per-case colour error (dE00) over the 21 pictures — the distribution behind the table's mean and median. `python tools/make_engine_distribution.py` draws it from `web/showcase.json`.
 
 <p align="center">
   <img src="docs/assets/engine-distribution-coords.png" width="100%" alt="Per-case coordinate count across the 21 cases, one panel per engine">
 </p>
 
-Per-case coordinate count over the same 21 cases, from the same script and data file.
-
-**Inkvec's row was re-measured on the 0.1.1 release build** (`inkvec.exe` sha256 `73c2f67a4e42194a42f72eba9063815942accb8e05d3e70e472fad1b5d115753`), and these two distribution charts are from that same run; the competitor rows are unchanged because their binaries reproduce exactly (VTracer default 1.303 / 1,943; tuned 1.264 / 1,239; Trazor 0.518 / 1,172).
+Per-case coordinate count over the same 21 pictures, from the same script and data file.
 
 <p align="center">
   <img src="docs/assets/geometry-overlay.png" width="680" alt="Geometry overlay: Inkvec's traced outline sits on the source outline everywhere the others drift. Three image classes: brand logo, icon, emoji.">
 </p>
 
-> **On the regression corpus** (246 icons from lucide, material-icons, simple-icons, noto-emoji, openmoji, twemoji — the set CI gates on), with the current defaults: **mean dE00 0.148**, 1.48× the parameters a human author would use. That mean is a family macro-average, so read it next to the **median (per-item) 0.110** — p10 0.023, p90 0.389, worst 0.69 (`noto-emoji/emoji_u1f9d1_1f3fd_200d_1f91d_200d_1f9d1_1f3ff`), none of the 246 above dE00 1.0. Releases up to 0.1.3 measured 0.299 on the same set: they composited transparent input onto white before tracing, and their shape harmonization was not held to the traced boundary (see [Shape harmonization](#shape-harmonization-on-by-default)). Source: [`bench/gate/baseline.json`](bench/gate/baseline.json).
+**On the regression corpus** — 246 icons from lucide, material-icons, simple-icons, noto-emoji, openmoji, twemoji and our own test shapes, the set CI gates on — the release before (0.3.6) and this engine, both scored by the same scorer. Each figure is a mean over the families:
+
+| Input | Mode | Colour error, mean dE00 ↓ | Visible flaws per icon ↓ | Parameters against the artist's file |
+|---|---|---|---|---|
+| 128 px PNG | Quality | 0.091 → **0.028** | 2.2 → **0.6** | 0.91× → 0.97× |
+| 512 px PNG, opaque | Quality | 0.039 → **0.026** | 0.59 → **0.13** | 1.32× → **1.14×** |
+| JPEG, quality 80, resized | Quality | 0.176 → **0.113** | 2.4 → **0.5** | 1.64× → **1.13×** |
+| 128 px PNG | Fast | 0.284 → 0.284 | 3.8 → 3.8 | 2.03× → 2.03× |
+| 512 px PNG, opaque | Fast | 0.080 → **0.072** | 0.87 → **0.55** | 3.51× → 3.49× |
+| JPEG, quality 80, resized | Fast | 0.187 → 0.186 | 1.5 → 1.4 | 4.13× → 4.15× |
+
+At 128 px in Quality the median per icon is 0.016, p10 0.003, p90 0.068 and the worst 0.42 (`noto-emoji/emoji_u1f6c0_1f3ff`). A flaw is a place where an outline is missing, is not in the artist's file, or plainly runs the wrong way. Fast gains little on small pictures and on JPEGs; the new engine is Quality's. Reproduce with `python bench/ci_gate.py --exe <this build> --against <the 0.3.6 build>`.
 
 ### Damaged input: JPEG, WebP, AI-decoder output
 
@@ -268,7 +280,8 @@ on your own computer — an image is never uploaded. Its tabs:
 - **Minify SVG**: `inkvec-svgmin` on a file you already have.
 - **Fabricate**: prepare an SVG for a cutter, in millimetres (`crates/inkvec-fab`) — one
   colour, layered vinyl with bleed and registration marks, inlay, print-then-cut sticker,
-  stencil with bridges, or Lines for a pen, scoring blade or laser line. Kerf, mirror for
+  a stencil for each colour with bridges, or Lines for a pen, scoring blade or laser line.
+  Copies laid out on a mat, at the size of the artwork itself. Kerf, mirror for
   heat-transfer vinyl, weed border, a size-check square; a preflight that draws the parts
   too thin to cut before you cut them; SVG per sheet, DXF R12 with true arcs, GRBL G-code
   with G2/G3 arcs, and dogbones for a router bit.

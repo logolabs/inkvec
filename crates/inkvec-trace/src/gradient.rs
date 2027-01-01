@@ -45,7 +45,7 @@
 //!
 //! The Quality pipeline in `lib.rs` runs palette → labels → despeckle → blend absorption,
 //! then this module's two passes: [`bands::merge_gradient_bands_with_ink`] (the
-//! `merge_bands` stage) and [`carve::carve_residual_features_with_detail_noise`] (the
+//! `merge_bands` stage) and [`carve::carve_residual_features`] (the
 //! `carve` stage). The native-alpha path in `native.rs` calls the same two passes through
 //! [`bands::merge_gradient_bands_guarded`]. What comes in is the composited sRGB image
 //! (0..1 per channel), the label map, the palette and the noise estimate; what goes out is
@@ -1394,7 +1394,7 @@ pub mod svg;
 
 pub use bands::{merge_gradient_bands, merge_gradient_bands_with_ink};
 pub(crate) use budget::*;
-pub use carve::{carve_residual_features, carve_residual_features_with_detail_noise};
+pub use carve::carve_residual_features;
 pub(crate) use evidence::*;
 use fit::*;
 pub use glaze::Glaze;

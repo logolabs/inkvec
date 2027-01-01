@@ -69,13 +69,15 @@ pub struct CamSheet {
 }
 
 /// `sheets` (name and region each) and each sheet's open `lines`, fitted once into lines
-/// and arcs with y flipped about `top`, for [`write()`] and [`crate::gcode::write()`].
+/// and arcs in a frame whose origin is the point `origin` of the sheets and whose y axis points
+/// up, for [`write()`] and [`crate::gcode::write()`].
 pub fn cam_sheets(
     sheets: &[(String, &Region)],
     lines: &[Vec<Vec<Pt>>],
     tolerance: f64,
-    top: f64,
+    origin: Pt,
 ) -> Vec<CamSheet> {
+    let machine = |p: &Pt| [p[0] - origin[0], origin[1] - p[1]];
     sheets
         .iter()
         .enumerate()
@@ -85,7 +87,7 @@ pub fn cam_sheets(
                 .iter()
                 .flatten()
                 .map(|c| {
-                    let flipped: Vec<Pt> = c.iter().map(|p| [p[0], top - p[1]]).collect();
+                    let flipped: Vec<Pt> = c.iter().map(machine).collect();
                     contour_vertices(&flipped, tolerance)
                 })
                 .filter(|v| v.len() >= 2)
@@ -96,7 +98,7 @@ pub fn cam_sheets(
                 .unwrap_or(&[])
                 .iter()
                 .filter(|l| l.len() >= 2)
-                .map(|l| l.iter().map(|p| [p[0], top - p[1]]).collect())
+                .map(|l| l.iter().map(machine).collect())
                 .collect(),
         })
         .collect()
@@ -104,7 +106,7 @@ pub fn cam_sheets(
 
 /// One DXF holding `sheets` (name and region each) as layers, with y flipped about `top`.
 pub fn document(sheets: &[(String, &Region)], tolerance: f64, top: f64) -> String {
-    write(&cam_sheets(sheets, &[], tolerance, top))
+    write(&cam_sheets(sheets, &[], tolerance, [0.0, top]))
 }
 
 /// The DXF for already-fitted sheets: a layer each, closed polylines with arcs as bulges

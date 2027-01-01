@@ -69,7 +69,7 @@ auto-trace. **Rebuild it clean by re-tracing** sends the drawing to the Vectoriz
 drawn at 1024 px on its longer side and traced again from that picture. It comes back as a few
 clean shapes, and the quality report measures the new drawing against the old one.
 
-The re-trace starts with your current controls; the choice card is not shown, but
+The re-trace starts with your current controls; the line offering Custom is not shown, but
 **Walk me through it** on the Tune tab opens the wizard as usual.
 
 A re-trace is a reconstruction: small text and hairlines narrower than a pixel at 1024 px will not

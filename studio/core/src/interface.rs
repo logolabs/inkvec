@@ -117,9 +117,12 @@ pub struct Interface {
     /// The viewer's layers.
     #[serde(deserialize_with = "lenient")]
     pub show: Layers,
-    /// The Detail loupe.
+    /// The source's pixel grid under the vector edge.
     #[serde(deserialize_with = "lenient")]
     pub detail: bool,
+    /// The lens that follows the pointer over the viewer.
+    #[serde(deserialize_with = "lenient_true")]
+    pub loupe: bool,
     /// The export sheet's formats and PNG sizes; `None` for the defaults.
     #[serde(deserialize_with = "lenient")]
     pub export: Option<Formats>,
@@ -175,6 +178,7 @@ impl Default for Interface {
             wipe: 0.5,
             show: Layers::default(),
             detail: false,
+            loupe: true,
             export: None,
             minify: None,
             minify_backdrop: "auto".into(),

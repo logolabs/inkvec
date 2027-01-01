@@ -58,11 +58,10 @@ use super::{chain_starts, guarded};
 
 /// The kinds of edit, one bonus each. `smooth` covers G1 joins within a ring and at
 /// junctions alike.
-pub(crate) const KINDS: [&str; 10] = [
+pub(crate) const KINDS: [&str; 9] = [
     "arcs",
     "extrema",
     "mirror",
-    "nodes",
     "collinear",
     "smooth",
     "axis",
@@ -75,21 +74,20 @@ pub(crate) const ARCS: usize = 0;
 /// A smooth run re-noded at its extrema.
 pub(crate) const EXTREMA: usize = 1;
 pub(crate) const MIRROR: usize = 2;
-pub(crate) const NODES: usize = 3;
-pub(crate) const COLLINEAR: usize = 4;
+pub(crate) const COLLINEAR: usize = 3;
 /// A G1 join, within a ring or at a junction.
-pub(crate) const SMOOTH: usize = 5;
-pub(crate) const AXIS: usize = 6;
-pub(crate) const DIAG: usize = 7;
-pub(crate) const EQUAL: usize = 8;
+pub(crate) const SMOOTH: usize = 4;
+pub(crate) const AXIS: usize = 5;
+pub(crate) const DIAG: usize = 6;
+pub(crate) const EQUAL: usize = 7;
 /// An arc turning more than a quarter turn written as cubics.
-pub(crate) const ARCS_WIDE: usize = 9;
+pub(crate) const ARCS_WIDE: usize = 8;
 
 /// The learned bonuses, in numbers (module docs). Any arc bonus from about 8 up behaves the
 /// same, every arc is written as cubics: the rewrite is exact to 1.1e-3 of the radius, so it
 /// costs no fidelity and only its numbers. The smooth bonus is at a 512 px raster
 /// ([`scaled`]).
-const DEFAULT: [f64; 10] = [23.93, 11.85, 0.0, 0.0, 0.0, 11.20, 0.0, 0.0, 0.0, 40.0];
+const DEFAULT: [f64; 9] = [23.93, 11.85, 0.0, 0.0, 11.20, 0.0, 0.0, 0.0, 40.0];
 
 thread_local! {
     static LAMBDA: Cell<f64> = const { Cell::new(f64::NAN) };
@@ -113,12 +111,12 @@ pub(crate) fn set_side(px: f64) {
 /// The bonus for `kind`, or `None` when edits keep the fixed budget
 /// (`INKVEC_EDIT_PRICE=off`).
 pub(crate) fn bonus(kind: usize) -> Option<f64> {
-    static B: OnceLock<Option<[f64; 10]>> = OnceLock::new();
+    static B: OnceLock<Option<[f64; 9]>> = OnceLock::new();
     B.get_or_init(|| match inkvec_core::env::text("INKVEC_EDIT_PRICE") {
         None => Some(DEFAULT),
         Some(t) if t.trim().eq_ignore_ascii_case("off") => None,
         Some(t) => {
-            let mut b = [0.0; 10];
+            let mut b = [0.0; 9];
             for item in t.split(',').map(str::trim).filter(|s| !s.is_empty()) {
                 let (k, v) = item.split_once('=').expect("INKVEC_EDIT_PRICE: name=value");
                 let i = KINDS
@@ -346,7 +344,7 @@ mod tests {
         assert_eq!(bonus(ARCS_WIDE), Some(40.0));
         assert_eq!(bonus(EXTREMA), Some(11.85));
         assert_eq!(bonus(SMOOTH), Some(11.20));
-        for k in [MIRROR, NODES, COLLINEAR, AXIS, DIAG, EQUAL] {
+        for k in [MIRROR, COLLINEAR, AXIS, DIAG, EQUAL] {
             assert_eq!(bonus(k), Some(0.0), "{}", KINDS[k]);
         }
     }

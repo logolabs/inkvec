@@ -1,8 +1,4 @@
-//! Segment evaluation shared by the emitter and the minifier, and, in a `research` build,
-//! the structural MDL simplifier (`INKVEC_STRUCTURAL`; see `simplify_with_poly`).
-//!
-//! The simplifier is an experiment that stays off by default ("keep opt-in until acceptance
-//! uses calibrated image evidence"), so a release build does not compile it.
+//! Segment evaluation shared by the emitter and the minifier.
 
 use crate::curves::{arc_ellipse_center, eval_cubic, Segment};
 use inkvec_core::math::DetMath;
@@ -60,8 +56,3 @@ pub fn eval_segment(seg: &Segment, start: Point, t: f64) -> Point {
         }
     }
 }
-
-#[cfg(feature = "research")]
-mod simplify;
-#[cfg(feature = "research")]
-pub use simplify::*;

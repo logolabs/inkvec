@@ -32,8 +32,8 @@
 //!    a real strip can lie on the segment between its neighbours: `noto-emoji/emoji_u1f9ed`'s
 //!    needle shadow, a strip three to four pixels wide between the teal needle and the white
 //!    dial, went with the hull test alone.
-//! 3. **Thin variants**: [`super::faces::RunLabels::merge_same_inks`] at the soft floor for
-//!    thin components, as in Fast.
+//! 3. **Thin variants**: [`super::faces::RunLabels::merge_same_inks`] for thin components, as in
+//!    Fast: at the soft floor, or further in colour alone where the file's steps are coarse.
 //!
 //! 4. **Borders** ([`border_by_brightness`]): the codec keeps brightness at full resolution
 //!    and colour at half, so over a border the colour bleeds and the brightness does not. A
@@ -81,6 +81,7 @@ pub(crate) fn clean_labels(
     rgb: &[[f32; 3]],
     pal: &Palette,
     known: usize,
+    colour_step: f32,
     alpha: Option<&[f32]>,
 ) {
     if alpha.is_some_and(|a| a.iter().any(|&v| v < crate::native::OPAQUE)) {
@@ -104,7 +105,7 @@ pub(crate) fn clean_labels(
     let mut runs = RunLabels::new(labels, w, h);
     let px = Pixels { rgb, alpha: None };
     let halos = runs.absorb_halos_held(px, &inks, true);
-    runs.merge_same_inks(&inks, Some(crate::color::SOFT_SAME_INK_DE00));
+    runs.merge_same_inks(&inks, Some(colour_step));
     let face_color = runs.write_faces(labels);
     for l in labels.iter_mut() {
         *l = face_color[*l as usize] as u16;

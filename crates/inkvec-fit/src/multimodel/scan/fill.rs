@@ -280,7 +280,7 @@ impl SpanScorer<'_> {
 
     /// The program's table filled start by start, every span scored in full: the program
     /// as it was before the bounds, kept for the debug dump (which prints every span in
-    /// this order), for the research free cubic, and as the tests' reference. The scan from
+    /// this order) and as the tests' reference. The scan from
     /// `i` ends at the span cap or at the first forced vertex after `i`, whichever is first.
     pub(super) fn fill_push(&self, lim: &Limits, ends: &[usize]) -> Table {
         let mut tab = Table::new(self.pts.len());

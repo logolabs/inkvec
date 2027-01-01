@@ -31,8 +31,7 @@
 //!    and `symmetry` re-imposes detected mirror symmetry.
 //!
 //! [`face_edge_order`] is how later stages turn the map back into closed rings per face.
-//! The fast pipeline, `occlusion`, `symmetry`, `taper` and the research decoders read the
-//! map too.
+//! The fast pipeline, `occlusion`, `symmetry`, and `taper` read the map too.
 //!
 //! # How the map is built and refined
 //!
@@ -206,8 +205,7 @@ pub fn build(labels: &[u16], w: usize, h: usize, n_labels: usize) -> PlanarMap {
 /// joined into a chain separate the same pair of faces. Chaining segments that do not
 /// would hand the edge one face's identity while half of it borders another, and the
 /// other face would lose that edge from its ring entirely. Which diagonal is one face
-/// is settled upstream, in `merge_saddle_faces`, where the image can be consulted.
-/// Here it is read off the labels, and a node whose diagonals are both one face, or
+/// is read off the labels, and a node whose diagonals are both one face, or
 /// neither, is left alone: still a junction, exactly as before.
 ///
 /// The copy is a second node id, `real + (w+1)(h+1)`: one whole grid further on, which

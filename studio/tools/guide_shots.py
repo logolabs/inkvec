@@ -121,7 +121,7 @@ def shots(browser, base: str, svgmin: Path | None) -> None:
 
     # --- the chooser, then the workspace --------------------------------------------
     open_sample(pg, "Flat logo")
-    save(pg, "chooser", clip=(250, 480, 590, 390))
+    save(pg, "chooser", clip=(0, 44, 1088, 856), width=1000)
     pg.click("[data-ctl=chooser-auto]")
     pg.wait_for_timeout(300)
     save(pg, "workspace", width=1200)
@@ -141,13 +141,21 @@ def shots(browser, base: str, svgmin: Path | None) -> None:
     save(pg, "detail-certainty", clip=(0, 44, 1088, 520), width=1000)
     pg.close()
 
+    # --- the loupe, over the edge of a worn JPEG ---------------------------------------
+    pg = fresh(browser, base)
+    open_sample(pg, "Worn-out JPEG")
+    pg.click("[data-ctl=chooser-auto]")
+    pane = pg.locator(".pane.vector").bounding_box()
+    pg.mouse.move(pane["x"] + pane["width"] * 0.62, pane["y"] + pane["height"] * 0.56, steps=4)
+    save(pg, "loupe", clip=(0, 84, 1088, 790), width=1000)
+    pg.close()
+
     # --- result and tune, on the crest (it has a loss to report) ------------------------
     pg = fresh(browser, base)
     open_sample(pg, "Crest, filigree")
     pg.click("[data-ctl=chooser-auto]")
     pg.wait_for_timeout(300)
-    pg.evaluate("() => { const s = document.querySelector('.railscroll'); if (s) s.scrollTop = 150; }")
-    save(pg, "result", clip=(1088, 44, 352, 640))
+    save(pg, "result", clip=(1088, 44, 352, 856))
     rail_tab(pg, "Tune")
     pg.click("[data-ctl='precision:field']")
     pg.fill("[data-ctl='precision:field']", "0.05")
@@ -170,7 +178,7 @@ def shots(browser, base: str, svgmin: Path | None) -> None:
     pg = fresh(browser, base, "?launch=C:/Brand/northwind-photo.jpg")
     pg.wait_for_selector(".chip.final", timeout=15000)
     pg.wait_for_timeout(1200)
-    save(pg, "auto-chose-photo", clip=(250, 470, 590, 400))
+    save(pg, "auto-chose-photo", clip=(1088, 44, 352, 420))
     pg.click("[data-ctl=chooser-custom]")
     pg.wait_for_timeout(600)
     pg.click("[data-ctl=wiz-next]")
@@ -219,21 +227,23 @@ def shots(browser, base: str, svgmin: Path | None) -> None:
     pg = fresh(browser, base)
     pg.click(".seg button:has-text('Fabricate')")
     pg.wait_for_timeout(300)
-    pg.click(".minifyrail button:has-text('Open an SVG')")
+    pg.click(".fabstart button:has-text('Open an SVG')")
     pg.wait_for_timeout(1000)
     # The mock's sheets were cut at 60 mm; say so, so the size and the sheets agree.
-    set_width(pg, "60")
-    pg.click(".minifyrail button.btn:has-text('Adhesive vinyl')")
+    pg.fill("[data-ctl='n:width']", "60")
+    pg.press("[data-ctl='n:width']", "Enter")
+    pg.evaluate("document.activeElement.blur()")
     pg.wait_for_timeout(800)
     save(pg, "fabricate-vinyl", width=1200)
-    pg.click(".minifyrail button.btn:has-text('Iron-on')")
+    pg.click(".sheetstrip button:has-text('Apart')")
     pg.wait_for_timeout(800)
-    card_to_top(pg, "Colours, bottom sheet first")
-    save(pg, "fabricate-htv-rail", clip=fab_rail(pg, 560))
-    pg.click(".minifyrail button.btn:has-text('Laser or sign cutter')")
+    save(pg, "fabricate-apart", clip=fab_stage(pg), width=1000)
+    pg.click("[data-ctl='kind:htv']")
     pg.wait_for_timeout(800)
-    card_to_top(pg, "Cutting")
-    save(pg, "fabricate-laser-rail", clip=fab_rail(pg, 720))
+    save(pg, "fabricate-htv-rail", clip=fab_card(pg, "Colours"))
+    pg.click("[data-ctl='kind:laser']")
+    pg.wait_for_timeout(800)
+    save(pg, "fabricate-laser-rail", clip=fab_card(pg, "What are you making?", "Size"))
     pg.close()
 
     # --- batch -------------------------------------------------------------------------
@@ -261,29 +271,22 @@ def shots(browser, base: str, svgmin: Path | None) -> None:
     pg.close()
 
 
-def fab_rail(pg: Page, height: int) -> tuple[int, int, int, int]:
-    """The top `height` pixels of the Fabricate tab's rail, which is wider than Vectorize's."""
-    box = pg.locator(".minifyrail").bounding_box()
-    return (round(box["x"]), round(box["y"]), round(box["width"]), height)
+def fab_stage(pg: Page) -> tuple[int, int, int, int]:
+    """The picture on the Fabricate tab's stage, without the bars around it."""
+    box = pg.locator(".fabpane").bounding_box()
+    return (round(box["x"]), round(box["y"]), round(box["width"]), round(box["height"]))
 
 
-def card_to_top(pg: Page, eyebrow: str) -> None:
-    """Scroll the Fabricate rail so the card headed `eyebrow` is at its top."""
-    pg.evaluate("""(label) => {
-      const heads = [...document.querySelectorAll('.minifyrail .card .eyebrow')];
-      const head = heads.find(e => e.textContent.trim().toLowerCase() === label.toLowerCase());
-      const card = head && head.closest('.card');
-      const s = document.querySelector('.minifyrail .railscroll');
-      if (card && s) s.scrollTop += card.getBoundingClientRect().top - s.getBoundingClientRect().top - 12;
-    }""", eyebrow)
+def fab_card(pg: Page, first: str, last: str | None = None) -> tuple[int, int, int, int]:
+    """The Fabricate rail from the card headed `first` to the one headed `last`, scrolled to."""
+    top, bottom = (pg.locator(f".fabrail .card:has(.eyebrow:text('{t}'))").first for t in (first, last or first))
+    top.evaluate("""e => {
+      const s = e.closest('.railscroll');
+      s.scrollTop += e.getBoundingClientRect().top - s.getBoundingClientRect().top - 12;
+    }""")
     pg.wait_for_timeout(250)
-
-
-def set_width(pg: Page, mm: str) -> None:
-    field = pg.locator(".minifyrail .sentence input.inlinefield").first
-    field.fill(mm)
-    field.press("Enter")
-    pg.wait_for_timeout(500)
+    a, z = top.bounding_box(), bottom.bounding_box()
+    return (round(a["x"]) - 12, round(a["y"]) - 12, round(a["width"]) + 24, round(z["y"] + z["height"] - a["y"]) + 24)
 
 
 # The export sheet asks the backend what each format would weigh. The mock answers with

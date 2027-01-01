@@ -19,7 +19,7 @@ could not be repaired, those that stage 12 has to draw again because they crosse
 stage 17 finds no drawing for, the windows in which stage 16 tries other pieces, and strokes. With
 `INKVEC_AREAS=0` it draws everything, as it did before. The choice between a curve and a whole-boundary
 primitive described here is made for both.
-**Pipeline position:** after decode and symmetry enforcement (stages 9–10), before repair
+**Pipeline position:** after symmetry enforcement (stage 10), before repair
 (stage 12). Stage mark `"fit_dp"` (`crates/inkvec-cli/src/pipeline.rs:529`, in
 `fit_and_repair`).
 
@@ -408,13 +408,6 @@ undercut a cubic wherever the two could not be told apart, and a line undercut b
 shared with whatever precedes it. `choice::boundary_cost` (`choice.rs:108-138`) uses
 `path.params()`, start point included.
 
-**Free-tangent cubics are in the alphabet but compiled only into research builds**
-(`INKVEC_FREE_CUBIC`, `candidates.rs:60-85`). Their doc records the measured reason: on the
-246-icon gate set the free cubic is better on dE00 (-0.21%) and parameter ratio (-1.08%) but
-worse on turning (+5.44%), the sawtooth detector; swept against the wobble penalty there is
-"no setting that keeps the parameter win and the wobble both", and "by the time turning is
-inside the gate the ratio is worse than baseline".
-
 **Per-span arcs.** `try_arc` (`candidates.rs:1113-1128`) Kåsa-fits a circle to the span
 (`CirclePrefix`), refuses a radius over a thousand times the span's own size, requires the
 points to go round the centre one way only (about eight strides checked), a turn between
@@ -542,12 +535,6 @@ if max_span == usize::MAX {
     crate::merge::merge_free_cubics(&mut fit.path, shifted, &fit.vertices, cfg);
     crate::merge::sharpen_corners(&mut fit.path);
     crate::extrema::anchor_extrema(&mut fit.path, shifted, cfg, crate::extrema::FIT);
-    #[cfg(feature = "research")]
-    {
-        if research::axis() { crate::merge::snap_axis_aligned(/* ... */); }
-        if research::g1() { crate::merge::snap_smooth_joins(/* ... */); }
-        if structural { crate::structural::simplify_with_poly(/* ... */); }
-    }
 }
 ```
 
@@ -556,9 +543,6 @@ if max_span == usize::MAX {
 | `merge_free_cubics` | **on** | every uncapped fit (`max_span == usize::MAX`) |
 | `sharpen_corners` | **on** | same |
 | `anchor_extrema` (`extrema.rs`) | **on** | same; see *Nodes at extrema* below |
-| `snap_axis_aligned` | **off** | compiled only with `--features research` (`merge.rs:822-827`), and then only with `INKVEC_AXIS` set |
-| `snap_smooth_joins` | **off** | research builds only, with `INKVEC_G1` set |
-| structural simplifier | **off** | research builds only, with `INKVEC_STRUCTURAL` set |
 
 Not under a span cap, because the merge re-joins short runs into free cubics that can cross
 again and the repair never converged: "1-2 s per round on a 250-point ring at span 7, against
@@ -823,24 +807,17 @@ writer instead (`13-emit.md`).
 - Arcs written as cubics in the default trace: `ratio_gap` +9.76 % at quality-512ssop (0.4375 →
   0.4802), further from the artist in most families. Arcs stay arcs unless `--editability`.
 
-**The research snaps** (`merge/snap.rs`, compiled only with `--features research`):
+**Tried and removed.** Each of these was measured on the corpus, did not pay, and is no longer
+in the source:
 
-- **`snap_axis_aligned`** (`merge/snap.rs:52`) puts a line the measurement cannot
-  distinguish from horizontal or vertical exactly onto the axis, at `PARAMS_AXIS_LINE = 1.0`
-  instead of 2. Corpus motivation: "68% of lucide's [straight segments]" are exactly
-  axis-aligned (`merge/snap.rs:26`). Accepted when
-  `0.5 * (chi2_axis - chi2_free) < lambda * (PARAMS_LINE - PARAMS_AXIS_LINE)`
-  (`merge/snap.rs:41`), and guarded by line-line joins only (a move caught on
-  `simple-icons/atlassian`, `:91`), a displacement bound of the moved point's own sigma
-  (`room`, `:124`), and `MAX_AXIS_DEV_SIGMA = 3.0` per sample (`:22`; caught on
-  `lucide/bath`, `:136`). Measured: "snapping a third of all lines moved mean dE00 by
-  -0.001" (`:51`).
-- **`snap_smooth_joins`** (`merge/snap.rs:236`) offers the SVG `S` shorthand at
-  `PARAMS_SMOOTH_CUBIC = 4.0`; corpus motivation: "60% have equal handle lengths either side"
-  of joins smooth to a thousandth of a degree (`:209`). Its accept budget reads the cubic
-  price in force (`2λ·(params_cubic − 4)`, `:248`, `:309`); a join is refitted only when its
-  handles are within 20 degrees of smooth (an inline literal, `:344`, a filter rather than
-  the decision), by a four-coordinate `compass_search` (`:354`).
+- a cubic with both tangents free, as a candidate of the program: closer (dE00 −0.21 %) and
+  shorter (−1.08 %), but 5.44 % more turning, the saw-tooth detector, and no wobble penalty kept
+  the one without the other;
+- lines snapped onto an axis the measurement cannot tell them from: a third of all lines moved
+  for −0.001 dE00;
+- joins offered as the SVG `S` shorthand: objective 0.4005 → 0.4019, 14 icons better and 74
+  worse;
+- a structural simplifier after the merge passes.
 
 ### Curve or primitive: `inkvec_fit::choice`
 
@@ -1053,25 +1030,17 @@ are marked **none**. Paths are under `crates/inkvec-fit/src/`.
 - **Fitting a free cubic through the raw contour point** instead of the refined vertex scored
   a curve that is not the one emitted: "DISTS worse on 125 of 180 real emoji, with the
   parameter count going *up*" (`merge.rs:143-148`).
-- **`snap_axis_aligned` regressions on `simple-icons/atlassian`** (a moved shared vertex) and
-  **`lucide/bath`** (a trend hidden under the aggregate chi2 budget) — why that research pass
-  carries three independent guards rather than one chi2 test.
 - **A closed loop is only approximately optimal.** The DP's exactness argument does not
   extend to `solve_closed`'s cut heuristic, though the two cuts match brute force on the
   test loops.
 
 ## Environment overrides
 
-Since the settings cleanup (CHANGELOG, 0.2.0, *Changed*) the engine reads its environment through one helper (`inkvec_core::env`): a switch is off when unset, empty or `0`, and every variable is read once per process. Variables marked *removed* below are gone (their defaults are constants now); those marked *research build* are read only by a binary built with `--features research`. The full list, with what is left and why, is [`docs/internal/env-vars.md`](../internal/env-vars.md).
+Since the settings cleanup (CHANGELOG, 0.2.0, *Changed*) the engine reads its environment through one helper (`inkvec_core::env`): a switch is off when unset, empty or `0`, and every variable is read once per process. Variables marked *removed* below are gone (their defaults are constants now). The full list, with what is left and why, is [`docs/internal/env-vars.md`](../internal/env-vars.md).
 
 | variable | effect | default when unset |
 |---|---|---|
 | `INKVEC_AREAS` | `0` hands every boundary to this program instead of [stage 17](17-areas-to-curves.md) | on |
-| `INKVEC_AXIS` (*research build*) | enables `snap_axis_aligned` | off |
-| `INKVEC_G1` (*research build*) | enables `snap_smooth_joins` | off |
-| `INKVEC_FREE_CUBIC` (*research build*) | enables the free-tangent cubic candidate in the DP | off |
-| `INKVEC_STRUCTURAL` (*research build*) | enables the structural simplifier after the merge passes | off |
-| `INKVEC_G1DBG` (*research build*) | prints per-join accept/reject diagnostics for `snap_smooth_joins` | off |
 | `INKVEC_DPDBG` | prints the dynamic program's decisions (`multimodel.rs:133-136`) | off |
 | `INKVEC_NO_ARCS` (*removed*) | disabled per-span arcs | arcs on |
 | `INKVEC_MERGE_BREAK` (*removed*) | overrode `BREAK_PARAMS` | `2.0` |
@@ -1088,9 +1057,6 @@ Since the settings cleanup (CHANGELOG, 0.2.0, *Changed*) the engine reads its en
   derivation, not a quoted fact.
 - **Closed loops**: `solve_closed` is a two-cut heuristic; the cyclic problem Potrace solves
   exactly "remains future work" (`multimodel.rs:1323`).
-- **`snap_axis_aligned`, `snap_smooth_joins`, the free cubic and the structural simplifier
-  are research-only.** Each was measured on the corpus and does not ship; a release build
-  does not compile the snaps.
 - **Several constants central to the search bound and alphabet gates
   (`MAX_RESIDUAL_SAMPLES`, `DP_MAX_POINTS`, `TANGENT_WINDOW_MAX`, `MAX_RUN`, `SEARCH_DEGREES`,
   `ANGLES`, `ARMS`, `SHARPEN_MAX_EDGE`, the bow-penalty `4.0`) have no stated numeric

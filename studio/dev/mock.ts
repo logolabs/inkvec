@@ -15,7 +15,7 @@ import controls from "./controls.json";
 import structures from "./structure.json";
 import { paletteOf, regroup } from "./mockpalette";
 
-const samplePngs = import.meta.glob("../src-tauri/samples/*.png", { eager: true, query: "?url", import: "default" }) as Record<
+const samplePngs = import.meta.glob("../src-tauri/samples/*.{png,jpg}", { eager: true, query: "?url", import: "default" }) as Record<
   string,
   string
 >;
@@ -38,23 +38,40 @@ const emojiPngs = import.meta.glob("./emoji/*.png", { eager: true, query: "?url"
 const emojiSvgs = import.meta.glob("./emoji/*.svg", { eager: true, query: "?raw", import: "default" }) as Record<string, string>;
 const EMOJI = "peach-emoji.png";
 
-const png = (name: string) => (name === "peach-emoji" ? emojiPngs["./emoji/peach.png"] : samplePngs[`../src-tauri/samples/${name}.png`]);
+const png = (name: string) => (name === "peach-emoji" ? emojiPngs["./emoji/peach.png"] : samplePngs[`../src-tauri/samples/${name}.png`] ?? samplePngs[`../src-tauri/samples/${name}.jpg`]);
 const svgOf = (name: string) =>
   name.startsWith("peach-emoji") ? emojiSvgs["./emoji/peach.svg"] ?? "" : tracedSvgs[`./traced/${name}.svg`] ?? "";
 // Confidence bands for each sample, written by `inkvec <png> --uncertainty dev/bands/<name>.svg`.
 const bandSvgs = import.meta.glob("./bands/*.svg", { eager: true, query: "?raw", import: "default" }) as Record<string, string>;
 
+/** A sample's name without its extension, which is what its trace and bands are filed under. */
+const stemOf = (file: string) => file.replace(/\.(png|jpg)$/, "");
+
 const SAMPLES = [
   { file: "flat-logo.png", label: "Flat logo" },
   { file: "crest-filigree.png", label: "Crest, filigree" },
   { file: "icon-64.png", label: "64 px icon" },
+  { file: "worn-logo.jpg", label: "Worn-out JPEG" },
   { file: "signature-bw.png", label: "Signature" },
   { file: EMOJI, label: "Emoji, gradients" },
 ];
 
 const STAGES = ["intake", "palette", "planar map", "boundary solve", "symmetry", "repair", "segments", "lambda", "wrote"];
+/** The engine's few words for each stage, for the running line. */
+const WHAT: Record<string, string> = {
+  intake: "reading the image",
+  palette: "finding the inks",
+  "planar map": "finding the shapes",
+  "boundary solve": "placing the edges",
+  symmetry: "looking for symmetry",
+  repair: "checking corners",
+  segments: "fitting curves",
+  lambda: "weighing points against error",
+  wrote: "writing the SVG",
+};
 
 const DEFAULTS = {
+  mode: "quality",
   precision: 0.1,
   speckleFloor: 2,
   traceSize: 2048,
@@ -173,16 +190,16 @@ async function runTrace(tier: string, gen: number, settings: Record<string, unkn
   let at = 0;
   for (const name of STAGES) {
     const ms = draft ? 12 : 60 + Math.random() * 300;
-    await emit("trace:progress", { generation: gen, entries: [{ kind: "begin", stage: name, what: name, at }], step: null });
+    await emit("trace:progress", { generation: gen, entries: [{ kind: "begin", stage: name, what: WHAT[name] ?? name, at }], step: null });
     await new Promise((r) => setTimeout(r, draft ? 30 : 140));
     at += ms;
     await emit("trace:progress", {
       generation: gen,
-      entries: [{ kind: "end", stage: name, what: name, ms, at }],
+      entries: [{ kind: "end", stage: name, what: WHAT[name] ?? name, ms, at }],
       step: null,
     });
   }
-  const stem = current.replace(".png", "");
+  const stem = stemOf(current);
   const editable = Boolean(settings.editability);
   // Colour groups, roughly as the engine applies them; see `mockpalette.ts`.
   const grouped = await regroup(svgOf(editable && current !== EMOJI ? `${stem}.edit` : stem), (settings.colourGroups as never) ?? []);
@@ -229,7 +246,7 @@ async function runTrace(tier: string, gen: number, settings: Record<string, unkn
  * Mock-only, like everything here.
  */
 function previewSvg(settings: Record<string, unknown>): string {
-  const stem = current.replace(".png", "");
+  const stem = stemOf(current);
   let svg = svgOf(settings.editability && current !== EMOJI ? `${stem}.edit` : stem);
   if (settings.blackAndWhite) {
     svg = svg.replace(/(fill|stop-color)="#([0-9a-fA-F]{6})"/g, (_m, attr: string, hex: string) => {
@@ -250,7 +267,7 @@ async function runPreview(gen: number, settings: Record<string, unknown>) {
   await new Promise((r) => setTimeout(r, 260 + Math.random() * 180));
   if (gen !== previewGeneration) return;
   const svg = previewSvg(settings);
-  const structure = (structures as Record<string, unknown>)[`${current.replace(".png", "")}:default`];
+  const structure = (structures as Record<string, unknown>)[`${stemOf(current)}:default`];
   await emit("preview:done", {
     generation: gen,
     outcome: {
@@ -295,13 +312,14 @@ mockIPC(
         Object.assign(prefs, a.prefs);
         return prefs;
       case "list_samples":
-        return SAMPLES.map((s) => ({ ...s, preview: png(s.file.replace(".png", "")) }));
+        return SAMPLES.map((s) => ({ ...s, preview: png(stemOf(s.file)) }));
       case "open_sample": {
         current = a.name;
-        currentLossy = false;
-        const stem = a.name.replace(".png", "");
-        const side = stem === "icon-64" ? 64 : stem === "peach-emoji" ? 128 : 512;
-        return { name: a.name, path: null, width: side, height: side, container: "PNG", lossy: false, preview: png(stem) };
+        const stem = stemOf(a.name);
+        const lossy = a.name.endsWith(".jpg");
+        currentLossy = lossy;
+        const side = { "icon-64": 64, "peach-emoji": 128, "worn-logo": 320 }[stem] ?? 512;
+        return { name: a.name, path: null, width: side, height: side, container: lossy ? "JPEG" : "PNG", lossy, preview: png(stem) };
       }
       case "open_path": {
         // A JPEG path opens as a lossy photo of the crest, so the Clean-up step has a reason

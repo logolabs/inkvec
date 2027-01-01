@@ -115,5 +115,5 @@ pub fn optimal_multimodel_forced(
         },
         forced: f,
     };
-    optimal_multimodel_impl(poly, cfg, &lim, research::structural())
+    optimal_multimodel_impl(poly, cfg, &lim)
 }

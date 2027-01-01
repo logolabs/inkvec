@@ -25,7 +25,7 @@ Two things are not traded at all, because they are promises rather than measurem
   point; it only spells the numbers more cheaply. If it renders even one pixel
   differently, something is silently redrawing the file and no byte count excuses it.
 * **worst dE00** must stay under `WORST_CEILING`, a backstop well below the tracer's own
-  error against these same files (0.148). The real contract is geometric -- no point moves
+  error against these same files when it was set (0.148). The real contract is geometric -- no point moves
   more than three times the tolerance -- and that is enforced per segment inside the
   fitter; this is the outside check that it still holds.
 """

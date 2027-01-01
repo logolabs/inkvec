@@ -577,7 +577,7 @@ function viewBoxOf(el: SVGSVGElement): [number, number, number, number] | null {
  * supplied, from the stated size if there is one and from the drawing's measured extent
  * if there is not.
  */
-function drawable(svg: string): SVGSVGElement | null {
+export function drawable(svg: string): SVGSVGElement | null {
   const doc = new DOMParser().parseFromString(svg, "image/svg+xml");
   const root = doc.documentElement;
   if (!root || root.nodeName !== "svg" || doc.querySelector("parsererror")) return null;

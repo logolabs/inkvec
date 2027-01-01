@@ -49,9 +49,10 @@ use inkvec_fit::{
     harmonize::{closest_point_on_closed_polyline, compute_polygon_moments},
     multimodel, FitConfig, FittedPath,
 };
+use inkvec_trace::share;
 
 use super::refine::refine;
-use super::{run_samples, shape_deviation, Faces};
+use super::{run_samples, shape_deviation, Faces, SEGMENT_NS};
 use crate::pathdata::{fmt_segments, ring_to_segments};
 
 /// What the joint fit reads beside the faces: the measured boundary of every edge, the
@@ -365,13 +366,13 @@ impl Own {
 /// The farthest point of the drawing `p` (sampled by [`run_samples`]) from the measured
 /// boundary `evidence`, px.
 fn back_deviation(evidence: &Polyline, p: &FittedPath) -> f64 {
-    run_samples(p.start, &p.segments)
-        .into_iter()
-        .map(|q| {
-            let c = closest_point_on_closed_polyline(q, &evidence.points);
-            (q.x - c.x).det_hypot(q.y - c.y)
-        })
-        .fold(0.0, f64::max)
+    let samples = run_samples(p.start, &p.segments);
+    let to = &evidence.points;
+    let far = share::map(samples.len(), to.len() as u64 * SEGMENT_NS, |i| {
+        let (q, c) = (samples[i], closest_point_on_closed_polyline(samples[i], to));
+        (q.x - c.x).det_hypot(q.y - c.y)
+    });
+    far.into_iter().fold(0.0, f64::max)
 }
 
 /// What `candidate` costs member `m` by the fitting objective, when it is admissible
@@ -478,6 +479,32 @@ mod tests {
             points,
             sigma,
             closed: true,
+        }
+    }
+
+    #[test]
+    fn the_way_back_measured_in_parallel_is_the_loops() {
+        let [ring, line] = super::super::tests::waves(700, 0.4);
+        let evidence = Polyline::with_uniform_sigma(ring, 0.1, true);
+        let path = FittedPath {
+            start: line[0],
+            segments: line[1..].iter().map(|&p| Segment::Line(p)).collect(),
+            closed: true,
+        };
+        let want = run_samples(path.start, &path.segments)
+            .into_iter()
+            .map(|q| {
+                let c = closest_point_on_closed_polyline(q, &evidence.points);
+                (q.x - c.x).det_hypot(q.y - c.y)
+            })
+            .fold(0.0f64, f64::max);
+        for threads in [1, 2, 16] {
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .expect("a pool");
+            let got = pool.install(|| share::always(|| back_deviation(&evidence, &path)));
+            assert_eq!(got.to_bits(), want.to_bits(), "{threads} threads");
         }
     }
 

@@ -43,9 +43,7 @@
 //!    and cubics cut through a corner's anti-aliasing chamfer are sharpened back into two
 //!    lines (`merge`);
 //! 7. each smooth run is re-segmented with its nodes at its x and y extrema and its joins
-//!    smooth, where the same objective prefers that ([`extrema`]);
-//! 8. research builds only: axis snapping, G1 snapping (`merge::snap`) and the structural
-//!    simplifier (`structural`).
+//!    smooth, where the same objective prefers that ([`extrema`]).
 //!
 //! Around that entry point: [`simple`] repairs rings whose fit crosses itself by
 //! refitting under a span cap, [`primitives`] recognises whole-ring circles, ellipses and

@@ -9,7 +9,7 @@
 //! * **trace** -- `inkvec_trace` finds the boundaries: bilevel contours, stroke
 //!   centrelines, or the colour tracer's palette, labels and planar map of shared edges;
 //! * **fit** -- `inkvec_fit` replaces each boundary's measured points by the curve that
-//!   minimises the description length `χ²/2 + λ·k` (see [`fit::path_cost`]);
+//!   minimises the description length `χ²/2 + λ·k` (see `inkvec_fit::choice::boundary_cost`);
 //! * **emit** -- [`crate::emit`] (or [`crate::mono`]) writes the document.
 //!
 //! Everything the colour pipeline does after its trace is [`finish_color`], split into
@@ -170,6 +170,7 @@ pub(crate) fn color_options(args: &Args, width: usize, height: usize) -> ColorOp
         lossy_intake: args.lossy == inkvec_sr::Mode::On,
         restored: args.restored,
         undone: args.undone,
+        colour_step: args.codec.as_ref().map_or(1.0, |c| c.colour_step()),
         codec_noise: args.codec_noise.clone(),
         exact_pixels: args.exact_pixels,
         subpixel: args.subpixel_net.then_some(inkvec_subpixel::scores),

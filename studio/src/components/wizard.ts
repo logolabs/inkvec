@@ -14,12 +14,11 @@
  */
 
 import { fill, h, icon } from "../lib/dom";
-import { elapsedText, runningLabel } from "../lib/live";
-import type { ColourGroup, Control, OnOpen, PresetId, Report, Settings } from "../lib/ipc";
+import type { ColourGroup, Control, PresetId, Report, Settings } from "../lib/ipc";
 import { appliesTo, bytes, count, de00, type Store, type WizardStep } from "../lib/state";
 import { previewKey, type Previews } from "../lib/previews";
 import { changedControls, describeAuto, looksDamaged, NOISY_LEVELS } from "../lib/suggest";
-import { autoChose, suggestionsOf, type AutoChoseActions } from "./autochose";
+import { suggestionsOf, type AutoChoseActions } from "./autochose";
 import { paletteCard, wirePaletteHover } from "./palette";
 import { controlRow } from "./controlrow";
 import type { RailActions } from "./rail";
@@ -33,8 +32,6 @@ const DOCS = "https://logolabs.github.io/inkvec/";
 export interface WizardActions extends RailActions, AutoChoseActions {
   /** Put the controls and colour groups back to a snapshot; a new trace follows. */
   restore(snapshot: Snapshot): void;
-  /** Remember what opening an image should offer. */
-  setOnOpen(choice: OnOpen): void;
   /** The first-run introduction has been seen. */
   markSeen(): void;
 }
@@ -49,109 +46,60 @@ export interface Snapshot {
 // ------------------------------------------------------------------ chooser ---
 
 /**
- * The card over the stage that offers Auto or Custom for the image just opened.
+ * The line over the foot of the stage for an image just opened: Auto is tracing it, or has,
+ * and Custom is a click away. Ignoring it is Auto. It is one line because the drawing above
+ * it is what the image was opened for; what Auto chose, and what else it noticed, is the
+ * first card of the rail's Result half, which covers nothing.
  *
- * Rebuilt only when something it shows changes shape; a running trace's stages are written
- * into it in place, because a button replaced between the press and the release never
- * hears the click.
+ * Its words are written in place as the trace goes on, because a button replaced between the
+ * press and the release never hears the click.
  */
 export function createChooser(store: Store, act: WizardActions, openWizard: () => void): HTMLElement {
-  const el = h("div.chooser", { role: "region", "aria-label": "How to trace this image" });
-  let remember = false;
-
+  const words = h("span.choicebody", { role: "status" });
   const dismiss = (choice: "auto" | "custom") => {
-    const st = store.state;
-    if (remember) act.setOnOpen(choice);
-    if (!st.prefs?.seenFirstRun) act.markSeen();
+    if (!store.state.prefs?.seenFirstRun) act.markSeen();
     store.set({ chooser: false });
     if (choice === "custom") openWizard();
   };
+  const el = h(
+    "div.chooser",
+    { role: "region", "aria-label": "How to trace this image" },
+    icon("zap", 14),
+    words,
+    h(
+      "button.btn.compact",
+      {
+        "data-ctl": "chooser-custom",
+        title: "The main choices one step at a time, each explained, with the result beside Auto's",
+        onclick: () => dismiss("custom"),
+      },
+      "Customise…",
+    ),
+    h(
+      "button.btn.icon.compact.ghost",
+      {
+        "data-ctl": "chooser-auto",
+        "aria-label": "Keep Auto and close",
+        title: "Keep Auto (Esc). Settings has a switch to always do this.",
+        onclick: () => dismiss("auto"),
+      },
+      icon("x", 14),
+    ),
+  );
 
   const status = () => {
     const st = store.state;
-    if (st.tracing && st.generation === st.auto?.generation) {
-      return `Tracing now · ${runningLabel(st)} · ${elapsedText(st)}`;
-    }
-    const r = st.auto?.report;
-    if (r) return `Done · ${de00(r.meanDe00)} dE00 · ${count(r.coordinates)} coordinates · ${bytes(r.bytes)}`;
+    if (st.auto?.report) return "Traced automatically";
     if (st.stageState.kind !== "drawing" && st.stageState.kind !== "decoding") return "Stopped; the stage says why";
-    return "Starting…";
+    return "Tracing automatically…";
   };
-
   const render = () => {
     const st = store.state;
-    const show = st.chooser && Boolean(st.source) && st.tab === "vectorize" && !st.wizard && !st.screen;
-    el.hidden = !show;
-    if (!show) {
-      fill(el);
-      return;
-    }
-    const first = !st.prefs?.seenFirstRun;
-    const news = autoChose(store, act);
-    fill(
-      el,
-      h(
-        "div.choosehead",
-        null,
-        h("span.eyebrow", null, `Just opened · ${st.source?.name ?? ""}`),
-        h(
-          "button.btn.icon.compact.ghost",
-          { "aria-label": "Close; Auto stands", title: "Close. Auto stands (Esc)", onclick: () => dismiss("auto") },
-          icon("x", 14),
-        ),
-      ),
-      first
-        ? h(
-            "p.chooseintro",
-            null,
-            "New: every image is traced the moment it opens. Keep Auto, or customise it a step at a time with the result beside each choice. Ignore this card and Auto stands.",
-          )
-        : null,
-      h(
-        "div.choices",
-        null,
-        h(
-          "div.choice",
-          null,
-          h("span.choicename", null, icon("zap", 14), "Auto"),
-          h("span.choicebody.num", { "data-status": "" }, status()),
-          h("button.btn.primary.compact", { "data-ctl": "chooser-auto", onclick: () => dismiss("auto") }, "Keep Auto"),
-        ),
-        h(
-          "div.choice",
-          null,
-          h("span.choicename", null, icon("settings", 14), "Custom"),
-          h("span.choicebody", null, "What it is, colours, detail, shape, output: each explained, beside Auto's result."),
-          h("button.btn.compact", { "data-ctl": "chooser-custom", onclick: () => dismiss("custom") }, "Customise…"),
-        ),
-      ),
-      news ? h("div.choosenews", null, h("span.eyebrow", null, "Auto chose"), news) : null,
-      h(
-        "label.remember",
-        null,
-        h("input", {
-          type: "checkbox",
-          checked: remember,
-          onchange: (e: Event) => {
-            remember = (e.target as HTMLInputElement).checked;
-          },
-        }),
-        h("span", null, "Remember my choice"),
-        h("span.muted", null, "· change it in Settings"),
-      ),
-    );
+    el.hidden = !(st.chooser && st.source && st.tab === "vectorize" && !st.wizard && !st.screen);
+    const now = status();
+    if (words.textContent !== now) words.textContent = now;
   };
-
-  const tick = () => {
-    const node = el.querySelector<HTMLElement>("[data-status]");
-    if (node) node.textContent = status();
-  };
-
-  store.on(
-    ["chooser", "source", "tab", "wizard", "screen", "auto", "facts", "prefs", "preset", "settings", "groupSuggestions", "palette", "stageState"],
-    render,
-  );
-  store.on(["tracing", "liveStages", "liveNow", "generation"], tick);
+  store.on(["chooser", "source", "tab", "wizard", "screen", "auto", "stageState"], render);
   render();
   return el;
 }

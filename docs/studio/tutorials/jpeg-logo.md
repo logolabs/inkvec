@@ -22,10 +22,9 @@ already a clean one.
 ## 2. Open the JPEG
 
 Drop the file on the window, or press <kbd>Ctrl</kbd>+<kbd>O</kbd>. Auto traces it at once, and
-the choice card appears over the stage. When Auto's trace lands, **Auto chose** says what it
-noticed:
+when its trace lands, **Auto chose** in the Result tab says what it noticed:
 
-![The choice card for a JPEG: Auto suggests the Photo or scan preset, and a colour group](../../../studio/public/guide/img/auto-chose-photo.webp)
+![Auto chose, for a JPEG: it suggests the Photo or scan preset](../../../studio/public/guide/img/auto-chose-photo.webp)
 
 *Looks like a photo, a scan or a screenshot* appears because the file is a JPEG, or because its
 pixels measure noisy (the evidence is on the second line, as a noise level: a clean file reads

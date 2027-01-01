@@ -12,7 +12,7 @@ stage mark `"symmetry"`, `lib.rs:1169-1174`)
 the sub-pixel refinement: on a map of at least 512 boundary vertices the two run side by side
 under `rayon::join`, on a smaller one `detect` runs first and the refinement after it, on
 the same thread (`lib.rs:1097-1129`). The measured points are written back only once both
-have returned (`lib.rs:1130`). `enforce` runs last of all, after `decode`
+have returned (`lib.rs:1130`). `enforce` runs last of all
 (`lib.rs:1164-1174`). Since 2026-09-30 the `"symmetry_detect"` mark (`lib.rs:1096`) times
 only the setup of the refinement's inputs; detection's time is reported with the
 refinement's. Shared by Quality and Fast mode.
@@ -177,7 +177,7 @@ stages). Detection's time is therefore reported inside `"refine_subpix"`; the
 
 `enforce` is deferred to the very end of `finish_color_trace_alpha`, run "once every
 stage that can break a tie has had its turn" (`lib.rs:1124-1125`) — after `refine_subpixel`,
-`refine_junctions`, `boundary_opt::optimise`, and `decode::decode_faces` have all had a
+`refine_junctions` and `boundary_opt::optimise` have all had a
 chance to nudge points asymmetrically. The comment at the call site makes the intent
 explicit: "The label map is exactly symmetric whenever the artist's drawing was, and every
 stage above breaks that symmetry a little by breaking ties. Put it back." (`lib.rs:
@@ -314,14 +314,14 @@ this solves" above.
   4-fold rotational symmetry, or an off-centre local symmetry (e.g. within one glyph of a
   wordmark rather than across the whole canvas) is out of scope for this stage entirely.
 - **The ordering hazard** described above (a stage between `detect` and `enforce`
-  overwritten by `enforce`) is a live property of the current pipeline (`boundary_opt`,
-  `decode` both run in that window, `lib.rs:1133-1164`) and is not defended against by any
+  overwritten by `enforce`) is a live property of the current pipeline (`boundary_opt`
+  runs in that window, `lib.rs:1133-1164`) and is not defended against by any
   assertion; it is simply accepted as the intended behaviour, per the "Put it back"
   comment at the `enforce` call site.
 
 ## Environment overrides
 
-Since the settings cleanup (CHANGELOG, 0.2.0, *Changed*) the engine reads its environment through one helper (`inkvec_core::env`): a switch is off when unset, empty or `0`, and every variable is read once per process. Variables marked *removed* below are gone (their defaults are constants now); those marked *research build* are read only by a binary built with `--features research`. The full list, with what is left and why, is [`docs/internal/env-vars.md`](../internal/env-vars.md).
+Since the settings cleanup (CHANGELOG, 0.2.0, *Changed*) the engine reads its environment through one helper (`inkvec_core::env`): a switch is off when unset, empty or `0`, and every variable is read once per process. Variables marked *removed* below are gone (their defaults are constants now). The full list, with what is left and why, is [`docs/internal/env-vars.md`](../internal/env-vars.md).
 
 `INKVEC_TIMING` (read through `inkvec_core::env::flag`) turns on per-call timing output
 inside `detect` for `mirrors_of` and `pair_edges` (`symmetry.rs:303, 306-312, 316-322`).

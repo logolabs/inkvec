@@ -10,7 +10,7 @@
 //!   it changes which bends read as smooth and which as corners.
 //!
 //! Both used to be process-wide values, read once from `INKVEC_PARAMS_CUBIC` and
-//! `INKVEC_G1_BREAK`, which is fine for an experiment and no use to an application that
+//! `INKVEC_G1_BREAK`, which is no use to an application that
 //! traces different images with different wishes in one process. They are now a
 //! [`CostModel`] a caller can set for the duration of one trace with [`with_cost_model`]
 //! (`--bezier-cost` and `--corner-angle` on the command line); the two environment variables

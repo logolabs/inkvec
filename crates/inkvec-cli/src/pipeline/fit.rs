@@ -69,9 +69,6 @@ pub(super) struct Fits {
     pub(super) fitted: Vec<FittedPath>,
     /// Each edge's whole-boundary primitive, where one won.
     pub(super) prims: Vec<Option<PrimitiveFit>>,
-    /// Research builds under `INKVEC_STRUCTURAL` only: the same fit without the structural
-    /// simplifier, for the transactional comparison in [`repair_fits`].
-    pub(super) structural_baseline: Option<(Vec<FittedPath>, Vec<Option<PrimitiveFit>>)>,
     /// Under `INKVEC_TIMING`, (milliseconds, points) of each boundary's dynamic program.
     pub(super) ring_times: Option<Vec<(f64, usize)>>,
 }
@@ -105,7 +102,7 @@ fn along_frame(
 /// 96-point smoothing/tolerance sweep per run, enough to time out on complex inputs — and,
 /// on smooth lobed shapes, catastrophically wrong: it reached 20px of deviation on a star
 /// where this reaches 0.09px. Each fit then competes with a whole-boundary primitive
-/// ([`prefer_primitive`]).
+/// (`inkvec_fit::choice::describe`).
 ///
 /// A boundary that is its own mirror image (`symmetry.self_mirrors`) is fitted by
 /// [`mirror_fit::choose`]: its ordinary fit when that is already symmetric, else the fit of
@@ -126,8 +123,7 @@ fn fit_boundaries(
     fast: bool,
 ) -> Fits {
     let (map, symmetry, solved) = (&traced.map, &traced.symmetry, &traced.solved);
-    let structural = cfg!(feature = "research") && inkvec_core::env::flag("INKVEC_STRUCTURAL");
-    let need_polys = !fast || args.editability || structural;
+    let need_polys = !fast || args.editability;
     let s_content = if need_polys {
         content_scale(img, args)
     } else {
@@ -195,31 +191,11 @@ fn fit_boundaries(
         fitted.push(f);
         prims.push(pr);
     }
-    // A local merge can trigger a more expensive global crossing repair. Keep
-    // an independent baseline through primitive selection and repair so the
-    // trial is judged on the geometry that those stages actually return.
-    // The structural simplifier's transactional baseline: research builds only.
-    let structural_baseline = if structural {
-        let results: Vec<_> = polys
-            .par_iter()
-            .zip(lambda_scales.par_iter())
-            .map(|(poly, &scale)| {
-                let cfg_k = scaled(cfg, scale);
-                let curve = multimodel::optimal_multimodel_without_structural(poly, &cfg_k);
-                prefer_primitive(poly, curve, &cfg_k)
-            })
-            .collect();
-        let (paths, primitives): (Vec<_>, Vec<_>) = results.into_iter().unzip();
-        Some((paths, primitives))
-    } else {
-        None
-    };
     Fits {
         polys,
         lambda_scales,
         fitted,
         prims,
-        structural_baseline,
         ring_times: one.ring_times.map(|t| {
             t.into_inner()
                 .expect("nothing panics while holding the ring timer")
@@ -309,28 +285,6 @@ impl Fitter<'_> {
     }
 }
 
-/// A boundary's fitted `curve`, or the whole-boundary primitive (circle, ellipse, rounded
-/// rectangle, or a run of arcs) when that describes `poly` more cheaply.
-///
-/// A boundary that *is* a circle should be described as one. Both candidates are scored by
-/// the same MDL cost ([`path_cost`]), so the three numbers of a circle beat the
-/// twenty-four of four cubics whenever the evidence actually supports a circle, and lose
-/// when it does not. It is worth a great deal: measured by taking this whole-boundary
-/// primitive path out (the `INKVEC_NO_PRIMITIVE` ablation, since removed) over the 246-icon
-/// gate set, removing it costs 30.52% of the parameter ratio (1.4818 -> 1.9341) and 9.01%
-/// of dE00, far more than any other lever measured on this tree.
-///
-/// [`fit_boundaries`] reaches the same choice through `inkvec_fit::choice::describe`,
-/// which also avoids work the choice discards; this plain form serves the research
-/// structural baseline.
-pub(super) fn prefer_primitive(
-    poly: &inkvec_core::Polyline,
-    curve: FittedPath,
-    cfg: &FitConfig,
-) -> (FittedPath, Option<PrimitiveFit>) {
-    choice::choose(poly, curve, choice::primitive_offer(poly, cfg), cfg)
-}
-
 /// `INKVEC_TIMING`: the total time of the boundary fits and the five slowest boundaries.
 pub(super) fn report_ring_times(ring_times: Option<&[(f64, usize)]>) {
     let Some(rt) = ring_times else {
@@ -369,9 +323,6 @@ pub(super) fn report_ring_times(ring_times: Option<&[(f64, usize)]>) {
 /// measured over 40 emoji, repairing first left 12 invalid rings where repairing last
 /// leaves 9. The repair has to see the geometry that is actually emitted. (Polish itself
 /// has since been removed; see the note below.)
-///
-/// In research builds with a structural baseline, the baseline is repaired too and kept
-/// instead unless [`structural_trial_improves`] says the simplified fit is strictly better.
 fn repair_fits(
     order: &[FaceRings],
     fits: &mut Fits,
@@ -418,96 +369,9 @@ fn repair_fits(
     // can lower every incident one-dimensional residual and still make a neighbouring
     // face's raster coverage worse.
     let cfg_repair = scaled(cfg, args.lambda_scale);
-    let mut repaired = if args.no_repair || fast {
+    if args.no_repair || fast {
         0
     } else {
         repair_ring_crossings(order, &mut fits.fitted, &fits.polys, &cfg_repair)
-    };
-    if let Some((mut baseline, baseline_prims)) = fits.structural_baseline.take() {
-        let baseline_repaired = if args.no_repair {
-            0
-        } else {
-            repair_ring_crossings(order, &mut baseline, &fits.polys, &cfg_repair)
-        };
-        if !structural_trial_improves(
-            &fits.polys,
-            &fits.fitted,
-            &baseline,
-            &fits.lambda_scales,
-            cfg,
-        ) {
-            fits.fitted = baseline;
-            fits.prims = baseline_prims;
-            repaired = baseline_repaired;
-        }
     }
-    repaired
-}
-
-/// Research builds: whether the structurally simplified fit `trial` should replace the
-/// `baseline` fit, boundary by boundary priced at each one's own lambda (`scales`).
-///
-/// A transaction: the trial is accepted only if, on *every* boundary, it spends no more
-/// parameters (by the fitter's count and by the numbers SVG would write) and costs no more
-/// by [`path_cost`], and on at least one boundary it spends strictly fewer. Mismatched
-/// lengths or a non-finite cost reject it.
-pub(super) fn structural_trial_improves(
-    polys: &[inkvec_core::Polyline],
-    trial: &[FittedPath],
-    baseline: &[FittedPath],
-    scales: &[f64],
-    cfg: &FitConfig,
-) -> bool {
-    if polys.len() != trial.len() || polys.len() != baseline.len() || polys.len() != scales.len() {
-        return false;
-    }
-    let mut strict = false;
-    for (((poly, candidate), original), &scale) in polys.iter().zip(trial).zip(baseline).zip(scales)
-    {
-        let rate = |p: &FittedPath| p.segments.iter().map(|s| s.params()).sum::<f64>();
-        // An SVG arc writes seven numbers even when its geometric model has
-        // only five degrees of freedom. Protect both notions of complexity.
-        let written = |p: &FittedPath| {
-            p.segments
-                .iter()
-                .map(|s| match s {
-                    Segment::Line(..) => 2usize,
-                    Segment::Cubic(..) => 6,
-                    Segment::Arc { .. } => 7,
-                })
-                .sum::<usize>()
-        };
-        let (new_rate, old_rate) = (rate(candidate), rate(original));
-        if new_rate > old_rate || written(candidate) > written(original) {
-            return false;
-        }
-        let local = FitConfig {
-            lambda: cfg.lambda * scale,
-            ..*cfg
-        };
-        let (new_cost, old_cost) = (
-            path_cost(poly, candidate, &local),
-            path_cost(poly, original, &local),
-        );
-        if !new_cost.is_finite() || !old_cost.is_finite() || new_cost > old_cost + 1e-9 {
-            return false;
-        }
-        strict |= new_rate < old_rate;
-    }
-    strict
-}
-
-/// MDL cost of a fitted path against the measurements it came from, in the same units
-/// the fitters minimise, so a primitive and a curve description are directly comparable:
-///
-/// `cost = χ²/2 + λ·k`, where `χ² = Σ_i (d_i / σ_i)²` sums each measured point's squared
-/// distance `d_i` (px) to the path (sampled every quarter pixel) over its sigma `σ_i` (px),
-/// `λ` is `cfg.lambda` (nats per parameter) and `k` the path's parameter count. Half of χ²
-/// is the negative log-likelihood of the points under independent Gaussian errors, so both
-/// terms are in nats. A path with no segments costs infinity.
-///
-/// Defined once, as `inkvec_fit::choice::boundary_cost`, beside the lower bound that lets
-/// the image frame skip its dynamic program.
-pub(super) fn path_cost(poly: &inkvec_core::Polyline, path: &FittedPath, cfg: &FitConfig) -> f64 {
-    choice::boundary_cost(poly, path, cfg)
 }

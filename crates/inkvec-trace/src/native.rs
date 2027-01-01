@@ -315,7 +315,7 @@ fn blend_pairs(c: Ink2, accepted: &[Ink2], tol: f32, tmin: f32) -> Vec<(usize, u
 ///   without having to be represented (see `palette::rarity_exempt`);
 /// * a translucent candidate that is not a blend must have an interior (see
 ///   `palette::BlendEvidence::measure`);
-/// * there is no `INKVEC_MERGE_DE00` experiment and the same-ink floor does not print.
+/// * the same-ink floor does not print.
 ///
 /// `rgb` is sRGB `[0, 1]` composited onto white and `alpha` the source alpha, both
 /// row-major `width × height`. At least one ink is always returned.
@@ -717,7 +717,7 @@ const CARVED_PAINT_ALPHA: f32 = 0.5;
 /// named it by the clear ground although its own pixels are paint, and by the clear ground
 /// when it is the other way round.
 ///
-/// The carve (`gradient::carve_residual_features_with_detail_noise`) is shared with the
+/// The carve (`gradient::carve_residual_features`) is shared with the
 /// classic path and names a minted feature by the palette entry nearest its median colour
 /// over white (squared sRGB distance). Over white the clear ground *is* white, so a light
 /// feature -- pale yellow, white paint -- is named by the clear ink whenever no light paint
@@ -1093,7 +1093,7 @@ pub fn trace_color(img: &Rgba, opts: &ColorOptions, alpha: &[f32]) -> ColorTrace
     sw.mark("merge_bands");
     inkvec_core::progress::begin("carve");
     let carved_from = fills_by_label.len();
-    stages.carve(&mut labels, &mut fills_by_label, &mut label_ink, None);
+    stages.carve(&mut labels, &mut fills_by_label, &mut label_ink);
     // The merge cuts out what its gradients leave as well, and knows no opacity either. Its
     // other regions have a rim of half clear pixels, and no gap.
     let mixed = name_carved_paint(&labels, &rgb, alpha, &pal, &mut label_ink, pal.len());

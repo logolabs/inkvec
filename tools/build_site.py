@@ -72,7 +72,6 @@ STAGES = [
     ("06-planar-map", "Planar map"),
     ("07-subpixel", "Sub-pixel refinement"),
     ("08-boundary-solve", "Boundary solve"),
-    ("09-decode", "Decode"),
     ("10-symmetry", "Symmetry"),
     ("11-fitting", "Curve fitting"),
     ("12-repair", "Repair"),

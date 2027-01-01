@@ -74,8 +74,7 @@
 
 use super::*;
 use crate::candidates::{
-    best_cubic_bounded, ellipse_span_tried, free_cubic_enabled, Abandon, ArcSpan, EllipseSpan,
-    FreeFit, G1Fit,
+    best_cubic_bounded, ellipse_span_tried, Abandon, ArcSpan, EllipseSpan, G1Fit,
 };
 use inkvec_core::math::DetMath;
 
@@ -307,8 +306,6 @@ struct SpanTerms {
     line: f64,
     /// The G1 cubic, when one was fitted and the program can use it.
     g1: Option<G1Terms>,
-    /// The free cubic (research builds only).
-    free: Option<FreeFit>,
     /// The circular arc, when it was tried and accepted.
     circle: Option<ArcSpan>,
     /// The better of the two cubics' residuals, for the debug dump (exact when the dump is
@@ -322,8 +319,6 @@ struct SpanTerms {
 struct CubicTerms {
     /// The G1 cubic, when one was fitted and the program can use it.
     g1: Option<G1Terms>,
-    /// The free cubic (research builds only).
-    free: Option<FreeFit>,
     /// The better residual, for the debug dump and the cut-off.
     chi2_c: f64,
     /// The cut-off's answer for the span.
@@ -334,7 +329,6 @@ impl CubicTerms {
     /// No cubic tried: not over.
     const NONE: CubicTerms = CubicTerms {
         g1: None,
-        free: None,
         chi2_c: f64::INFINITY,
         over: Over::No,
     };
@@ -408,8 +402,7 @@ pub(super) struct SpanScorer<'a> {
     /// `INKVEC_DPDBG`: dump every span's numbers to stderr.
     debug: bool,
     /// Skip what the table can never use (the module overview). Off for the debug dump,
-    /// which prints every residual, and for the research free cubic, whose residual the
-    /// cut-off also reads; the table is the same either way.
+    /// which prints every residual; the table is the same either way.
     bounds: bool,
     /// The loop's elliptical-arc candidates shared with its other cut, and where this
     /// opened polyline starts on the loop ([`EllipseMemo`]).
@@ -516,7 +509,7 @@ impl<'a> SpanScorer<'a> {
             arc_floor: cfg.lambda * crate::cost::arc_params(),
             ellipse_floor: cfg.lambda * crate::curves::PARAMS_ELLIPTICAL_ARC,
             debug,
-            bounds: !debug && !free_cubic_enabled(),
+            bounds: !debug,
             ellipses: None,
         }
     }
@@ -663,12 +656,7 @@ impl<'a> SpanScorer<'a> {
         // A cubic needs an interior point to be worth anything, and costs its price before
         // any residual: if the line already costs less, the residual is never
         // evaluated. This is the O(1) pre-check that keeps straight runs cheap.
-        let CubicTerms {
-            g1,
-            free,
-            chi2_c,
-            over,
-        } = if j >= i + 2 && line > cubic_floor {
+        let CubicTerms { g1, chi2_c, over } = if j >= i + 2 && line > cubic_floor {
             self.cubic_terms(i, j, bd, line_over, floor)
         } else {
             CubicTerms::NONE
@@ -678,7 +666,6 @@ impl<'a> SpanScorer<'a> {
             chi2_l,
             line,
             g1,
-            free,
             circle,
             chi2_c,
             over,
@@ -761,17 +748,8 @@ impl<'a> SpanScorer<'a> {
             }
         }
 
-        // The same span with the tangent directions fitted rather than inherited. It
-        // gives up G1 with its neighbours, so it pays for the two breaks it makes, and
-        // only wins if the residual it saves is worth more than the smoothness it costs.
-        out.free = try_free_cubic(pts, sigma, &pre.s, i, j, t0, tj, cfg.lambda, true);
-        if let Some(f) = &out.free {
-            if f.chi2 < out.chi2_c {
-                out.chi2_c = f.chi2;
-            }
-        }
         // "No admissible arms" is not evidence of hopelessness, so an untried G1 cubic
-        // never makes a span over, whatever the free cubic found.
+        // never makes a span over.
         if out.g1.is_some() && line_over && 0.5 * out.chi2_c > floor {
             out.over = Over::Yes;
         }
@@ -822,19 +800,6 @@ impl<'a> SpanScorer<'a> {
                 c = cc;
                 k = SegKind::Cubic;
                 a = Some(g.arms);
-            }
-        }
-        if let Some(f) = &t.free {
-            let cc = base
-                + 0.5 * f.chi2
-                + cubic_floor
-                + f.brk
-                + self.cfg.lambda * crate::candidates::turn::over_turn_params(f.tans.0, f.tans.1);
-            if cc < c {
-                c = cc;
-                k = SegKind::Cubic;
-                a = Some(f.arms);
-                tv = Some(f.tans);
             }
         }
 

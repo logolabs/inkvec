@@ -34,7 +34,7 @@
 //! # Guarantees
 //!
 //! * **Deterministic.** The same input and options give byte-identical SVG, whatever the
-//!   thread count, as long as `time_budget` is 0 (the default) and no `INKVEC_*` research
+//!   thread count, as long as `time_budget` is 0 (the default) and no `INKVEC_*`
 //!   environment variable is set -- on one build target. Another target can write the same
 //!   drawing slightly differently (subpaths in another order, a last digit); see
 //!   [`build_target`].

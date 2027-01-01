@@ -4,14 +4,14 @@ The **Result** half of the rail is what the last trace produced. It is a measure
 score: the SVG is rendered and compared with your image pixel by pixel, and the figures are what
 that comparison found.
 
-![The Result half of the rail: the quality report, editability, and the readout at the foot](../../studio/public/guide/img/result.webp)
+![The Result half of the rail: the quality report and editability](../../studio/public/guide/img/result.webp)
 
 From the top, the Result tab shows:
 
-1. The **Denoiser** and **Editable** settings (shared with Tune; see
+1. The **Engine**, **Denoiser** and **Editable** settings (shared with Tune; see
    [Tune](tune.md#the-engine-the-denoiser-and-editable)).
 2. **Auto chose**, while it has something to offer (see
-   [Getting started](getting-started.md#the-choice-card-keep-auto-or-customise)).
+   [Getting started](getting-started.md#keep-auto-or-customise)).
 3. The **quality report**.
 4. **Editability**.
 5. **What this trace could not recover**.
@@ -27,6 +27,11 @@ took as it finishes.
 The large number is the **mean colour difference** between the SVG and the image, in **dE00**
 (CIEDE2000), the standard measure of how different two colours look to a person. It is averaged
 over every pixel, so most of it comes from anti-aliased edges.
+
+The words beside it say the same thing plainly. **No visible difference** is said only when 99 of
+every 100 pixels are under 1.0 as well as the average; **Differs only at a few edges** means the
+average is, and a few pixels are not. On a JPEG or a lossy WebP the number also counts the
+compression damage, which a good trace leaves out, and the words say so.
 
 | dE00 | What it means |
 |---|---|
@@ -63,7 +68,7 @@ how large that disagreement is.
 
 ## The readout at the foot
 
-Pinned under both halves of the rail are the three numbers that matter most, **dE00**,
+Pinned under the Tune half are the three numbers that matter most, **dE00**,
 **coordinates** and **file**, each with what it changed by since the previous full trace. Fewer
 coordinates and a smaller file are shown as good news; a higher colour difference turns amber,
 since that is the cost. Drafts are never compared (they are smaller, so they would show changes
@@ -71,7 +76,7 @@ nobody made); the readout compares full trace with full trace.
 
 This is how to judge a control: move it, and read what it bought and what it cost here.
 
-Under the readout are **Export**, **Copy SVG** and the comparison-card button (see
+Under both halves are **Export**, **Copy SVG** and the comparison-card button (see
 [Export](export.md)), and **Trace again**, which runs a full trace with the controls as they are.
 
 ## Editability

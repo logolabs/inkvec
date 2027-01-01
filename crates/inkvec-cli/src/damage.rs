@@ -39,7 +39,7 @@
 
 use inkvec_trace::{color, coverage, grain, Rgba};
 
-use crate::{diag, Args};
+use crate::{diag, undo::jpeg::Codec, Args};
 
 /// Why the input looks compressed, or `None` when nothing says so: `lossy` is the resolved
 /// `--lossy` (`On` for a lossy container; `Auto` when the caller never resolved it, which
@@ -67,6 +67,29 @@ pub(crate) fn compressed(img: &Rgba, lossy: inkvec_sr::Mode, pixels: bool) -> Op
     (coverage::ringing_score(&rgb, img.width, img.height) > gate).then_some("ringing")
 }
 
+/// `args` of a picture whose file does not say it was compressed, when its pixels do: a JPEG
+/// saved again as a PNG is traced as the JPEG it was ([`Codec::seen_in`]).
+///
+/// Before the pixels were asked, such a picture was traced as a clean one, every mark of the
+/// codec a shape: a 320 px logo saved twice at quality 42 and 30 took 0.7 s and 7 kB as a JPEG,
+/// and 15.6 s and 138 kB as a PNG of the same pixels; that is 0.9 s and 11 kB now.
+fn told_by_its_pixels(args: Args, img: &Rgba) -> Args {
+    if args.lossy != inkvec_sr::Mode::Auto {
+        return args;
+    }
+    let Some(codec) = Codec::seen_in(img) else {
+        return args;
+    };
+    diag::stage(args.quiet, || {
+        "  codec         a JPEG's rounding is in the pixels".to_string()
+    });
+    Args {
+        lossy: inkvec_sr::Mode::On,
+        codec: Some(codec),
+        ..args
+    }
+}
+
 /// `args` with `--lossy auto` made a yes or a no, and the picture to trace: the container said yes
 /// ([`crate::resolve_lossy`]), or the pixels are noisy ([`coverage::noisy`]). Then the noise is
 /// averaged away ([`grain`]), unless the restorer or the upscaler is asked for: they were trained on
@@ -79,6 +102,7 @@ pub(crate) fn compressed(img: &Rgba, lossy: inkvec_sr::Mode, pixels: bool) -> Op
 /// `simple-icons/redsys` at 400 px with noise of 8 grey levels came back as 7,210 shapes in 434,786
 /// bytes, and is 7 in 2,829 now. The stages after that were at it for minutes.
 pub(crate) fn settled(args: Args, img: Rgba) -> (Args, Rgba) {
+    let args = told_by_its_pixels(args, &img);
     let noisy = args.lossy != inkvec_sr::Mode::Off && coverage::noisy(&img);
     let by_its_pixels = args.lossy == inkvec_sr::Mode::Auto;
     let lossy = match args.lossy {

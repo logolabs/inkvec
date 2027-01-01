@@ -82,7 +82,7 @@ fn a_halo_goes_and_a_strip_of_ink_between_the_same_two_inks_stays() {
             height: h,
             data: vec![1.0; 4 * w * h],
         };
-        clean_labels(&mut labels, &img, &rgb, &pal, 0, None);
+        clean_labels(&mut labels, &img, &rgb, &pal, 0, 1.0, None);
         let band = labels.iter().filter(|&&l| l == 2).count();
         assert_eq!(band > 0, kept, "width {width}");
     }

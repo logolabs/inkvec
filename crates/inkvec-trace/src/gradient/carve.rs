@@ -66,8 +66,15 @@ pub const CODEC_BAND: usize = 2;
 /// contract as [`merge_gradient_bands_with_ink`]. Returns the number of regions minted.
 /// Nothing is minted for an empty image or an empty `fills`, beyond [`CARVE_MAX`]
 /// features, or once the label space (`u16`) is full.
-/// As [`merge_gradient_bands_with_ink`]: two of these are `&mut` outputs rather than
-/// settings, so a settings struct would not hold them anyway.
+///
+/// `codec_band`, when not 0, keeps every pixel within that many px of its region's edge out
+/// of the carving: [`CODEC_BAND`] on a lossy intake, where that band's residual is the codec's
+/// damage to the edge.
+///
+/// Three stages: [`residual_mask`] marks the candidate pixels, [`mint_features`] turns their
+/// clusters into new flat regions, and [`refit_parents`] refits the regions they were cut from.
+/// The signature is flat rather than a struct: its arguments are the image, three `&mut`
+/// outputs and a few settings, which a struct would only rename.
 #[allow(clippy::too_many_arguments)]
 pub fn carve_residual_features(
     labels: &mut [u16],
@@ -80,54 +87,6 @@ pub fn carve_residual_features(
     sigma_noise: f64,
     lambda: f64,
     min_size: usize,
-) -> usize {
-    carve_residual_features_with_detail_noise(
-        labels,
-        rgb,
-        w,
-        h,
-        pal,
-        fills,
-        ink,
-        sigma_noise,
-        lambda,
-        min_size,
-        None,
-        0,
-    )
-}
-
-/// As [`carve_residual_features`], with a separate noise estimate well inside regions.
-/// Compression-boundary uncertainty must not suppress interior artwork details.
-///
-/// `detail_sigma`, when given, replaces `sigma_noise` in the residual threshold for a
-/// pixel whose whole 7x7 neighbourhood carries its own label: lossy input is noisiest at
-/// edges, and a threshold set by edge noise would hide a faint stroke in the middle of a
-/// region. `None` is exactly [`carve_residual_features`].
-///
-/// `codec_band`, when not 0, keeps every pixel within that many px of its region's edge out
-/// of the carving: [`CODEC_BAND`] on a lossy intake, where that band's residual is the codec's
-/// damage to the edge. 0 is exactly [`carve_residual_features`].
-///
-/// The work runs in three stages: [`residual_mask`] marks the candidate pixels,
-/// [`mint_features`] turns their clusters into new flat regions, and [`refit_parents`]
-/// refits the regions they were cut from. The signature is kept flat rather than
-/// grouped into a struct because it is public and called from three places (`lib.rs`
-/// twice, `native.rs` once), and its arguments are three different things — the image,
-/// three `&mut` outputs, and four settings — that a single struct would only rename.
-#[allow(clippy::too_many_arguments)]
-pub fn carve_residual_features_with_detail_noise(
-    labels: &mut [u16],
-    rgb: &[[f32; 3]],
-    w: usize,
-    h: usize,
-    pal: &Palette,
-    fills: &mut Vec<FillFit>,
-    ink: &mut Vec<usize>,
-    sigma_noise: f64,
-    lambda: f64,
-    min_size: usize,
-    detail_sigma: Option<f64>,
     codec_band: usize,
 ) -> usize {
     let n = w * h;
@@ -143,7 +102,7 @@ pub fn carve_residual_features_with_detail_noise(
         lambda,
         codec_band,
     };
-    let mask = residual_mask(&img, labels, fills, detail_sigma);
+    let mask = residual_mask(&img, labels, fills);
     let (minted, parents) = mint_features(&img, labels, fills, ink, &mask, min_size);
     if minted > 0 {
         refit_parents(&img, labels, fills, parents);
@@ -228,15 +187,8 @@ fn interior4(labels: &[u16], w: usize, h: usize, p: usize) -> bool {
 /// codec's band on a lossy intake ([`beyond_band`] at [`CODEC_BAND`]), pure (not a blend of
 /// nearby inks, [`fill_evidence`]), its label has a reliable flat colour
 /// ([`region_flat_colours`]), and its residual against the label's fill,
-/// `r = max_ch |c_ch − f_ch(x, y)|` in sRGB, exceeds `max(8σ, CARVE_RESIDUAL)`. Where
-/// `detail_sigma` is given and the pixel's 7x7 neighbourhood is all one label, `σ` is
-/// `detail_sigma` instead of the image noise.
-fn residual_mask(
-    img: &CarveImage,
-    labels: &[u16],
-    fills: &[FillFit],
-    detail_sigma: Option<f64>,
-) -> Vec<bool> {
+/// `r = max_ch |c_ch − f_ch(x, y)|` in sRGB, exceeds `max(8σ, CARVE_RESIDUAL)`.
+fn residual_mask(img: &CarveImage, labels: &[u16], fills: &[FillFit]) -> Vec<bool> {
     let (rgb, w, h) = (img.rgb, img.w, img.h);
     let n = w * h;
     let thr = (8.0 * img.sigma_noise).max(CARVE_RESIDUAL) as f32;
@@ -278,19 +230,7 @@ fn residual_mask(
         let c = rgb[p];
         let pred = f.model.color_at((p % w) as f64, (p / w) as f64);
         let r_fit = (0..3).map(|k| (c[k] - pred[k]).abs()).fold(0f32, f32::max);
-        let interior_thr = detail_sigma
-            .filter(|_| {
-                let (x, y) = (p % w, p / w);
-                x >= 3
-                    && y >= 3
-                    && x + 3 < w
-                    && y + 3 < h
-                    && (y - 3..=y + 3)
-                        .all(|yy| (x - 3..=x + 3).all(|xx| labels[yy * w + xx] == labels[p]))
-            })
-            .map(|s| (8.0 * s).max(CARVE_RESIDUAL) as f32)
-            .unwrap_or(thr);
-        if r_fit > interior_thr {
+        if r_fit > thr {
             mask[p] = true;
         }
     }
@@ -523,48 +463,8 @@ fn refit_parents(img: &CarveImage, labels: &[u16], fills: &mut [FillFit], parent
 }
 
 #[cfg(test)]
-mod lossy_detail_tests {
+mod tests {
     use super::*;
-
-    #[test]
-    fn boundary_noise_does_not_hide_an_interior_low_contrast_stroke() {
-        let (w, h) = (32, 32);
-        let mut rgb = vec![[1.0; 3]; w * h];
-        for y in 8..24 {
-            rgb[y * w + 12] = [0.88, 1.0, 1.0];
-            rgb[y * w + 1] = [0.88, 1.0, 1.0];
-        }
-        let pal = Palette {
-            rgb: vec![[1.0; 3]],
-            colors: vec![crate::color::rgb_to_oklab([1.0; 3])],
-            weight: vec![1.0],
-            alpha: vec![1.0],
-        };
-        let run = |detail| {
-            let mut labels = vec![0; w * h];
-            let mut fills = vec![flat_only([1.0; 3], 1.0)];
-            let mut ink = vec![0];
-            carve_residual_features_with_detail_noise(
-                &mut labels,
-                &rgb,
-                w,
-                h,
-                &pal,
-                &mut fills,
-                &mut ink,
-                8.0 / 255.0,
-                1.0,
-                2,
-                detail,
-                0,
-            );
-            labels
-        };
-        assert_eq!(run(None)[16 * w + 12], 0);
-        let detailed = run(Some(0.5 / 255.0));
-        assert_ne!(detailed[16 * w + 12], 0);
-        assert_eq!(detailed[16 * w + 1], 0);
-    }
 
     /// A detail cut out of a shape with see-through layers leaves the shape its layers: one
     /// gradient refitted over the rest lost them all (the peach, once its stem was carved).
@@ -599,7 +499,7 @@ mod lossy_detail_tests {
         };
         let (mut labels, mut fills, mut ink) = (vec![0; w * h], vec![fill.clone()], vec![0]);
         let (sigma, lambda) = (0.5 / 255.0, 1.0);
-        carve_residual_features_with_detail_noise(
+        carve_residual_features(
             &mut labels,
             &rgb,
             w,
@@ -610,7 +510,6 @@ mod lossy_detail_tests {
             sigma,
             lambda,
             2,
-            None,
             0,
         );
         assert!((0..w * h).all(|p| (labels[p] != 0) == stem(p)));
@@ -655,7 +554,7 @@ mod lossy_detail_tests {
             let mut labels = labels.clone();
             let mut fills = vec![flat_only([1.0; 3], 1.0), flat_only([0.0; 3], 1.0)];
             let mut ink = vec![0, 1];
-            carve_residual_features_with_detail_noise(
+            carve_residual_features(
                 &mut labels,
                 &rgb,
                 w,
@@ -666,7 +565,6 @@ mod lossy_detail_tests {
                 0.5 / 255.0,
                 1.0,
                 2,
-                None,
                 band,
             );
             labels

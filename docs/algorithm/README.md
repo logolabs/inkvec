@@ -26,7 +26,6 @@ example rather than derived or measured.
 | 6 | Planar map | `trace/planar.rs`, `trace/planar/cracks.rs`, `trace/planar/runs.rs` | [06-planar-map.md](06-planar-map.md) | [06-planar-map.html](06-planar-map.html) |
 | 7 | Sub-pixel | `trace/planar.rs`, `trace/planar/junctions.rs` | [07-subpixel.md](07-subpixel.md) | [07-subpixel.html](07-subpixel.html) |
 | 8 | Boundary solve | `trace/boundary_opt.rs` | [08-boundary-solve.md](08-boundary-solve.md) | [08-boundary-solve.html](08-boundary-solve.html) |
-| 9 | Decode | `trace/decode.rs` | [09-decode.md](09-decode.md) | [09-decode.html](09-decode.html) |
 | 10 | Symmetry | `trace/symmetry.rs` | [10-symmetry.md](10-symmetry.md) | [10-symmetry.html](10-symmetry.html) |
 | 11 | Curve fitting | `inkvec-fit` | [11-fitting.md](11-fitting.md) | [11-fitting.html](11-fitting.html) |
 | 12 | Repair | `cli/rings.rs` | [12-repair.md](12-repair.md) | [12-repair.html](12-repair.html) |

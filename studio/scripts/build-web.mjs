@@ -7,7 +7,7 @@
 //   node scripts/build-web.mjs --skip-wasm  # reuse the WebAssembly already in web/public
 //
 // Output: studio/dist-web/
-//   index.html, showcase.json, showcase/, favicon.svg, fonts/   the presentation page (web/index.html),
+//   index.html, showcase.json, showcase/, news/, favicon.svg, fonts/   the presentation page (web/index.html),
 //                                                    its gallery data (tools/showcase_data.py)
 //   README.md                                        the Space's card (web/README.md here)
 //   studio/                                          Inkvec Studio Lite: the bundled interface,
@@ -132,7 +132,7 @@ cpSync(join(STUDIO, "public"), PUBLIC, { recursive: true });
 cpSync(join(ROOT, "web", "denoise.js"), join(PUBLIC, "denoise.js"));
 cpSync(join(ROOT, "web", "favicon.svg"), join(PUBLIC, "favicon.svg"));
 for (const f of readdirSync(join(STUDIO, "src-tauri", "samples"))) {
-  if (f.endsWith(".png")) cpSync(join(STUDIO, "src-tauri", "samples", f), join(PUBLIC, "samples", f));
+  if (/\.(png|jpg)$/.test(f)) cpSync(join(STUDIO, "src-tauri", "samples", f), join(PUBLIC, "samples", f));
 }
 cpSync(join(STUDIO, "STUDIO_THIRD_PARTY.md"), join(PUBLIC, "STUDIO_THIRD_PARTY.md"));
 cpSync(join(ROOT, "docs", "THIRD_PARTY.md"), join(PUBLIC, "THIRD_PARTY.md"));
@@ -152,6 +152,8 @@ cpSync(join(ROOT, "web", "index.html"), join(OUT, "index.html"));
 cpSync(join(ROOT, "web", "showcase.json"), join(OUT, "showcase.json"));
 // Each gallery case's raster and SVGs, fetched only when the case is opened.
 cpSync(join(ROOT, "web", "showcase"), join(OUT, "showcase"), { recursive: true });
+// The before-and-after pictures of "What's new" (tools/release_pictures.py).
+cpSync(join(ROOT, "web", "news"), join(OUT, "news"), { recursive: true });
 cpSync(join(ROOT, "web", "favicon.svg"), join(OUT, "favicon.svg"));
 cpSync(join(STUDIO, "public", "fonts"), join(OUT, "fonts"), { recursive: true });
 cpSync(join(STUDIO, "web", "README.md"), join(OUT, "README.md"));

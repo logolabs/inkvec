@@ -216,6 +216,34 @@ fn the_codec_repeats_what_a_real_one_did() {
     assert_eq!(Codec::read(b"\x89PNG\r\n\x1a\n"), None);
 }
 
+/// The same codec is read off a JPEG's pixels as out of its file, and nothing is read off
+/// pixels that no codec has rounded: not a clean drawing, not a resized one, not one whose
+/// blocks have been moved, not one with transparency, not one colour all over.
+#[test]
+fn a_jpegs_pixels_tell_how_it_was_saved() {
+    let saved = inkvec_trace::decode_image(SAVED).unwrap();
+    assert_eq!(Codec::seen_in(&saved), Codec::read(SAVED));
+
+    let moved = Rgba {
+        data: (0..SIDE * (SIDE - 3))
+            .flat_map(|i| {
+                let p = 4 * (i / (SIDE - 3) * SIDE + i % (SIDE - 3) + 3);
+                saved.data[p..p + 4].to_vec()
+            })
+            .collect(),
+        width: SIDE - 3,
+        height: SIDE,
+    };
+    let mut glass = saved.clone();
+    glass.data[3] = 0.5;
+    let flat = picture(SIDE, &vec![[0.3, 0.4, 0.5, 1.0]; SIDE * SIDE]);
+    let clean = picture(SIDE, &drawn(DRAWING, SIDE));
+    let others = [clean, shrunk(DRAWING, lanczos), moved, glass, flat];
+    for (i, other) in others.iter().enumerate() {
+        assert_eq!(Codec::seen_in(other), None, "picture {i}");
+    }
+}
+
 /// With the drawing itself in place of a trace, every filter is found and taken out.
 #[test]
 fn a_resized_drawing_comes_back() {
@@ -388,6 +416,8 @@ fn a_resized_and_a_saved_drawing_trace_like_the_exact_one() {
     let saved = inkvec_trace::decode_image(SAVED).unwrap();
     let of = |args: &Args| crate::resolve_lossy(args, || Some(SAVED.to_vec()));
     let (was, is) = (trace(&saved, &of(&as_it_came)), trace(&saved, &of(&args)));
+    // Its file need not say that it was a JPEG.
+    assert_eq!(is, trace(&saved, &args));
     assert!(was.0 > drawn && was.1 > 3 * bytes, "{was:?}");
     assert!(
         is.0 <= drawn + 1 && is.1 < 2 * bytes && is.2 < 0.4 * was.2,

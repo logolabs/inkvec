@@ -347,6 +347,19 @@ launder": a JPEG re-saved as PNG defeats `lossy_container`. Its doc comment give
 logos firing at 3.8% and 82 to 91% of JPEG caught at the shipped threshold. All three are
 documented fully in `03-palette.md`.
 
+**A JPEG re-saved as PNG** is told apart before any of these is asked, and traced as the JPEG it
+was: `Codec::seen_in` (`crates/inkvec-cli/src/undo/jpeg/seen.rs`, called by `damage::settled`
+while `--lossy` is still `auto`). The codec rounded every frequency of every 8 by 8 block to a
+multiple of a step, and a lossless copy keeps them there, so rounding the blocks to the same
+table again changes next to nothing, while the same picture's blocks taken half a block further
+on change a good deal. The ratio of the two is the evidence, and the table that makes it
+smallest is the codec's own: `--lossy` becomes `on` and the undo step gets the tables that the
+file no longer carries. Pixels at pure white or black were cut off there and may move outwards;
+without that, the ringing around a logo on white hides the table. None of 1,200 clean renders
+passes and 1,191 of 1,200 JPEGs at quality 30 to 95 do (2027-01-01). A resize after the codec, a
+crop that is not by whole blocks at the left and top, and a codec with tables of its own are not
+seen; `ringing_score` remains the evidence for those.
+
 ### The unblock pre-pass — undoing a nearest-neighbour upscale by any factor
 
 `pixel_grid` (`crates/inkvec-cli/src/alpha/unblock.rs:237-276`) answers a narrow, exact
@@ -735,7 +748,7 @@ decision. Without evidence `--restore auto` makes no probe at all, and the input
 plain path, so its trace is the plain one by construction and a clean input pays the evidence
 alone. In Fast mode the evidence is the container only: its trace of a 512 px icon costs about
 31 ms of CPU and the ringing score 2.5 ms of it, which every clean PNG would pay; what Fast
-gives up is a JPEG re-saved as PNG (on the `web` tier's own pixels the score passes the gate on
+gives up is a JPEG re-saved as PNG that `Codec::seen_in` does not recognise (on the `web` tier's own pixels the score passes the gate on
 186 of 246 icons, on the clean tiers on none). On the `web` tier (JPEG files) every input has a
 lossy container and `auto` decides exactly as before. Tests:
 `restore_auto_needs_a_sign_of_compression`, `sr_auto_needs_a_sign_of_resampling_or_compression`
@@ -1412,7 +1425,7 @@ three rules "Not from the literature"; "See also" Richardt et al., EGSR 2014
   with the face, wrench, hand and lettering intact: it removed noise, not artwork (commit
   `96c3b79`; the limitation is pinned by `ringing_does_not_widen_an_edge`,
   `crates/inkvec-trace/src/coverage.rs:1389-1398`). A JPEG re-saved as PNG defeats the
-  container check; `ringing_score`, which reads where the energy sits rather than how much
+  container check (`Codec::seen_in` has recognised most of them since 2027-01-01); `ringing_score`, which reads where the energy sits rather than how much
   of it there is, now opens the same guard for it (see `resolve_lossy` above).
 - **A mislabelled file was refused.** Before the format came from the bytes, a JPEG named
   `.png` or a PNG named `.jpg` failed to decode ("Invalid PNG signature", "Illegal start

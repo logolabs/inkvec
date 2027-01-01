@@ -14,6 +14,8 @@
 
 use rayon::prelude::*;
 
+mod seen;
+
 /// Samples per block side.
 const N: usize = 8;
 type Block = [f32; N * N];

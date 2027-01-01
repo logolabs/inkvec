@@ -75,28 +75,25 @@ fn strip(from: Pt, to: Pt, width: f64) -> Region {
     geom::stroke(&[a, z], width, false)
 }
 
-/// The stencil sheet for `art` inside a frame `margin` wide, with bridges `width` wide
-/// joining every island to the frame. Returns the sheet and the bridges it needed.
+/// The stencil sheet for `art` cut out of `frame`, a rectangle around it, with bridges `width`
+/// wide joining every island to the frame. Returns the sheet and the bridges it needed.
 ///
-/// The sheet is the frame (the artwork's bounds grown by `margin`) minus the artwork. The
-/// piece touching the frame's top or left edge is the connected material; every other piece
+/// The piece touching the frame's top or left edge is the connected material; every other piece
 /// is an island. Prim's algorithm then grows the connected set: at each step the island
 /// nearest to anything already connected is bridged by a straight strip along that shortest
 /// gap, and an island over [`TWO_BRIDGE_AREA_MM2`] gets a second strip from the half of its
 /// outline facing away from the first (points whose direction from the island's sample
 /// centroid makes a right angle or more with the first bridge's).
-pub fn stencil(art: &Region, margin: f64, width: f64) -> (Region, Vec<Bridge>) {
-    let Some(b) = geom::bounds(art) else {
+pub fn stencil(art: &Region, frame: &Region, width: f64) -> (Region, Vec<Bridge>) {
+    let Some(edge) = geom::bounds(frame) else {
         return (Vec::new(), Vec::new());
     };
-    let frame = geom::rect(b[0] - margin, b[1] - margin, b[2] + margin, b[3] + margin);
-    let sheet = geom::difference(&frame, art);
+    let sheet = geom::difference(frame, art);
     // The piece that touches the frame's edge is the sheet; every other is an island.
     let touches = |s: &Shape| {
         s.first().is_some_and(|c: &Contour| {
-            c.iter().any(|p| {
-                (p[0] - (b[0] - margin)).abs() < 1e-6 || (p[1] - (b[1] - margin)).abs() < 1e-6
-            })
+            c.iter()
+                .any(|p| (p[0] - edge[0]).abs() < 1e-6 || (p[1] - edge[1]).abs() < 1e-6)
         })
     };
     let (mut connected, mut islands): (Vec<Shape>, Vec<Shape>) =
@@ -158,7 +155,7 @@ mod tests {
             &geom::rect(0.0, 0.0, 20.0, 20.0),
             &geom::rect(4.0, 4.0, 16.0, 16.0),
         );
-        let (sheet, bridges) = stencil(&o, 5.0, 1.0);
+        let (sheet, bridges) = stencil(&o, &geom::rect(-5.0, -5.0, 25.0, 25.0), 1.0);
         // The counter is 144 mm², over the two-bridge threshold.
         assert_eq!(bridges.len(), 2, "one large island, two bridges");
         assert_eq!(sheet.len(), 1, "the sheet is one piece");
@@ -177,7 +174,11 @@ mod tests {
 
     #[test]
     fn artwork_without_counters_needs_no_bridges() {
-        let (sheet, bridges) = stencil(&geom::rect(0.0, 0.0, 10.0, 10.0), 5.0, 1.0);
+        let (sheet, bridges) = stencil(
+            &geom::rect(0.0, 0.0, 10.0, 10.0),
+            &geom::rect(-5.0, -5.0, 15.0, 15.0),
+            1.0,
+        );
         assert!(bridges.is_empty());
         assert_eq!(sheet.len(), 1);
     }

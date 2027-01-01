@@ -88,7 +88,7 @@ No name from an unmerged research branch is listed: only what the code in this t
 | `INKVEC_EDIT_PRICE` | text | the counted prices | crates/inkvec-cli/src/editable/price.rs:117 | nothing | `off` takes editability snaps as they come instead of by their price. |
 | `INKVEC_EMIT_DECIMALS` | count | `EMIT_DECIMALS` (2) | crates/inkvec-cli/src/pathdata.rs:50 | CHANGELOG.md, bench/perceptual_probe.py, docs/algorithm/13-emit.md, docs/algorithm/constants.md | coordinate decimals; bench/perceptual_probe.py isolates rounding with it. |
 | `INKVEC_EVDBG` | flag | off | crates/inkvec-trace/src/gradient.rs:1111, crates/inkvec-trace/src/gradient.rs:1264, crates/inkvec-trace/src/gradient/carve.rs:394 (+1) | docs/algorithm/05-gradients.md | fill-evidence and gradient-refusal trace. |
-| `INKVEC_FAB_TIMING` | flag | off | crates/inkvec-fab/src/lib.rs:92, crates/inkvec-fab/src/lines.rs:293 | nothing | inkvec-fab timings. |
+| `INKVEC_FAB_TIMING` | flag | off | crates/inkvec-fab/src/lines.rs:294 | nothing | how well each found line redraws the part it replaces. |
 | `INKVEC_FADEDBG` | flag | off | crates/inkvec-trace/src/native/fade.rs:495 | nothing | native-alpha fade trace. |
 | `INKVEC_GRADDBG` | text `x0,y0,x1,y1` | unset | crates/inkvec-trace/src/gradient/debug.rs:39 | docs/algorithm/05-gradients.md | gradient-fit trace for regions inside a window. |
 | `INKVEC_GRAD_REGIONS` | switch | on | crates/inkvec-trace/src/gradient/regions.rs:21 | CHANGELOG.md, docs/algorithm/05-gradients.md | `0` switches region-level gradient recovery off (CHANGELOG 0.2.0). |

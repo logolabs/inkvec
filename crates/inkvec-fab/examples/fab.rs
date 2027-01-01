@@ -49,6 +49,14 @@ fn main() {
             .ok()
             .and_then(|v| v.parse().ok())
             .unwrap_or(0.0),
+        copies: std::env::var("FAB_COPIES")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(1),
+        mat_mm: std::env::var("FAB_MAT").ok().and_then(|v| {
+            let (w, h) = v.split_once('x')?;
+            Some([w.parse().ok()?, h.parse().ok()?])
+        }),
         ..Default::default()
     };
     let t = Instant::now();
@@ -60,6 +68,7 @@ fn main() {
         p.size_mm[1]
     );
     std::fs::write(out.join("preview.svg"), &p.preview_svg).expect("write");
+    std::fs::write(out.join("problems.svg"), &p.problems_svg).expect("write");
     std::fs::write(out.join("plan.dxf"), &p.dxf).expect("write");
     for (i, l) in p.layers.iter().enumerate() {
         println!(
@@ -69,7 +78,11 @@ fn main() {
         std::fs::write(out.join(format!("layer{i}.svg")), &l.svg).expect("write");
     }
     for c in &p.checks {
-        println!("  [{:?}] {}", c.level, c.message);
+        let about = c
+            .sheet
+            .as_deref()
+            .map_or(String::new(), |s| format!("{s}: "));
+        println!("  [{:?}] {about}{}", c.level, c.message);
     }
     // `FAB_JSON=1`: also write the analysis and plan as JSON, the shapes the Studio sees.
     if std::env::var_os("FAB_JSON").is_some() {

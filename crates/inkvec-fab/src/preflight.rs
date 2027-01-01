@@ -11,9 +11,11 @@
 //! closing fills exactly the gaps narrower than it, so the difference with the sheet is the
 //! problem area.
 
-use crate::geom::{self, Region};
-use crate::options::{Check, Level};
+use crate::geom::{self, Region, Shape};
+use crate::options::{Check, CutStyle, Level, Mode, Options};
 use crate::regions::{hex, ColourRegion};
+use crate::sheets::Sheet;
+use inkvec_core::math::DetMath;
 
 /// Cricut Design Space reports a file with more paths than this as too large. Cricut has
 /// not published its limits; this is the only one attributed to it (research, 2026-09-24),
@@ -22,27 +24,18 @@ pub const DESIGN_SPACE_MAX_PATHS: usize = 5_000;
 /// Above this many segments in one sheet, cutter software becomes slow to edit.
 pub const COMFORTABLE_NODES: usize = 2_000;
 
-/// A finding, built in one line.
-fn check(level: Level, code: &'static str, message: String) -> Check {
-    Check {
-        level,
-        code,
-        message,
-    }
-}
-
 /// Findings about the colours chosen, before any layer is built.
 pub fn colour_checks(chosen: &[&ColourRegion], unsupported: &[String]) -> Vec<Check> {
     let mut out = Vec::new();
     for u in unsupported {
-        out.push(check(
+        out.push(Check::new(
             Level::Error,
             "unsupported",
             format!("The file contains {u}, which has no cut line and is left out."),
         ));
     }
     if chosen.is_empty() {
-        out.push(check(
+        out.push(Check::new(
             Level::Error,
             "empty",
             "No colour is selected, so there is nothing to cut.".into(),
@@ -50,7 +43,7 @@ pub fn colour_checks(chosen: &[&ColourRegion], unsupported: &[String]) -> Vec<Ch
     }
     for c in chosen {
         if c.gradient {
-            out.push(check(
+            out.push(Check::new(
                 Level::Warn,
                 "gradient",
                 format!(
@@ -60,7 +53,7 @@ pub fn colour_checks(chosen: &[&ColourRegion], unsupported: &[String]) -> Vec<Ch
             ));
         }
         if c.translucent {
-            out.push(check(
+            out.push(Check::new(
                 Level::Warn,
                 "translucent",
                 format!(
@@ -73,65 +66,102 @@ pub fn colour_checks(chosen: &[&ColourRegion], unsupported: &[String]) -> Vec<Ch
     out
 }
 
-/// Findings about one finished sheet: thin parts and specks judged on `r`, what shows of
-/// it; waste gaps on `sheet`, what is actually cut.
-pub fn layer_checks(
-    name: &str,
-    r: &Region,
-    sheet: &Region,
-    min_feature: f64,
-    removed: bool,
-) -> Vec<Check> {
-    let mut out = Vec::new();
-    let total = geom::area(r);
-    if total <= 0.0 {
-        return out;
+/// What goes wrong with a part or a gap that is too narrow, which depends on what is cut.
+struct Narrow {
+    part: &'static str,
+    gap: &'static str,
+}
+
+/// The words for the material `o` cuts.
+fn narrow(o: &Options) -> Narrow {
+    match (o.mode, o.cut_style) {
+        (Mode::Stencil, _) => Narrow {
+            part: "and may tear or lift",
+            gap: "so paint may not get through",
+        },
+        (_, CutStyle::Hairline) => Narrow {
+            part: "and may break or burn away",
+            gap: "so the edges beside it may char or break",
+        },
+        (_, CutStyle::Filled) => Narrow {
+            part: "and may tear or not stay stuck",
+            gap: "so it will lift with the design when weeding",
+        },
     }
-    // Narrow parts: whatever the morphological opening at the minimum feature removes.
-    if !removed {
-        let thin = geom::difference(r, &geom::opening(r, min_feature));
-        let thin_area = geom::area(&thin);
-        let pieces = thin
-            .iter()
-            .filter(|s| geom::shape_area(s) > 0.02 * min_feature * min_feature)
-            .count();
-        if thin_area > (0.002 * total).max(0.05) && pieces > 0 {
-            out.push(check(
-                Level::Warn,
+}
+
+/// Findings about one sheet, each with its place. Parts and specks are judged on what is
+/// handled: of a layered sheet what is seen, since its bleed lies under the colours above and
+/// nobody weeds it; otherwise all of what is cut.
+pub fn sheet_checks(s: &Sheet, o: &Options) -> Vec<Check> {
+    let w = o.min_feature_mm;
+    let judged = match o.mode {
+        Mode::Layered => &s.seen,
+        _ => &s.cut,
+    };
+    let total = geom::area(judged);
+    if total <= 0.0 {
+        return Vec::new();
+    }
+    let finding = |code, message, at| Check {
+        sheet: Some(s.name.clone()),
+        at,
+        ..Check::new(Level::Warn, code, message)
+    };
+    // Morphology also rounds every corner, and a corner is not a narrow part: a part is
+    // longer than it is wide.
+    let long = |s: &Shape| {
+        geom::bounds(&vec![s.clone()])
+            .is_some_and(|b| (b[2] - b[0]).det_hypot(b[3] - b[1]) > 1.5 * w)
+    };
+    let worth = |r: Region| -> Option<(Region, f64)> {
+        let r: Region = r.into_iter().filter(long).collect();
+        let a = geom::area(&r);
+        (a > (0.002 * total).max(0.05)).then_some((r, a))
+    };
+    let words = narrow(o);
+    let mut out = Vec::new();
+    if !o.remove_thin {
+        // Whatever the morphological opening at the minimum feature removes.
+        if let Some((at, a)) = worth(geom::difference(judged, &geom::opening(judged, w))) {
+            out.push(finding(
                 "thin",
                 format!(
-                    "{name}: {thin_area:.1} mm² in {pieces} place(s) is narrower than {min_feature} mm and may tear or not stay stuck. Make the design larger or turn on thin-part removal."
+                    "{a:.1} mm² in {} place(s) is narrower than {w} mm {}.",
+                    at.len(),
+                    words.part
                 ),
+                at,
             ));
         }
     }
-    // Narrow gaps: waste between two cuts closer than the minimum feature, which lifts with
-    // the parts when weeding. What the morphological closing fills in.
-    let gaps = geom::difference(&geom::closing(sheet, min_feature), sheet);
-    let gap_area = geom::area(&gaps);
-    let gap_pieces = gaps
-        .iter()
-        .filter(|s| geom::shape_area(s) > 0.02 * min_feature * min_feature)
-        .count();
-    if gap_area > (0.002 * total).max(0.05) && gap_pieces > 0 {
-        out.push(check(
-            Level::Warn,
+    // Waste between two cuts closer than the minimum feature: what the closing fills in.
+    if let Some((at, a)) = worth(geom::difference(&geom::closing(&s.cut, w), &s.cut)) {
+        out.push(finding(
             "gaps",
             format!(
-                "{name}: {gap_area:.1} mm² of waste in {gap_pieces} place(s) is narrower than {min_feature} mm between cuts and will lift with the design when weeding."
+                "{a:.1} mm² between cuts in {} place(s) is narrower than {w} mm, {}.",
+                at.len(),
+                words.gap
             ),
+            at,
         ));
     }
-    // Specks: pieces too small to weed or to stay on the transfer tape.
-    let speck = 4.0 * min_feature * min_feature;
-    let specks = r.iter().filter(|s| geom::shape_area(s) < speck).count();
-    if specks > 0 {
-        out.push(check(
-            Level::Warn,
+    // Pieces too small to weed or to stay on the transfer tape.
+    let speck = 4.0 * w * w;
+    let at: Region = judged
+        .iter()
+        .filter(|s| geom::shape_area(s) < speck)
+        .cloned()
+        .collect();
+    if !at.is_empty() {
+        out.push(finding(
             "specks",
             format!(
-                "{name}: {specks} piece(s) are smaller than {speck:.1} mm² and are easily lost when weeding."
+                "{} piece(s) are smaller than {speck:.1} mm² and are easily lost.",
+                at.len()
             ),
+            at,
         ));
     }
     out
@@ -139,22 +169,26 @@ pub fn layer_checks(
 
 /// Findings about the size of what was written: `paths` closed contours in `nodes` segments.
 pub fn node_checks(name: &str, paths: usize, nodes: usize) -> Vec<Check> {
+    let finding = |level, code, message| Check {
+        sheet: Some(name.to_string()),
+        ..Check::new(level, code, message)
+    };
     let mut out = Vec::new();
     if paths > DESIGN_SPACE_MAX_PATHS {
-        out.push(check(
+        out.push(finding(
             Level::Error,
             "paths",
             format!(
-                "{name} has {paths} separate cut paths. Cricut Design Space is reported to refuse files with more than {DESIGN_SPACE_MAX_PATHS}; turn on thin-part removal or raise the minimum feature."
+                "It has {paths} separate cut paths. Cricut Design Space is reported to refuse files with more than {DESIGN_SPACE_MAX_PATHS}."
             ),
         ));
     }
     if nodes > COMFORTABLE_NODES {
-        out.push(check(
+        out.push(finding(
             Level::Warn,
             "nodes",
             format!(
-                "{name} has {nodes} path segments; cutter software gets slow to edit files this detailed. A larger tolerance lowers it."
+                "It has {nodes} path segments; cutter software gets slow to edit files this detailed. A larger tolerance lowers it."
             ),
         ));
     }
@@ -199,20 +233,32 @@ mod tests {
         assert!(ok_checks.is_empty());
     }
 
+    fn sheet(cut: Region) -> Sheet {
+        Sheet {
+            name: "sheet".into(),
+            hex: "#000000".into(),
+            file_hex: "#000000".into(),
+            seen: cut.clone(),
+            cut,
+        }
+    }
+
     #[test]
-    fn test_layer_checks() {
-        let empty_reg = Region::new();
-        assert!(layer_checks("test", &empty_reg, &empty_reg, 1.0, false).is_empty());
-
-        let poly = vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
-        let shape = vec![poly];
-        let r = vec![shape];
-        let checks = layer_checks("layer1", &r, &r, 0.5, false);
-        assert!(checks.is_empty());
-
-        let tiny_poly = vec![[0.0, 0.0], [0.1, 0.0], [0.1, 0.1], [0.0, 0.1]];
-        let tiny_r = vec![vec![tiny_poly]];
-        let speck_checks = layer_checks("specks", &tiny_r, &tiny_r, 2.0, false);
-        assert!(speck_checks.iter().any(|c| c.code == "specks"));
+    fn a_sound_sheet_has_no_findings_and_a_speck_is_found() {
+        let o = |w| Options {
+            min_feature_mm: w,
+            ..Options::default()
+        };
+        assert!(sheet_checks(&sheet(Region::new()), &o(1.0)).is_empty());
+        let sound = sheet(geom::rect(0.0, 0.0, 10.0, 10.0));
+        assert!(
+            sheet_checks(&sound, &o(0.5)).is_empty(),
+            "corners are not thin"
+        );
+        let tiny = sheet(geom::rect(0.0, 0.0, 0.1, 0.1));
+        let found = sheet_checks(&tiny, &o(2.0));
+        let speck = found.iter().find(|c| c.code == "specks").expect("a speck");
+        assert_eq!(speck.at.len(), 1);
+        assert_eq!(speck.sheet.as_deref(), Some("sheet"));
     }
 }

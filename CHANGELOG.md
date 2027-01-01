@@ -10,6 +10,7 @@ API in particular should be treated as unstable release to release).
 ### Added
 
 - **Studio: a loupe that shows what you gained.** Point at the drawing and a lens follows, the source's pixels on its left half and the vector at the same spot on its right, about six times closer than the view. A new picture's first drawing is swept in from the left, once (not with reduced motion).
+- **The front page shows the new engine beside 0.3.6.** Four pictures with a divider to drag across, and the gallery and the tables hold 0.3.6 as well, on the same 92 rasters. Inkvec has the lowest colour difference on 91 of them; on the 50 brand logos its mean went from 0.033 to 0.015. It writes more numbers there, 0.90 of what the artists wrote where 0.3.6 had 0.68.
 - **Studio: a new start.** The welcome has the window to itself, with a small icon and its real trace side by side under the pointer. The samples are redrawn, and a JPEG saved badly twice joins them.
 
 - **An optional small network for very small pictures: `--subpixel-net`.** In a pixel that shows two colours, it says which lies where, such as in the gaps between fingers. It has 35,872 weights (37 kB, built in) and cannot add a colour or a shape: how much of each colour a pixel holds stays what the picture shows. On icons it was not trained on, 3-7 % fewer visible flaws at 48 and 64 px; at 128 px it brings back outlines and adds about as many false ones, so it is off by default.

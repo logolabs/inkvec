@@ -88,6 +88,23 @@ h1{font-size:clamp(32px,4.6vw,52px);line-height:1.06;letter-spacing:-.025em;font
 .new{background:var(--card);border:1px solid var(--rule);border-radius:var(--radius);padding:16px 18px;box-shadow:var(--shadow)}
 .new h3{margin:0 0 6px;font-size:17px;font-weight:600;letter-spacing:-.01em}
 .new p{margin:0;color:var(--dim);font-size:13.5px}
+/* before and after: the old drawing lies over the new one, cut at the range's value */
+.bagrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,400px),1fr));gap:18px;margin-top:20px}
+.ba{margin:0;background:var(--card);border:1px solid var(--rule);border-radius:var(--radius);overflow:hidden;box-shadow:var(--shadow)}
+.wipe{--x:50%;position:relative;aspect-ratio:1;background:#fff}
+.wipe img{position:absolute;inset:0;width:100%;height:100%;display:block}
+.wipe .was{clip-path:inset(0 calc(100% - var(--x)) 0 0)}
+.wipe::before{content:"";position:absolute;top:0;bottom:0;left:var(--x);width:2px;transform:translateX(-1px);background:var(--accent);z-index:2;pointer-events:none}
+.wipe::after{content:"";position:absolute;top:50%;left:var(--x);width:34px;height:34px;transform:translate(-50%,-50%);border-radius:50%;background:var(--accent);box-shadow:0 2px 10px rgba(12,10,9,.4);z-index:2;pointer-events:none}
+.wipe input{position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;cursor:ew-resize;z-index:3;touch-action:pan-y}
+.wipe:focus-within{outline:3px solid var(--accent);outline-offset:-3px}
+.wipe .ptag{position:absolute;top:10px;left:10px;z-index:2;font:600 11px/1 var(--font-body);letter-spacing:.06em;padding:5px 8px;border-radius:6px;background:rgba(250,248,245,.92);color:var(--accent-ink);pointer-events:none}
+.wipe .ptag.r{left:auto;right:10px}
+.ba figcaption{display:flex;gap:14px;padding:16px 18px;border-top:1px solid var(--rule)}
+.ba figcaption img{width:76px;height:76px;flex:none;border-radius:8px;border:1px solid var(--rule)}
+.ba h3{margin:0 0 6px;font-size:17px;font-weight:600;letter-spacing:-.01em}
+.ba p{margin:0;color:var(--dim);font-size:13.5px}
+.ba .from{margin-top:6px;font-size:12.5px;color:var(--faint)}
 .tag{display:inline-block;font:700 10.5px/1 var(--font-body);letter-spacing:.08em;text-transform:uppercase;color:var(--accent);margin-bottom:8px}
 /* viewer */
 .viewer{position:relative;display:grid;grid-template-columns:1fr 1fr;gap:10px}
@@ -209,26 +226,33 @@ html.framed .top{box-shadow:0 -6px 0 var(--void),inset 0 1px 0 rgba(201,117,74,.
 </section>
 
 <section class="sec" id="new">
-  <h2>What's new in 0.3.6</h2>
-  <p class="lede">Quality traces about 10% faster again, to the same file byte for byte: about 22% faster than 0.3.4 in all. 0.3.4 drew letters that repeat in a wordmark the same way; 0.3.3 kept the edges of transparent logos clean under the denoiser, made Quality about 9% faster and the trace the same on every platform.</p>
-  <div class="newgrid">
-    <div class="new"><span class="tag">Speed</span><h3>Quality, faster again</h3><p>Gradient fitting stops searching once a round can only repeat the one before, and remembers every centre it has tried. Boundary fitting shares ellipse fits between the two ways of opening a closed loop and stops recomputing what it already knows. The slowest benchmark emoji went from 7.6 s to 6.1 s, and all 1,968 benchmark traces are the same file to the byte.</p></div>
-    <div class="new"><span class="tag">Speed</span><h3>Quality, 13% faster</h3><p>The gradient stop search remembers answers it has already found, colour conversions are done once per image instead of once per sample, and the circle, ellipse and rounded-rectangle fits skip work on steps they reject; region growing and the ribbon solver no longer repeat work. Every one of the 1,968 benchmark traces is the same file to the byte.</p></div>
-    <div class="new"><span class="tag">Lettering</span><h3>Repeated letters match</h3><p>The two r's of a wordmark were fitted one by one, so one could come out sharp and the other rounded. Shapes recognised as copies now get one curve fitted to all their pixels together, drawn identically at each place, and kept only when it fits every copy at least as well as its own trace.</p></div>
-    <div class="new"><span class="tag">Denoiser</span><h3>Transparent logos stay clean</h3><p>The denoiser sees every pixel laid over white, and that white was kept on the soft edge pixels of a transparent image: a pale fringe the trace then followed as wobbly outlines. Edge pixels now keep their own colour and take only the denoiser's correction.</p></div>
-    <div class="new"><span class="tag">Speed</span><h3>The same trace everywhere, and faster</h3><p>Sines, square roots and the like now come from one Rust implementation instead of each system's maths library, so Linux, Windows and macOS write the same file. A cheaper square-root path and reused buffers in the gradient fit make Quality about 9% faster at the same quality. Contributed by Diego Kluwe de Souza.</p></div>
-    <div class="new"><span class="tag">Speed</span><h3>Editability without the wait</h3><p>Pricing each edit measured every curve against every point. The searches now skip whole runs of the curve at once, with the same result to the byte: the slowest screen icon went from 53 s to 1.25 s, and a large 1200 px image from 93 s to 4.4 s.</p></div>
-    <div class="new"><span class="tag">Strokes</span><h3>Holes stay holes</h3><p>With strokes detected, the fill for what the centrelines miss painted the inside of a letter O solid. It is now drawn as one shape with its holes cut out.</p></div>
-    <div class="new"><span class="tag">Editing</span><h3>Every edit has to pay for itself</h3><p>With editability on, a smooth join, a node at an extreme or an arc rewritten as cubics is kept only when the numbers it saves outweigh the fit it costs. The bonus each kind of edit receives was learned from the artists' own files. Against the plain trace, edge placement improves by up to 0.9%, and the drawing is 8 to 9% closer to the artists' by a battery of 28 drawing statistics.</p></div>
-    <div class="new"><span class="tag">Noisy input</span><h3>Edges on a JPEG</h3><p>The boundary solve fitted edges to the codec's ringing. On a lossy image that is not restored it is now skipped. On icons resized and saved at quality 80, edges sit 7% closer to the artist's and Quality's dE00 is 5.6% lower.</p></div>
-    <div class="new"><span class="tag">Fidelity</span><h3>Closer to the artist's file</h3><p>Quality's colour difference from the artist's own file (dE00) is 12.5% lower at 128 px, 12.1% at 512 px and 15.2% at 512 px on an opaque ground; Fast's is 9 to 12% lower. Quality also writes fewer parameters: 1.32 per artist parameter at 512 px opaque, down from 1.96.</p></div>
-    <div class="new"><span class="tag">Noisy input</span><h3>JPEGs and screenshots</h3><p>A JPEG's colour bleeds two or three pixels across every edge. Those halos now go back to the inks they lie between instead of becoming shapes of their own. On icons resized and saved at quality 80, Quality's dE00 is 10.4% lower and Fast writes 4.13 parameters per artist parameter, down from 7.29.</p></div>
-    <div class="new"><span class="tag">Shapes</span><h3>Whole shapes, under what covers them</h3><p>A shape partly hidden by another used to come back as the sliver that shows. Quality now draws it whole: the simplest shape that leaves every visible pixel as it was. A letter's counter is cut out of its glyph instead of painted over it, and each fill is one compound path.</p></div>
-    <div class="new"><span class="tag">Strokes</span><h3>Strokes by default</h3><p>Where a shape is a centreline and one width, Quality writes it as a stroked path whenever that is the shorter description at as good a fit. It had been opt-in; it now costs about a sixth more time on a 512 px trace.</p></div>
-    <div class="new"><span class="tag">Editing</span><h3>Nodes where a designer puts them</h3><p>Nodes sit at a curve's horizontal and vertical extremes, with the handles on the axis, where the fit prefers them. With editability on, a circular arc becomes cubics cut at its extremes and the joins are smooth, the way drawing tools write curves.</p></div>
-    <div class="new"><span class="tag">Proofs</span><h3>Proved, then checked</h3><p>A pixel's coverage is an area, so a column of pixels gives a boundary's exact mean height, whatever its slope. That theory is machine-checked in Lean, and results the theorems speak about are accepted only by checkers generated from the proofs.</p></div>
+  <h2>A new engine</h2>
+  <p class="lede">Quality now compares its finished drawing with your picture, and keeps the simplest one that explains the pixels. Drag across the pictures: the last release on the left, this one on the right, both with their default settings.</p>
+  <div class="bagrid">
+    <figure class="ba">
+      <div class="wipe"><img src="news/worn-now.webp" alt="A fox logo, traced now" loading="lazy" width="520" height="520"><img class="was" src="news/worn-before.webp" alt="The same traced by Inkvec 0.3.6" loading="lazy" width="520" height="520"><span class="ptag">0.3.6</span><span class="ptag r">Now</span><input type="range" min="0" max="100" value="50" step="0.5" aria-label="A bad JPEG comes back as a logo: how much of the picture shows Inkvec 0.3.6"></div>
+      <figcaption><img src="news/worn-input.webp" alt="" loading="lazy" width="76" height="76"><div><span class="tag">Worn logos</span><h3>A bad JPEG comes back as a logo</h3><p>Inkvec finds out what resizing and the codec did to the picture and takes it out before tracing. It works on a JPEG that was saved again as a PNG too. On one as worn as this a few specks stay.</p><p class="from">Traced: a 320 px logo saved twice as a JPEG. 41 paths and 24.6 kB then, 12 paths and 7.1 kB now.</p></div></figcaption>
+    </figure>
+    <figure class="ba">
+      <div class="wipe"><img src="news/edges-now.webp" alt="The middle of a compass, traced now" loading="lazy" width="520" height="520"><img class="was" src="news/edges-before.webp" alt="The same traced by Inkvec 0.3.6" loading="lazy" width="520" height="520"><span class="ptag">0.3.6</span><span class="ptag r">Now</span><input type="range" min="0" max="100" value="50" step="0.5" aria-label="Edges where the artist put them: how much of the picture shows Inkvec 0.3.6"></div>
+      <figcaption><img src="news/edges-input.webp" alt="" loading="lazy" width="76" height="76"><div><span class="tag">Outlines</span><h3>Edges where the artist put them</h3><p>A pixel says how much of it a shape covers. The new engine reads those areas directly, so a circle is a circle and a long edge runs straight.</p><p class="from">Traced: a compass saved as a JPEG.</p></div></figcaption>
+    </figure>
+    <figure class="ba">
+      <div class="wipe"><img src="news/shading-now.webp" alt="A dumbbell, traced now" loading="lazy" width="520" height="520"><img class="was" src="news/shading-before.webp" alt="The same traced by Inkvec 0.3.6" loading="lazy" width="520" height="520"><span class="ptag">0.3.6</span><span class="ptag r">Now</span><input type="range" min="0" max="100" value="50" step="0.5" aria-label="Shading is shading, not strips: how much of the picture shows Inkvec 0.3.6"></div>
+      <figcaption><img src="news/shading-input.webp" alt="" loading="lazy" width="76" height="76"><div><span class="tag">Shading</span><h3>Shading is shading, not strips</h3><p>A soft shadow is one shape with its gradient, and see-through layers over it where the artist used them. It used to come back as flat bands with an edge between them.</p><p class="from">Traced: a clean 512 px PNG.</p></div></figcaption>
+    </figure>
+    <figure class="ba">
+      <div class="wipe"><img src="news/noise-now.webp" alt="A cardboard box with tape, traced now" loading="lazy" width="520" height="520"><img class="was" src="news/noise-before.webp" alt="The same traced by Inkvec 0.3.6" loading="lazy" width="520" height="520"><span class="ptag">0.3.6</span><span class="ptag r">Now</span><input type="range" min="0" max="100" value="50" step="0.5" aria-label="Grain no longer becomes shapes: how much of the picture shows Inkvec 0.3.6"></div>
+      <figcaption><img src="news/noise-input.webp" alt="" loading="lazy" width="76" height="76"><div><span class="tag">Noise</span><h3>Grain no longer becomes shapes</h3><p>Noise is averaged away between pixels that belong together, so edges stay sharp and the specks are gone, in Quality and in Fast.</p><p class="from">Traced: a 512 px PNG with noise on every pixel. 31 paths and 30.8 kB then, 5 paths and 2.3 kB now.</p></div></figcaption>
+    </figure>
   </div>
-  <p class="note">Full list, with the measurements behind each figure: the <a href="https://github.com/logolabs/inkvec/blob/main/CHANGELOG.md" target="_blank" rel="noopener noreferrer">changelog</a>.</p>
+  <div class="newgrid">
+    <div class="new"><span class="tag">Measured</span><h3>About 80% fewer visible flaws</h3><p>On the benchmark's 246 icons, against 0.3.6, for PNGs and JPEGs alike: places where a person would see that the drawing is wrong. On 127 icons never used to judge a change, PNGs have about half as many.</p></div>
+    <div class="new"><span class="tag">Studio</span><h3>A loupe that shows the gain</h3><p>Point at the drawing and a lens follows: the source's pixels on its left half, the vector at the same spot on its right.</p></div>
+    <div class="new"><span class="tag">Studio</span><h3>The result has the stage</h3><p>No card opens over a new trace any more. What came out is one line under it, the settings that matter take a row each, and the Studio fits a phone.</p></div>
+    <div class="new"><span class="tag">Files</span><h3>A JPEG in the artist's colours</h3><p>A codec moves every colour a little, and those shades were taken for inks. Colours that lie out of its reach are now settled first, and the rest go to the nearest of them.</p></div>
+  </div>
+  <p class="note">Full list, with the measurements behind each figure: the <a href="https://github.com/logolabs/inkvec/blob/main/CHANGELOG.md" target="_blank" rel="noopener noreferrer">changelog</a>. The compass and the dumbbell are from <a href="https://github.com/googlefonts/noto-emoji" target="_blank" rel="noopener noreferrer">Noto Emoji</a> (Apache 2.0), the box is from <a href="https://github.com/jdecked/twemoji" target="_blank" rel="noopener noreferrer">Twemoji</a> (CC BY 4.0).</p>
 </section>
 
 <section class="sec" id="showcase">
@@ -503,6 +527,8 @@ document.addEventListener('keyup', e => { if (e.code === 'Space' && hot) hot.fli
 // traced afresh by the build named in it, the other engines' traces and scores from their
 // recorded runs. A case's raster and SVGs are in showcase/<key>.json, fetched when opened.
 const SHORT = {"inkvec": "Inkvec", "vtracer-1.0-simplify": "VTracer 1.0, best flags", "trazor-auto": "Trazor", "vtracer-1.0-default": "VTracer 1.0", "vtracer-default": "VTracer 0.6"};
+// The release the new traces are compared with is listed as `inkvec-<version>`.
+const short = e => SHORT[e] || e.replace(/^inkvec-/, "Inkvec ");
 async function load(){
   let d;
   try { d = await (await fetch('showcase.json')).json(); } catch (e) { $("showlede").textContent = 'The showcase data could not be loaded.'; return; }
@@ -526,7 +552,7 @@ function gallery(d){
     $("galcap").innerHTML = `<b>${esc(c.label)}</b> &middot; ${esc(c.what)}` + (isBrand ? ` <span style="color:var(--faint);font-size:11px" title="Nominative benchmark demonstration. All trademarks belong to their respective owners.">(nominative benchmark)</span>` : '');
     const m = c.m.inkvec, w = c.m[other];
     $("galchips").innerHTML = `<span class="chip win">Inkvec dE00 <b>${fmt(m.de1024,3)}</b></span><span class="chip win"><b>${m.paths}</b> paths · <b>${m.coordinates}</b> coordinates · <b>${(m.bytes/1024).toFixed(1)} KB</b></span>` +
-      (other === 'inkvec' ? '' : `<span class="chip vt">${esc(SHORT[other])} dE00 <b>${fmt(w.de1024,3)}</b></span><span class="chip vt"><b>${w.paths}</b> paths · <b>${w.coordinates}</b> coordinates · <b>${(w.bytes/1024).toFixed(1)} KB</b></span>`) +
+      (other === 'inkvec' ? '' : `<span class="chip vt">${esc(short(other))} dE00 <b>${fmt(w.de1024,3)}</b></span><span class="chip vt"><b>${w.paths}</b> paths · <b>${w.coordinates}</b> coordinates · <b>${(w.bytes/1024).toFixed(1)} KB</b></span>`) +
       `<span class="chip vt">the artist's file: <b>${c.artist.paths}</b> paths · <b>${c.artist.coordinates}</b> coordinates</span>`;
     const body = await fetchCase(c.key);
     if (mine !== token) return;
@@ -535,7 +561,7 @@ function gallery(d){
     layers = other === 'inkvec' ? [ours] : [ours, right];
     for (const x of layers) x.set(layer);
     if (other === 'inkvec'){ v.setLeft(imgLayer(body.input), 'raster'); v.setRight(ours.root, `inkvec · ${ours.anchors} anchors`); }
-    else { v.setLeft(ours.root, `inkvec · ${ours.anchors} anchors`); v.setRight(right.root, `${SHORT[other]} · ${right.anchors} anchors`); }
+    else { v.setLeft(ours.root, `inkvec · ${ours.anchors} anchors`); v.setRight(right.root, `${short(other)} · ${right.anchors} anchors`); }
   };
   // Every set in one panel that scrolls inside itself; thumbnails come with the index, a
   // case's pictures only when it is opened.
@@ -573,7 +599,7 @@ function gallery(d){
   }
   const engines = d.gallery_engines;
   const t = $("galtools");
-  t.append(el('span', 'lbl', 'compare'), seg([['inkvec', 'raster · inkvec', true], ...engines.filter(e => e !== 'inkvec').map(e => [e, 'inkvec · ' + SHORT[e]])], k => { other = k; apply(); }));
+  t.append(el('span', 'lbl', 'compare'), seg([['inkvec', 'raster · inkvec', true], ...engines.filter(e => e !== 'inkvec').map(e => [e, 'inkvec · ' + short(e)])], k => { other = k; apply(); }));
   t.append(el('span', 'lbl', 'view'), seg([['side','Side by side',true],['wipe','Wipe'],['flick','A / B']], m => v.setMode(m)));
   const fl = el('button', '', 'Flick'); fl.title = 'Hold to show the other side (or hold Space over the viewer)';
   fl.addEventListener('pointerdown', () => v.flick('right')); fl.addEventListener('pointerup', () => v.flick('left')); fl.addEventListener('pointerleave', () => v.flick('left'));
@@ -583,22 +609,33 @@ function gallery(d){
   t.append(el('span', 'legend', '<span><i style="background:var(--anchor)"></i>anchor</span><span><i style="background:var(--handle)"></i>control point &amp; tangent</span>'));
   apply();
 }
-const table = (rows, caption) => `<table><caption>${caption}</caption><thead><tr><th>engine</th><th>mean dE00</th><th>median dE00</th><th>DISTS</th><th>DINO</th><th>geometry</th><th>coords</th><th>seconds</th></tr></thead><tbody>` +
-  rows.map(r => `<tr class="${r.id === 'inkvec' ? 'win' : ''}"><td>${esc(r.name)}</td><td class="mono">${fmt(r.de_mean,3)}</td><td class="mono">${fmt(r.de_median,3)}</td><td class="mono">${fmt(r.dists,4)}</td><td class="mono">${fmt(r.dino,4)}</td><td class="mono">${fmt(r.geometry_mean,2)}&times;</td><td class="mono">${Math.round(r.coordinates)}</td><td class="mono">${fmt(r.seconds_median,2)}</td></tr>`).join('') +
-  `</tbody></table>`;
+// A column is shown when every engine in the table has it: a run without the models for DISTS
+// and DINO, or on another machine than the other engines were timed on, leaves those out.
+const COLUMNS = [["mean dE00", r => r.de_mean, v => fmt(v,3)], ["median dE00", r => r.de_median, v => fmt(v,3)], ["DISTS", r => r.dists, v => fmt(v,4)], ["DINO", r => r.dino, v => fmt(v,4)],
+  ["geometry", r => r.geometry_mean, v => fmt(v,2) + "&times;"], ["coords", r => r.coordinates, v => Math.round(v)], ["seconds", r => r.seconds_median, v => fmt(v,2)]];
+const has = (rows, of) => rows.every(r => of(r) != null);
+const table = (rows, caption) => {
+  const cols = COLUMNS.filter(([, of]) => has(rows, of));
+  return `<table><caption>${caption}</caption><thead><tr><th>engine</th>${cols.map(([k]) => `<th>${k}</th>`).join('')}</tr></thead><tbody>` +
+    rows.map(r => `<tr class="${r.id === 'inkvec' ? 'win' : ''}"><td>${esc(r.name)}</td>${cols.map(([, of, show]) => `<td class="mono">${show(of(r))}</td>`).join('')}</tr>`).join('') + `</tbody></table>`;
+};
 function results(d){
   const us = d.engines.find(e => e.id === 'inkvec'), tz = d.engines.find(e => e.id === 'trazor-auto'), vt = d.engines.find(e => e.id === 'vtracer-default');
   const wins = d.best_de_wins.inkvec || 0, b = d.brands, bwins = b.best_de_wins.inkvec || 0, cp = d.corpus, cwins = cp.best_de_wins.inkvec || 0;
-  $("versuslede").innerHTML = `${d.cases} benchmark cases &mdash; real icons and emoji across ${d.families.filter(f => f !== 'brands' && f !== 'synthetic').length} families, synthetic probes and real brand logos, the selection fixed from the seed <code>${esc(d.seed)}</code> &mdash; each rendered from its source SVG at ${d.size}&nbsp;px, traced by every engine from that raster and scored against the render: CIEDE2000 colour difference, DISTS and DINOv3 perceptual similarity, and geometry against the artist's own file (1.00&times; is exactly the artist's number of parameters). Inkvec had the lowest colour difference on <b>${wins} of ${d.cases}</b>; in the gallery's other sets, on <b>${bwins} of ${b.cases}</b> brand logos and <b>${cwins} of ${cp.cases}</b> more icons and emoji. VTracer is the widely used open-source tracer and the fastest thing here by far; that trade-off is shown too.`;
+  const logos = b.engines.find(e => e.id === 'inkvec'), was = b.engines.find(e => e.id.startsWith('inkvec-'));
+  const all = wins + bwins + cwins, cases = d.cases + b.cases + cp.cases, perceptual = has(d.engines, r => r.dino);
+  $("versuslede").innerHTML = `${d.cases} benchmark cases &mdash; real icons and emoji across ${d.families.filter(f => f !== 'brands' && f !== 'synthetic').length} families, synthetic probes and real brand logos, the selection fixed from the seed <code>${esc(d.seed)}</code> &mdash; each rendered from its source SVG at ${d.size}&nbsp;px, traced by every engine from that raster and scored against the render: CIEDE2000 colour difference, ${perceptual ? 'DISTS and DINOv3 perceptual similarity, ' : ''}and geometry against the artist's own file (1.00&times; is exactly the artist's number of parameters). Inkvec had the lowest colour difference on <b>${wins} of ${d.cases}</b>; in the gallery's other sets, on <b>${bwins} of ${b.cases}</b> brand logos and <b>${cwins} of ${cp.cases}</b> more icons and emoji. VTracer is the widely used open-source tracer and the fastest thing here by far.`;
   $("bignums").innerHTML = [
     ['colour difference, dE00', `${fmt(us.de_mean,3)} <small>mean</small>`, `median ${fmt(us.de_median,3)}; ${(tz.de_mean/us.de_mean).toFixed(1)}&times; lower than Trazor, ${(vt.de_mean/us.de_mean).toFixed(0)}&times; lower than VTracer (under 1 is invisible)`],
     ['geometry vs the artist', `${fmt(us.geometry_mean,2)}&times; <small>mean</small>`, `median ${fmt(us.geometry_median,2)}&times;; Trazor ${fmt(tz.geometry_mean,2)}&times;, VTracer ${fmt(vt.geometry_mean,2)}&times; (1.00&times; is the artist's own file)`],
-    ['DINOv3 similarity', `${fmt(us.dino,4)}`, `1 is identical; DISTS ${fmt(us.dists,4)} (Trazor ${fmt(tz.dists,4)}, VTracer ${fmt(vt.dists,4)}; lower is better)`],
-    ['seconds per case', `${fmt(us.seconds_median,2)} <small>median</small>`, `native command line; VTracer ${fmt(vt.seconds_median,2)} s, Trazor ${fmt(tz.seconds_median,2)} s`],
+    was ? ['brand logos, against ' + short(was.id).replace('Inkvec ', ''), `${fmt(was.de_mean/logos.de_mean,1)}&times; <small>closer</small>`, `mean dE00 ${fmt(was.de_mean,3)} then, ${fmt(logos.de_mean,3)} now, on the same ${b.cases} logos`]
+        : ['brand logos, dE00', `${fmt(logos.de_mean,3)} <small>mean</small>`, `over ${b.cases} logos; median ${fmt(logos.de_median,3)}`],
+    ['lowest colour difference', `${all} <small>of ${cases}</small>`, `pictures in all three sets, against Trazor and VTracer`],
   ].map(([k, val, sub]) => `<div class="bignum"><div class="k">${k}</div><div class="v">${val}</div><div class="s">${sub}</div></div>`).join('');
   $("bars").innerHTML = table(d.engines, `${d.cases} benchmark cases, re-run at ${d.size} px for this page`) + table(b.engines, `${b.cases} brand logos (the gallery's brand set)`) + table(cp.engines, `${cp.cases} more icons and emoji (the gallery's third set)`);
-  $("vtnote").innerHTML = `Means over the cases, except seconds (median, measured on a machine doing other work at the same time; treat them as approximate). Every case is rendered at ${d.size}&nbsp;px, square, on white with a 4% margin, traced by every engine from that raster and scored at 1024&nbsp;px; the pictures above and these tables are the same traces. Inkvec was traced by the current build (<code>${esc(d.inkvec.git)}</code>, ${esc(d.traced)}); the other engines have not changed, and their traces were made once at this size. The benchmark of record is the ${esc(d.date)} run at 512&nbsp;px (<code>out/${esc(d.run)}/results.json</code>, <code>bench/crosscompare_competitors.py</code>, the README's results); this page re-runs its 21 cases at ${d.size}&nbsp;px, where a logo's fine detail survives, so its numbers differ from the README's. The brand logos are real marks from an external dataset, not part of the repository: the twenty this page showed before, and more picked by the seed <code>${esc(d.pick_seed)}</code> alone (hash order, a quota per kind: gradients, thin lines, multi-colour, flat), not by how any engine traces them. The third set is more files from the repository's icon and emoji corpora, picked the same way. All are rendered and scored as the benchmark is. All of it is computed by <code>tools/showcase_data.py</code>. Method and every case: the <a href="https://github.com/logolabs/inkvec#results" target="_blank" rel="noopener noreferrer">README</a>.`;
+  $("vtnote").innerHTML = `Means over the cases${has(d.engines, r => r.seconds_median) ? ', except seconds (median, measured on a machine doing other work at the same time; treat them as approximate)' : ''}. Every case is rendered at ${d.size}&nbsp;px, square, on white with a 4% margin, traced by every engine from that raster and scored at 1024&nbsp;px; the pictures above and these tables are the same traces. Inkvec was traced by the current build (<code>${esc(d.inkvec.git)}</code>, ${esc(d.traced)}); the other engines have not changed, and their traces were made once at this size.${was ? ` ${esc(was.name)} is what this page showed until now.` : ''} The benchmark of record is the ${esc(d.date)} run at 512&nbsp;px (<code>out/${esc(d.run)}/results.json</code>, <code>bench/crosscompare_competitors.py</code>, the README's results); this page re-runs its 21 cases at ${d.size}&nbsp;px, where a logo's fine detail survives, so its numbers differ from the README's. The brand logos are real marks from an external dataset, not part of the repository: the twenty this page showed before, and more picked by the seed <code>${esc(d.pick_seed)}</code> alone (hash order, a quota per kind: gradients, thin lines, multi-colour, flat), not by how any engine traces them. The third set is more files from the repository's icon and emoji corpora, picked the same way. All are rendered and scored as the benchmark is. All of it is computed by <code>tools/showcase_data.py</code>. Method and every case: the <a href="https://github.com/logolabs/inkvec#results" target="_blank" rel="noopener noreferrer">README</a>.`;
 }
+for (const w of document.querySelectorAll('.wipe')) w.querySelector('input').addEventListener('input', e => w.style.setProperty('--x', e.target.value + '%'));
 load();
 </script>
 </body>

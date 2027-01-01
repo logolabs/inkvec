@@ -4,7 +4,8 @@
     python tools/showcase_data.py --exe target/release/inkvec.exe [--size 1024]
         [--run out/crosscompare-competitors-2026-09-25]
         [--brands "M:/AI STORAGE/AITrains/BrandsDataset/dataset/brands"]
-        [--work out/showcase] [--vendor tools/vendor]
+        [--work out/showcase] [--vendor tools/vendor] [--before 0.3.6]
+    python tools/showcase_data.py --exe target/release/inkvec --retrace [--before 0.3.6]
 
 Every case is rendered from its source SVG onto white, square, with a 4% margin, at
 `--size` pixels (1024 by default: a logo's fine detail -- an ear tip, a serif -- is a few
@@ -25,6 +26,17 @@ Inkvec is traced afresh on every run with `--exe`. The other engines have not ch
 their traces are made once and kept in `--work`, under a folder named for the size, so a
 trace at one size is never mistaken for another; later runs only re-trace Inkvec.
 
+`--retrace` needs none of that: no dataset, no other engine, no run folder. Every case file
+holds the very pixels its engines traced, so Inkvec is traced again from those and scored
+against them, and the other engines' rows stay. What cannot be had that way is left out
+rather than carried over: Inkvec's seconds (another machine's would not compare with the
+other engines'), and DISTS and DINO where their models are not installed. The pages show a
+column only when every engine in the table has it.
+
+`--before NAME` keeps what the files hold now as the release NAME, to compare the new traces
+with: its drawings in the gallery, its rows in the tables. Without it, the release kept last
+time stays.
+
 Writes `web/showcase.json` (the summaries and each case's metrics and thumbnail) and
 `web/showcase/<key>.json` (a case's raster, lossless WebP, and the shown engines' SVGs,
 fetched only when the case is opened). The Space's presentation page and the Studio's
@@ -38,6 +50,7 @@ import base64
 import hashlib
 import io
 import json
+import math
 import os
 import re
 import statistics
@@ -100,6 +113,46 @@ EXTRA_PER_FAMILY = 3
 CASE_KEYS = ["de1024", "dists", "dino", "coordinates", "geometry_ratio", "paths", "bytes", "seconds", "gradients"]
 
 
+class Before:
+    """The release the new traces are compared with: its name, and per case key its metrics
+    and its drawing, read from the files this run is about to replace."""
+
+    def __init__(self, name: str | None):
+        self.rows: dict[str, dict] = {}
+        self.svgs: dict[str, str] = {}
+        self.summary: dict[str, dict] = {}
+        self.id = self.name = ""
+        if not (WEB / "showcase.json").exists():
+            return
+        old = json.loads((WEB / "showcase.json").read_text(encoding="utf-8"))
+        kept = next((e for e in old["gallery_engines"] if e.startswith("inkvec-")), None)
+        source = "inkvec" if name else kept
+        if source is None:
+            return
+        self.id = f"inkvec-{name}" if name else source
+        self.name = f"Inkvec {self.id.removeprefix('inkvec-')} (the release before)"
+        for block_name, b in (("bench", old), ("brands", old["brands"]), ("corpus", old["corpus"])):
+            row = next(e for e in b["engines"] if e["id"] == source)
+            self.summary[block_name] = {**row, "id": self.id, "name": self.name}
+        for c in (c for s in old["sets"] for c in s["cases"]):
+            body = json.loads((WEB / "showcase" / f"{c['key']}.json").read_text(encoding="utf-8"))
+            self.rows[c["key"]] = c["m"][source]
+            self.svgs[c["key"]] = body["svg"][source]
+
+    def add_to(self, body: dict, entry: dict) -> None:
+        """Put the release's drawing and metrics beside the others of one case."""
+        if entry["key"] in self.rows:
+            body["svg"][self.id] = self.svgs[entry["key"]]
+            entry["m"][self.id] = self.rows[entry["key"]]
+
+    def beside(self, engines: list[dict], name: str) -> list[dict]:
+        """A table's rows with the release's after Inkvec's own."""
+        return [engines[0], self.summary[name], *engines[1:]] if name in self.summary else engines
+
+    def shown(self) -> list[str]:
+        return ["inkvec", *([self.id] if self.id else []), *(e for e in SHOWN_ENGINES if e != "inkvec")]
+
+
 def sha(p: Path) -> str:
     return hashlib.sha256(p.read_bytes()).hexdigest()
 
@@ -155,11 +208,16 @@ class Scorer:
         row.update(
             de1024=float(de.mean()),
             ssim1024=float(c.structural_similarity(ref, pred, data_range=1.0, channel_axis=2)),
-            dists=float(c.mraster.dists_distance(ref, pred)),
-            dino=float(c.mdino.dino_score(ref, pred, backbone=self.backbone)),
+            dists=number(c.mraster.dists_distance(ref, pred)),
+            dino=number(c.mdino.dino_score(ref, pred, backbone=self.backbone)),
             geometry_ratio=row["geometry_params"] / max(gt["geometry_params"], 1),
         )
         return row
+
+
+def number(v: float) -> float | None:
+    """A score, or `None` where its model is not installed (it comes back as NaN)."""
+    return None if math.isnan(v) else float(v)
 
 
 def summarise(rows: list[dict], engine: str) -> dict | None:
@@ -167,17 +225,23 @@ def summarise(rows: list[dict], engine: str) -> dict | None:
     if not ok:
         return None
     col = lambda k: [r[k] for r in ok if r.get(k) is not None]  # noqa: E731
+
+    def over(of, k: str) -> float | None:
+        v = col(k)
+        return of(v) if v else None
+
+    mean, median = statistics.mean, statistics.median
     return {
         "n": len(ok),
-        "de_mean": statistics.mean(col("de1024")),
-        "de_median": statistics.median(col("de1024")),
-        "dists": statistics.mean(col("dists")),
-        "dino": statistics.mean(col("dino")),
-        "geometry_mean": statistics.mean(col("geometry_ratio")),
-        "geometry_median": statistics.median(col("geometry_ratio")),
-        "coordinates": statistics.mean(col("coordinates")),
-        "seconds_median": statistics.median(col("seconds")),
-        "seconds_mean": statistics.mean(col("seconds")),
+        "de_mean": over(mean, "de1024"),
+        "de_median": over(median, "de1024"),
+        "dists": over(mean, "dists"),
+        "dino": over(mean, "dino"),
+        "geometry_mean": over(mean, "geometry_ratio"),
+        "geometry_median": over(median, "geometry_ratio"),
+        "coordinates": over(mean, "coordinates"),
+        "seconds_median": over(median, "seconds"),
+        "seconds_mean": over(mean, "seconds"),
     }
 
 
@@ -191,9 +255,8 @@ def wins_of(rows: list[dict]) -> dict[str, int]:
     return wins
 
 
-def case_file(key: str, input_png: Path, svgs: dict[str, Path]) -> None:
+def case_file(key: str, body: dict) -> None:
     (WEB / "showcase").mkdir(exist_ok=True)
-    body = {"input": data_url(input_png), "svg": {e: p.read_text(encoding="utf-8") for e, p in svgs.items() if e in SHOWN_ENGINES}}
     (WEB / "showcase" / f"{key}.json").write_text(json.dumps(body, separators=(",", ":")), encoding="utf-8", newline="\n")
 
 
@@ -226,7 +289,7 @@ def benchmark_cases(run: Path) -> list[tuple[str, str, str, Path]]:
     return [(k, *label_of(k), run / "cases" / k / "original.svg") for k in order]
 
 
-def traced_set(s: Scorer, cases: list[tuple[str, str, str, Path]], work: Path, name: str, size: int) -> tuple[list[dict], list[dict]]:
+def traced_set(s: Scorer, cases: list[tuple[str, str, str, Path]], work: Path, name: str, size: int, before: Before) -> tuple[list[dict], list[dict]]:
     """One set: each case rendered at `size`, the competitors traced once and kept in
     `work/<size>px/<set>/`, Inkvec always afresh, everything scored at 1024."""
     c = s.c
@@ -260,8 +323,14 @@ def traced_set(s: Scorer, cases: list[tuple[str, str, str, Path]], work: Path, n
             print(f"  {name} {key}: SKIPPED ({e!r})"[:300], flush=True)
             continue
         rows.extend(by.values())
-        case_file(key, out / "input.png", {e: out / f"{e}.svg" for e in GALLERY_ENGINES})
-        gallery.append(case_entry(key, label, what, gt, out / "input.png", by))
+        entry = case_entry(key, label, what, gt, out / "input.png", by)
+        body = {
+            "input": data_url(out / "input.png"),
+            "svg": {e: (out / f"{e}.svg").read_text(encoding="utf-8") for e in SHOWN_ENGINES},
+        }
+        before.add_to(body, entry)
+        case_file(key, body)
+        gallery.append(entry)
         print(f"  {name} {key}: " + ", ".join(f"{e} {by[e]['de1024']:.3f}" for e in GALLERY_ENGINES), flush=True)
     return rows, gallery
 
@@ -327,12 +396,61 @@ def corpus_cases(exclude: set[str]) -> list[tuple[str, str, str, Path]]:
     return out
 
 
-def block(rows: list[dict], n: int) -> dict:
-    return {
-        "cases": n,
-        "engines": [{"id": e, "name": nm, **summarise(rows, e)} for e, nm in ENGINES if summarise(rows, e)],
-        "best_de_wins": wins_of(rows),
-    }
+def retrace(s: Scorer, before: Before, work: Path) -> dict:
+    """Inkvec's own part of the files traced and scored again, from the rasters in them."""
+    from PIL import Image
+
+    data = json.loads((WEB / "showcase.json").read_text(encoding="utf-8"))
+    if data["size"] != 1024:
+        raise SystemExit("--retrace scores against the traced raster, which must be the 1024 px one")
+    work.mkdir(parents=True, exist_ok=True)
+    png, svg = work / "input.png", work / "inkvec.svg"
+    for which in data["sets"]:
+        rows = []
+        for case in which["cases"]:
+            path = WEB / "showcase" / f"{case['key']}.json"
+            body = json.loads(path.read_text(encoding="utf-8"))
+            Image.open(io.BytesIO(base64.b64decode(body["input"].split(",", 1)[1]))).convert("RGB").save(png)
+            row = s.trace_and_score("inkvec", png, svg, s.ref(png), case["artist"])
+            row["seconds"] = None
+            body["svg"] = {"inkvec": svg.read_text(encoding="utf-8"), **{e: body["svg"][e] for e in SHOWN_ENGINES[1:]}}
+            case["m"] = {"inkvec": {k: row.get(k) for k in CASE_KEYS}, **{e: case["m"][e] for e in GALLERY_ENGINES[1:]}}
+            before.add_to(body, case)
+            case_file(case["key"], body)
+            rows += [{"key": case["key"], "engine": e, **case["m"][e]} for e in GALLERY_ENGINES]
+            print(f"  {which['id']} {case['key']}: {row['de1024']:.3f}", flush=True)
+        table = data if which["id"] == "bench" else data[which["id"]]
+        theirs = [e for e in table["engines"] if not e["id"].startswith("inkvec")]
+        table["engines"] = before.beside([{"id": "inkvec", "name": "Inkvec", **summarise(rows, "inkvec")}, *theirs], which["id"])
+        table["best_de_wins"] = wins_of(rows)
+    return data
+
+
+def stamp(data: dict, exe: Path, before: Before) -> dict:
+    """What was traced, with what and when."""
+    git = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=ROOT, capture_output=True, text=True).stdout.strip()
+    data.update(traced=time.strftime("%Y-%m-%d"), inkvec={"git": git, "sha256": sha(exe)}, gallery_engines=before.shown())
+    return data
+
+
+def block(rows: list[dict], n: int, name: str, before: Before) -> dict:
+    engines = [{"id": e, "name": nm, **summarise(rows, e)} for e, nm in ENGINES if summarise(rows, e)]
+    return {"cases": n, "engines": before.beside(engines, name), "best_de_wins": wins_of(rows)}
+
+
+def write(out: dict) -> None:
+    """`web/showcase.json`, and what it says in short."""
+    (WEB / "showcase.json").write_text(json.dumps(out, separators=(",", ":")), encoding="utf-8", newline="\n")
+    cases = list((WEB / "showcase").glob("*.json"))
+    print(f"wrote web/showcase.json ({(WEB / 'showcase.json').stat().st_size / 1024:.0f} KB) and "
+          f"{len(cases)} case files ({sum(p.stat().st_size for p in cases) / 1024:.0f} KB)")
+    show = lambda v, form: "-" if v is None else format(v, form)  # noqa: E731
+    for title, b in (("benchmark", out), ("brands", out["brands"]), ("corpus", out["corpus"])):
+        print(f"{title}: {b['cases']} cases, best dE00 {b['best_de_wins']}")
+        for e in b["engines"]:
+            print(f"  {e['id']:22s} mean {e['de_mean']:.3f} median {e['de_median']:.3f} DISTS {show(e['dists'], '.4f')} "
+                  f"DINO {show(e['dino'], '.4f')} geometry {e['geometry_mean']:.2f}x {e['coordinates']:.0f} coords "
+                  f"{show(e['seconds_median'], '.2f')} s")
 
 
 def main() -> int:
@@ -343,40 +461,40 @@ def main() -> int:
     ap.add_argument("--work", type=Path, default=ROOT / "out" / "showcase")
     ap.add_argument("--vendor", type=Path, default=ROOT / "tools" / "vendor", help="where vtracer 1.0 and Trazor are")
     ap.add_argument("--size", type=int, default=1024, help="the raster every engine traces, in pixels (square)")
+    ap.add_argument("--retrace", action="store_true", help="trace only Inkvec again, from the rasters in the case files")
+    ap.add_argument("--before", metavar="NAME", help="keep the current traces as the release NAME, to compare with")
     a = ap.parse_args()
     exe = a.exe.resolve()
     s = Scorer(exe, a.vendor if a.vendor.exists() else None)
+    before = Before(a.before)
+    if a.retrace:
+        write(stamp(retrace(s, before, a.work / "retrace"), exe, before))
+        return 0
     manifest = json.loads((a.run / "manifest.json").read_text(encoding="utf-8"))
     for old in (WEB / "showcase").glob("*.json") if (WEB / "showcase").exists() else []:
         old.unlink()
 
     print(f"benchmark cases at {a.size} px:", flush=True)
     bench = benchmark_cases(a.run)
-    bench_rows, bench_gallery = traced_set(s, bench, a.work, "bench", a.size)
+    bench_rows, bench_gallery = traced_set(s, bench, a.work, "bench", a.size, before)
     run_rows = json.loads((a.run / "results.json").read_text(encoding="utf-8"))
     bench_names = {r["name"] for r in run_rows if r["family"] == "brands"}
     print("brand logos:", flush=True)
-    brand_rows, brand_gallery = traced_set(s, brand_cases(a.brands, bench_names), a.work, "brands", a.size)
+    brand_rows, brand_gallery = traced_set(s, brand_cases(a.brands, bench_names), a.work, "brands", a.size, before)
     print("more icons and emoji:", flush=True)
-    corpus_rows, corpus_gallery = traced_set(s, corpus_cases({k for k, *_ in bench}), a.work, "corpus", a.size)
+    corpus_rows, corpus_gallery = traced_set(s, corpus_cases({k for k, *_ in bench}), a.work, "corpus", a.size, before)
 
-    git = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=ROOT, capture_output=True, text=True).stdout.strip()
     date = "-".join(a.run.name.rsplit("-", 3)[-3:])
     out = {
-        "traced": time.strftime("%Y-%m-%d"),
-        "inkvec": {"git": git, "sha256": sha(exe)},
         "run": a.run.name,
         "date": date,
         "seed": manifest.get("seed"),
         "pick_seed": PICK_SEED,
         "size": a.size,
-        "cases": len(bench_gallery),
         "families": sorted({r["family"] for r in run_rows}),
-        "gallery_engines": SHOWN_ENGINES,
-        "engines": [{"id": e, "name": n, **summarise(bench_rows, e)} for e, n in ENGINES if summarise(bench_rows, e)],
-        "best_de_wins": wins_of(bench_rows),
-        "brands": block(brand_rows, len(brand_gallery)),
-        "corpus": block(corpus_rows, len(corpus_gallery)),
+        **block(bench_rows, len(bench_gallery), "bench", before),
+        "brands": block(brand_rows, len(brand_gallery), "brands", before),
+        "corpus": block(corpus_rows, len(corpus_gallery), "corpus", before),
         "trademark_notice": "All third-party trademarks, logos, and brand names are property of their respective owners, used solely for nominative benchmarking demonstration.",
         "sets": [
             {"id": "brands", "label": "Brand logos", "cases": brand_gallery},
@@ -384,17 +502,7 @@ def main() -> int:
             {"id": "corpus", "label": "More icons and emoji", "cases": corpus_gallery},
         ],
     }
-    (WEB / "showcase.json").write_text(json.dumps(out, separators=(",", ":")), encoding="utf-8", newline="\n")
-    per_case = sum(p.stat().st_size for p in (WEB / "showcase").glob("*.json"))
-    print(f"wrote web/showcase.json ({(WEB / 'showcase.json').stat().st_size / 1024:.0f} KB) and "
-          f"{len(list((WEB / 'showcase').glob('*.json')))} case files ({per_case / 1024:.0f} KB)")
-    for title, b in (("benchmark", out), ("brands", out["brands"]), ("corpus", out["corpus"])):
-        print(f"{title}: {b['cases']} cases, best dE00 {b['best_de_wins']}")
-        for e in b["engines"]:
-            if "de_mean" in e:
-                print(f"  {e['id']:22s} mean {e['de_mean']:.3f} median {e['de_median']:.3f} DISTS {e['dists']:.4f} "
-                      f"DINO {e['dino']:.4f} geometry {e['geometry_mean']:.2f}x {e['coordinates']:.0f} coords "
-                      f"{e['seconds_median']:.2f} s")
+    write(stamp(out, exe, before))
     return 0
 
 

@@ -65,8 +65,8 @@ mark-assets.zip           all of the above, plus README.txt
 <p><strong>Show in folder</strong> on the note that appears opens the folder.</p>
 <h2 id="5-put-the-favicon-on-a-site">5. Put the favicon on a site</h2>
 <p>Copy <code>favicon.ico</code> and <code>mark.min.svg</code> to the root of the site, and add to the page's <code>&lt;head&gt;</code>:</p>
-<div class="codehilite"><pre><span></span><span class="p">&lt;</span><span class="nt">link</span> <span class="na">rel</span><span class="o">=</span><span class="s">"icon"</span> <span class="na">href</span><span class="o">=</span><span class="s">"/favicon.ico"</span> <span class="na">sizes</span><span class="o">=</span><span class="s">"any"</span><span class="p">&gt;</span>
-<span class="p">&lt;</span><span class="nt">link</span> <span class="na">rel</span><span class="o">=</span><span class="s">"icon"</span> <span class="na">href</span><span class="o">=</span><span class="s">"/mark.min.svg"</span> <span class="na">type</span><span class="o">=</span><span class="s">"image/svg+xml"</span><span class="p">&gt;</span>
+<div class="codehilite"><pre><span></span><span class="p">&lt;</span><span class="nt">link</span> <span class="na">rel</span><span class="o">=</span><span class="s">&quot;icon&quot;</span> <span class="na">href</span><span class="o">=</span><span class="s">&quot;/favicon.ico&quot;</span> <span class="na">sizes</span><span class="o">=</span><span class="s">&quot;any&quot;</span><span class="p">&gt;</span>
+<span class="p">&lt;</span><span class="nt">link</span> <span class="na">rel</span><span class="o">=</span><span class="s">&quot;icon&quot;</span> <span class="na">href</span><span class="o">=</span><span class="s">&quot;/mark.min.svg&quot;</span> <span class="na">type</span><span class="o">=</span><span class="s">&quot;image/svg+xml&quot;</span><span class="p">&gt;</span>
 </pre></div>
 
 <p>Browsers that read SVG favicons use the SVG, sharp at every size; the rest use the ICO.</p>
@@ -76,9 +76,9 @@ traced from, at what size, the measured colour difference and coordinate count, 
 is, and, if the trace could not recover something (lettering as outlines, JPEG colours), that too.
 <code>palette.json</code> lists each colour's hex value and how much of the drawing it covers, in order:</p>
 <div class="codehilite"><pre><span></span><span class="p">{</span>
-<span class="w">  </span><span class="nt">"generator"</span><span class="p">:</span><span class="w"> </span><span class="s2">"..."</span><span class="p">,</span>
-<span class="w">  </span><span class="nt">"inks"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span>
-<span class="w">    </span><span class="p">{</span><span class="w"> </span><span class="nt">"hex"</span><span class="p">:</span><span class="w"> </span><span class="s2">"#14453f"</span><span class="p">,</span><span class="w"> </span><span class="nt">"traced"</span><span class="p">:</span><span class="w"> </span><span class="s2">"#14453f"</span><span class="p">,</span><span class="w"> </span><span class="nt">"share"</span><span class="p">:</span><span class="w"> </span><span class="mf">0.56</span><span class="w"> </span><span class="p">}</span>
+<span class="w">  </span><span class="nt">&quot;generator&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;...&quot;</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">&quot;inks&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[</span>
+<span class="w">    </span><span class="p">{</span><span class="w"> </span><span class="nt">&quot;hex&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;#14453f&quot;</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;traced&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;#14453f&quot;</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;share&quot;</span><span class="p">:</span><span class="w"> </span><span class="mf">0.56</span><span class="w"> </span><span class="p">}</span>
 <span class="w">  </span><span class="p">]</span>
 <span class="p">}</span>
 </pre></div>

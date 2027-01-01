@@ -147,7 +147,7 @@ function settings(store: Store, act: ScreenActions): HTMLElement {
           ),
           row(
             "When an image is opened",
-            "Auto always starts tracing at once. Ask shows a small card offering the Custom wizard beside it; Custom opens the wizard straight away.",
+            "Auto always starts tracing at once. Ask offers the Custom wizard in a line under the drawing; Custom opens the wizard straight away.",
             select(
               [
                 ["ask", "Ask"],

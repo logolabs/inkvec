@@ -343,6 +343,7 @@ kbd {
   font-weight: 600;
   letter-spacing: -0.01em;
   padding-right: 4px;
+  white-space: nowrap;
 }
 .brand > svg {
   color: var(--accent);
@@ -359,6 +360,10 @@ kbd {
   border-radius: var(--radius-sm);
   font-size: var(--t-chrome);
   max-width: 340px;
+  min-width: 0;
+}
+.filechip .muted {
+  flex: none;
 }
 .filechip .name {
   overflow: hidden;
@@ -560,6 +565,10 @@ kbd {
   border: 1px solid;
   pointer-events: none;
 }
+.chip.result {
+  top: 46px;
+  right: 20px;
+}
 .chip i {
   width: 6px;
   height: 6px;
@@ -661,6 +670,90 @@ kbd {
   --stage: #1a1816;
   --checker-a: #26231f;
   --checker-b: #211f1c;
+}
+
+/* The loupe (components/loupe.ts): the same spot of both drawings under the pointer, the
+   source's pixels in the left half of the lens and the vector in the right. */
+.loupe {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 5;
+  width: 208px;
+  height: 208px;
+  border-radius: 50%;
+  overflow: hidden;
+  pointer-events: none;
+  background: var(--stage);
+  box-shadow: 0 0 0 1.5px var(--accent), 0 0 0 5px color-mix(in srgb, var(--stage) 55%, transparent), var(--shadow-lg);
+}
+.loupe .half {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+}
+.loupe .half.pixels {
+  clip-path: inset(0 50% 0 0);
+}
+.loupe .half.vector {
+  clip-path: inset(0 0 0 50%);
+}
+.loupe .half > * {
+  position: absolute;
+  max-width: none;
+  overflow: visible;
+}
+.loupe .half > img {
+  image-rendering: pixelated;
+}
+.loupe .seam {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: calc(50% - 0.5px);
+  width: 1px;
+  background: color-mix(in srgb, var(--ink) 55%, transparent);
+}
+
+/* An image's first drawing arrives behind a bright line, once (viewer.ts `reveal`). The
+   line and the drawing's edge move over the pane together, so they stay in step at any zoom
+   and for any size of drawing. */
+@media (prefers-reduced-motion: no-preference) {
+  .pane.vector.reveal {
+    animation: reveal 900ms cubic-bezier(0.65, 0, 0.2, 1) both;
+  }
+  .pane.vector.reveal::after {
+    content: "";
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: 90px;
+    margin-left: -90px;
+    border-right: 2px solid var(--accent);
+    background: linear-gradient(90deg, transparent, var(--accent-soft));
+    pointer-events: none;
+    animation: revealline 900ms cubic-bezier(0.65, 0, 0.2, 1) both;
+  }
+}
+@keyframes reveal {
+  from {
+    clip-path: inset(0 100% 0 0);
+  }
+  to {
+    clip-path: inset(0 0 0 0);
+  }
+}
+@keyframes revealline {
+  from {
+    left: 0;
+  }
+  98% {
+    opacity: 1;
+  }
+  to {
+    left: 100%;
+    opacity: 0;
+  }
 }
 
 /* Overlays are drawn into one SVG that shares the artwork's transform, so a
@@ -1091,58 +1184,40 @@ kbd {
 
 /* ---------------------------------------------------- the rail's two halves ---- */
 
-/* The denoiser and editable structure: big, and on screen whichever half is showing. */
+/* The engine, the denoiser and editable structure: a row each, on screen whichever half is
+   showing. */
 .railmodes {
   flex: none;
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 10px var(--rail-pad) 0;
-}
-.railmodes-row {
-  display: grid;
-  grid-template-columns: 1.75fr 1fr;
-  gap: 8px;
-}
-.mode.mode-engine {
-  background: var(--paper);
-  border-color: var(--rule);
+  gap: 6px;
+  padding: 12px var(--rail-pad);
+  border-bottom: 1px solid var(--rule2);
 }
 .mode {
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 10px 11px 11px;
-  border: 1px solid var(--rule2);
-  border-radius: var(--radius-lg);
-  background: var(--card);
-}
-.modehead {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 8px;
-  min-height: 16px;
+  display: grid;
+  grid-template-columns: 74px minmax(0, 1fr);
+  align-items: center;
+  min-height: 32px;
 }
 .modetitle {
   font-size: 12.5px;
-  font-weight: 600;
-  color: var(--ink);
+  font-weight: 500;
+  color: var(--dim);
 }
-.modestate {
-  font-size: 10.5px;
-  color: var(--muted);
-  white-space: nowrap;
+.mode > .switch {
+  justify-self: start;
+}
+.mode > .fetchnote {
+  grid-column: 2;
 }
 .seg.big {
   display: flex;
   width: 100%;
-  padding: 3px;
 }
 .seg.big > button {
   flex: 1;
-  padding: 7px 0;
+  padding: 5px 0;
   font-size: 12.5px;
   text-align: center;
 }
@@ -1150,48 +1225,6 @@ kbd {
   background: var(--accent);
   color: var(--accent-ink);
   font-weight: 600;
-}
-.bigswitch {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  height: 34px;
-  padding: 0 4px;
-  border: 1px solid var(--rule2);
-  border-radius: 999px;
-  background: var(--paper);
-  color: var(--dim);
-  font-size: 12.5px;
-  font-weight: 600;
-  transition: background var(--d-micro), border-color var(--d-micro), color var(--d-micro);
-}
-.bigswitch .knob {
-  flex: none;
-  width: 24px;
-  height: 24px;
-  border-radius: 50%;
-  background: var(--highlight);
-  transition: background var(--d-micro);
-}
-.bigswitch .state {
-  flex: 1;
-  text-align: center;
-  padding-right: 4px;
-}
-.bigswitch[aria-checked="true"] {
-  background: var(--accent);
-  border-color: var(--accent);
-  color: var(--accent-ink);
-}
-.bigswitch[aria-checked="true"] {
-  flex-direction: row-reverse;
-}
-.bigswitch[aria-checked="true"] .knob {
-  background: var(--accent-ink);
-}
-.bigswitch[aria-checked="true"] .state {
-  padding-right: 0;
-  padding-left: 4px;
 }
 
 /* The tab strip: its own recessed bar, a rule under it, an underline on the tab that is
@@ -1259,14 +1292,10 @@ kbd {
 .railseg > button[aria-selected="true"] .tabnote {
   color: var(--accent-text);
 }
-.tabcaption {
-  margin: 0;
-  padding: 7px var(--rail-pad) 9px;
-  background: var(--paper);
-  font-size: 11.5px;
-  color: var(--muted);
+/* The Result half opens with this same number, large. */
+.railseg > button[aria-selected="true"] .tabnote[data-note="result"] {
+  display: none;
 }
-
 .presetblock {
   display: flex;
   flex-direction: column;
@@ -1322,13 +1351,6 @@ kbd {
   vertical-align: 1px;
 }
 
-.emptycard p {
-  margin: 0;
-  font-size: var(--t-chrome);
-  line-height: 1.55;
-  color: var(--dim);
-}
-
 /* Editability: three ratios, each a bar with a tick where hand-drawn files sit. */
 .structure .srow {
   display: grid;
@@ -1379,7 +1401,6 @@ kbd {
 .readout {
   display: flex;
   flex-direction: column;
-  min-height: 54px;
   background: var(--rule2);
   border: 1px solid var(--rule2);
   border-radius: var(--radius);
@@ -1465,12 +1486,14 @@ kbd {
 .readout.idle {
   display: flex;
   align-items: center;
+  flex-direction: row;
   gap: 8px;
+  min-height: 34px;
   padding: 0 12px;
   background: var(--paper);
   font-size: var(--t-chrome);
 }
-.readout .stage {
+.readout .running {
   flex: 1;
   min-width: 0;
   overflow: hidden;
@@ -1508,7 +1531,15 @@ kbd {
   display: flex;
   flex-direction: column;
   gap: 2px;
-  padding-bottom: 4px;
+  padding-bottom: 2px;
+}
+.headline .verdict {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.headline .of .muted {
+  font-size: 11px;
 }
 
 /* The meter. A marked threshold does more than any adjective. */
@@ -2074,9 +2105,106 @@ body.dragging-ink [data-drop="list"] {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 34px;
-  background: var(--stage);
+  gap: 30px;
+  background:
+    radial-gradient(60% 50% at 50% 0%, var(--accent-subtle), transparent),
+    var(--stage);
   padding: 24px;
+  overflow-y: auto;
+}
+/* The welcome has the window to itself: a toolbar and a rail for a drawing that is not
+   there are a screenful of controls that do nothing. */
+.body:has(> .stage .firstrun) > .rail,
+.stage:has(.firstrun) > .viewertools,
+.viewertools[hidden] {
+  display: none;
+}
+.welcome {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  text-align: center;
+}
+.welcome h2 {
+  margin: 0;
+  font-family: var(--font-display);
+  font-weight: 500;
+  font-size: clamp(28px, 3.4vw, 44px);
+  line-height: 1.1;
+  letter-spacing: -0.02em;
+  text-wrap: balance;
+}
+.welcome p {
+  margin: 0;
+  max-width: 52ch;
+  font-size: 14.5px;
+  line-height: 1.55;
+  color: var(--dim);
+  text-wrap: balance;
+}
+.openers {
+  width: min(860px, 100%);
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+  gap: 16px;
+}
+.openers .drop {
+  width: auto;
+}
+/* The small icon at its own size, and what Inkvec made of it: a real one of each. */
+.demo {
+  position: relative;
+  display: block;
+  min-height: 250px;
+  overflow: hidden;
+  border: 1px solid var(--rule2);
+  border-radius: var(--radius-xl);
+  background-color: var(--card);
+  background-image: repeating-conic-gradient(var(--checker-a) 0% 25%, var(--checker-b) 0% 50%);
+  background-size: 16px 16px;
+  cursor: ew-resize;
+  --at: 50%;
+}
+.demo img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  padding: 22px;
+  box-sizing: border-box;
+}
+.demo .pixels {
+  image-rendering: pixelated;
+  clip-path: inset(0 calc(100% - var(--at)) 0 0);
+}
+.demo .vector {
+  clip-path: inset(0 0 0 var(--at));
+}
+.demo i {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: var(--at);
+  width: 2px;
+  margin-left: -1px;
+  background: var(--accent);
+}
+.demo span {
+  position: absolute;
+  bottom: 9px;
+  font-size: 11px;
+  color: var(--dim);
+  padding: 2px 8px;
+  border-radius: var(--radius-full);
+  background: color-mix(in srgb, var(--card) 88%, transparent);
+}
+.demo span.l {
+  left: 9px;
+}
+.demo span.r {
+  right: 9px;
 }
 /* A file that did not open, over the empty state (views/workspace.ts `firstFailure`): the
    drop zone and the samples stay under it to carry on from. */
@@ -3018,103 +3146,39 @@ body.dragging-ink [data-drop="list"] {
 
 /* ------------------------------------------------------------ the wizard ---- */
 
-/* The chooser: a small card over the foot of the stage, never a modal. The stage behind
-   it keeps panning and zooming; ignoring the card is Auto. */
+/* The chooser: one line over the foot of the stage, under the drawing rather than on it.
+   The stage behind it keeps panning and zooming; ignoring it is Auto. */
 .chooser {
   position: absolute;
   left: 50%;
-  bottom: 16px;
+  bottom: 12px;
   transform: translateX(-50%);
   z-index: 8;
-  width: min(560px, calc(100% - 32px));
-  max-height: calc(100% - 70px);
-  overflow-y: auto;
   display: flex;
-  flex-direction: column;
-  gap: 9px;
-  padding: 10px 12px 11px;
-  background: var(--card);
+  align-items: center;
+  gap: 8px;
+  max-width: calc(100% - 24px);
+  padding: 4px 4px 4px 14px;
+  background: color-mix(in srgb, var(--card) 94%, transparent);
   border: 1px solid var(--highlight);
-  border-radius: var(--radius-xl);
-  box-shadow: var(--shadow-lg);
+  border-radius: var(--radius-full);
+  box-shadow: var(--shadow);
+  font-size: var(--t-chrome);
+  white-space: nowrap;
   animation: rise var(--d-fast) var(--ease-out-expo);
 }
-.choosehead {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  min-width: 0;
-}
-.choosehead .eyebrow {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.chooseintro {
-  font-size: var(--t-label);
-  line-height: 1.5;
-  color: var(--dim);
-  padding: 7px 10px;
-  border-radius: var(--radius);
-  background: var(--accent-subtle);
-  border: 1px solid var(--accent-soft);
-}
-.choices {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-.choice {
-  display: grid;
-  grid-template-columns: 92px 1fr auto;
-  align-items: center;
-  gap: 12px;
-  padding: 8px 8px 8px 12px;
-  border: 1px solid var(--rule2);
-  border-radius: var(--radius-lg);
-  background: var(--paper);
-  min-width: 0;
-}
-.choice .btn {
-  min-width: 104px;
-}
-.choicename {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  font-family: var(--font-display);
-  font-size: 17px;
-  letter-spacing: -0.02em;
-  color: var(--ink);
-}
-.choicename svg {
+.chooser > svg {
+  flex: none;
   color: var(--accent-text);
 }
 .choicebody {
-  font-size: var(--t-chrome);
-  line-height: 1.5;
-  color: var(--faint);
+  color: var(--dim);
 }
-.choosenews {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding-top: 9px;
-  border-top: 1px solid var(--rule2);
+.chooser .btn {
+  border-radius: var(--radius-full);
 }
-.remember {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  font-size: var(--t-label);
-  color: var(--faint);
-  cursor: pointer;
-  align-self: flex-start;
-}
-.remember input {
-  accent-color: var(--accent);
-  margin: 0;
+.chooser .btn:not(.icon) {
+  margin-left: 6px;
 }
 
 /* "Auto chose": what the automatic trace noticed, with the alternatives a click away. */
@@ -3130,6 +3194,7 @@ body.dragging-ink [data-drop="list"] {
 }
 .autorow {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 10px;
   justify-content: space-between;
@@ -3142,6 +3207,7 @@ body.dragging-ink [data-drop="list"] {
   display: flex;
   flex-direction: column;
   gap: 2px;
+  flex: 1 1 200px;
   min-width: 0;
 }
 .autotitle {
@@ -3158,6 +3224,7 @@ body.dragging-ink [data-drop="list"] {
 }
 .autorow .btn {
   flex: none;
+  border-color: var(--rule-strong, var(--highlight));
 }
 .autotaken {
   font-size: var(--t-label);
@@ -3970,7 +4037,7 @@ html.framed:not(.fullscreen) #app {
   right: 12px;
   bottom: 12px;
   z-index: 6;
-  width: min(360px, calc(100% - 24px));
+  width: min(300px, calc(100% - 24px));
   display: flex;
   flex-direction: column;
   background: var(--card);
@@ -3982,6 +4049,10 @@ html.framed:not(.fullscreen) #app {
   font-variant-numeric: tabular-nums;
   color: var(--dim);
   overflow: hidden;
+}
+/* Folded, it is a label the size of its words: a corner of the stage, not a bar across it. */
+.activity:not(.open) {
+  width: auto;
 }
 .activity[hidden] {
   display: none;
@@ -4057,7 +4128,7 @@ html.framed:not(.fullscreen) #app {
      2026-10-02).
    - Short (landscape phones, at most 500 px tall): the columns stay, and everything that is
      not the drawing gets thinner: one app bar row, one toolbar row, the engine log folded,
-     the chooser card reduced to its buttons, and the rail one scroll with Export pinned.
+     and the rail one scroll with Export pinned.
 
    WCAG 2.2 SC 1.4.10 (Reflow) exempts editors whose toolbars must stay in view, so this is
    about making the app usable on a phone, not about 320 px reflow. The same media query is
@@ -4122,41 +4193,8 @@ html.framed:not(.fullscreen) #app {
     display: none;
   }
 
-  /* The chooser card: Keep Auto, Customise and its close, in one row at the foot of the
-     stage; nothing else over the drawing. What Auto chose is in the rail's Result half, and
-     the remember switch in Settings. */
-  .chooser {
-    flex-direction: row;
-    align-items: center;
-    bottom: 8px;
-    width: auto;
-    max-width: calc(100% - 16px);
-    padding: 6px;
-    gap: 6px;
-  }
-  .choosehead {
-    order: 2;
-  }
-  .choosehead .eyebrow,
-  .chooseintro,
-  .choicename,
-  .choicebody,
-  .choosenews,
-  .remember {
-    display: none;
-  }
-  .choices {
-    flex-direction: row;
-  }
-  .choice {
-    display: contents;
-  }
-  .choice .btn {
-    min-width: 0;
-  }
-
   /* The engine log, folded by default here (components/activity.ts), sits small in the
-     corner, and steps aside while the chooser card is up; opened, it takes at most a third
+     corner, and steps aside while the chooser is up; opened, it takes at most a third
      of the stage. */
   .activity {
     width: min(300px, calc(100% - 16px));
@@ -4248,12 +4286,32 @@ html.framed:not(.fullscreen) #app {
 /* Narrow and tall enough for a column: a phone held upright. A narrow window that is also
    short (a small phone on its side, 667 x 375) keeps the two columns of the short layout. */
 @media (max-width: 760px) and (min-height: 501px) {
-  /* The app bar's buttons get a row of their own under the brand and the tabs. */
-  .appactions {
+  /* The brand and the buttons on the first row, the tabs on the second, as wide as the
+     screen. The file's name is not repeated: the drawing is right under it. */
+  .appbar .filechip {
+    display: none;
+  }
+  .appbar .apptabs {
     order: 3;
+    display: flex;
     flex: none;
     width: 100%;
-    margin-left: 0;
+    margin: 0;
+  }
+  .appbar .apptabs > button {
+    flex: 1;
+    padding-inline: 0;
+  }
+  /* The line about the automatic trace takes a strip of its own under the drawings, which
+     are too small here to share. The strip along the bottom already says "final". */
+  .stage:has(.chooser:not([hidden])) .panes {
+    margin-bottom: 52px;
+  }
+  .chooser {
+    bottom: calc(var(--h-status) + 8px);
+  }
+  .chip.result.final {
+    display: none;
   }
 
   /* One column, scrolling as a page. Only the root scrolls: a body with an overflow of its
@@ -4330,6 +4388,12 @@ html.framed:not(.fullscreen) #app {
   }
 
   /* The welcome, in one column. */
+  .openers {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .demo {
+    min-height: 190px;
+  }
   .firstrun {
     gap: 18px;
     padding: 16px;

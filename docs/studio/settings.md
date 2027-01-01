@@ -11,8 +11,8 @@ returns to where you were.
 - **Default output folder**: where the export sheet starts. Without one, Export asks each time.
 - **Theme**: *System* (follow the operating system), *Dark* or *Light*.
 - **When an image is opened**: what the app offers besides Auto's trace, which always starts at
-  once. *Ask* shows the choice card; *Auto only* shows nothing; *Custom wizard* opens the wizard
-  straight away. See [Getting started](getting-started.md#the-choice-card-keep-auto-or-customise).
+  once. *Ask* offers the Custom wizard in a line under the drawing; *Auto only* shows nothing; *Custom wizard* opens the wizard
+  straight away. See [Getting started](getting-started.md#keep-auto-or-customise).
 - **Language**: English only in this release.
 
 ## Performance

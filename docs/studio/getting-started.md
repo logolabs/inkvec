@@ -15,7 +15,7 @@ Any of these opens an image in the **Vectorize** tab:
   page with *Copy image*.
 - **Recent** in the app bar: the last eight files you opened.
 - **A sample** from the row under the drop area, on the empty stage: *Flat logo*, *Icon, 64 px*,
-  *Crest, filigree* and *Signature, B&W*.
+  *Worn-out JPEG*, *Crest, filigree* and *Signature, B&W*.
 - **Vectorize with Inkvec** in your file manager's right-click menu, once you have added it in
   [Settings](settings.md#advanced) (Windows and Linux). If the app is already open, the file opens
   in the window you have rather than a second copy.
@@ -59,38 +59,32 @@ larger than the draft size is first drawn by the Fast engine at the draft size, 
 second, and the full trace starts the moment that draft is on screen. The status strip says
 **Fast draft** until the full trace lands; see [Draft and full traces](viewer.md#draft-and-full-traces).
 
-## The choice card: Keep Auto or Customise
+## Keep Auto, or customise
 
-Over the stage, a small card appears while Auto traces.
+Under the drawing, one line says that Auto is tracing and then that it has.
 
-![The card that appears when an image opens, with Auto's result and the Custom option](../../studio/public/guide/img/chooser.webp)
+![A traced image, with the line offering the Custom wizard under it](../../studio/public/guide/img/chooser.webp)
 
-- **Auto** shows the trace's progress and, once it lands, its colour difference, coordinates
-  and file size. **Keep Auto** closes the card.
-- **Custom** opens the wizard (next section), which changes the settings a step at a time with
-  your result shown beside Auto's.
-- On a phone the card is only its two buttons, **Keep Auto** and **Customise…**, and its close,
-  so it covers as little of the drawing as it can. What Auto chose appears in the rail's Result
-  half once the card is closed.
-- **Auto chose** says what Auto used, and anything its own report suggests. There are at most
-  two suggestions, and each is a one-click preset change:
+- **Customise…** opens the wizard (next section), which changes the settings a step at a time
+  with your result shown beside Auto's.
+- **×** or <kbd>Esc</kbd> keeps Auto and closes the line. So does simply carrying on.
 
-  | Suggestion | When it appears | What **Try** does |
-  |---|---|---|
-  | Looks like a photo, a scan or a screenshot | The file is a JPEG or a lossy WebP, or its pixels are noisy | Switches to *Photo or scan*, which uses the denoiser |
-  | Two colours, black and white | Exactly two inks, one dark and one light, both neutral | Switches to *Black & white* |
-  | Drawn with strokes | The report found line work traced as outlines | Switches to *Line art* |
-  | A small flat mark | 256 px or smaller, no gradients, at most 16 colours | Switches to *Icon* |
+[Settings](settings.md#general), *When an image is opened*, has a switch to skip it: **Ask** (this
+line), **Auto only**, or **Custom wizard**.
 
-  If the palette has inks that look like the same colour measured twice, a line offers to
-  **Accept** them as colour groups (see [the palette](palette.md#colour-groups)).
-- **Remember my choice** makes the button you press next the default for every image. Change it
-  later in [Settings](settings.md#general), *When an image is opened*: **Ask** (this card),
-  **Auto only**, or **Custom wizard**.
+**Auto chose**, at the top of the Result tab, appears when the trace's own report suggests
+something better. There are at most two suggestions, and each is a one-click preset change:
 
-Closing the card with **×** or <kbd>Esc</kbd>, or simply carrying on, keeps Auto. Once the card
-is gone, the same *Auto chose* note stays at the top of the Result tab while it has something to
-offer, with **Customise** and **Hide**.
+| Suggestion | When it appears | What **Try** does |
+|---|---|---|
+| Looks like a photo, a scan or a screenshot | The file is a JPEG or a lossy WebP, or its pixels are noisy | Switches to *Photo or scan*, which uses the denoiser |
+| Two colours, black and white | Exactly two inks, one dark and one light, both neutral | Switches to *Black & white* |
+| Drawn with strokes | The report found line work traced as outlines | Switches to *Line art* |
+| A small flat mark | 256 px or smaller, no gradients, at most 16 colours | Switches to *Icon* |
+
+If the palette has inks that look like the same colour measured twice, a line there offers to
+**Accept** them as colour groups (see [the palette](palette.md#colour-groups)). **Hide** puts the
+note away for this image.
 
 Nothing here changes a trace by itself. A suggestion you take is an ordinary preset change, shown
 under Tune like any other, and **Back to Auto** puts the controls back where Auto had them.

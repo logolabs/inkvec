@@ -185,6 +185,8 @@ export interface State {
   flicked: boolean;
   wipe: number;
   detail: boolean;
+  /** Whether the lens follows the pointer over the viewer (`components/loupe.ts`). */
+  loupe: boolean;
 
   /** Which half of the rail is showing: what came out, or the controls that make it. */
   railTab: RailTab;
@@ -278,7 +280,7 @@ export function initial(settings: Settings, minify: MinifySettings): State {
     traceEnded: 0,
     liveNow: null,
     traceLog: [],
-    logOpen: true,
+    logOpen: false,
     result: null,
     resultGeneration: 0,
     resultEngine: settings.mode,
@@ -307,6 +309,7 @@ export function initial(settings: Settings, minify: MinifySettings): State {
     flicked: false,
     wipe: 0.5,
     detail: false,
+    loupe: true,
     railTab: "result",
     groupsOpen: { Detail: true, Colour: true, Shape: true, Output: false },
     exportOpen: false,

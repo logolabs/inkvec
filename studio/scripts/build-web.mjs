@@ -132,7 +132,7 @@ cpSync(join(STUDIO, "public"), PUBLIC, { recursive: true });
 cpSync(join(ROOT, "web", "denoise.js"), join(PUBLIC, "denoise.js"));
 cpSync(join(ROOT, "web", "favicon.svg"), join(PUBLIC, "favicon.svg"));
 for (const f of readdirSync(join(STUDIO, "src-tauri", "samples"))) {
-  if (f.endsWith(".png")) cpSync(join(STUDIO, "src-tauri", "samples", f), join(PUBLIC, "samples", f));
+  if (/\.(png|jpg)$/.test(f)) cpSync(join(STUDIO, "src-tauri", "samples", f), join(PUBLIC, "samples", f));
 }
 cpSync(join(STUDIO, "STUDIO_THIRD_PARTY.md"), join(PUBLIC, "STUDIO_THIRD_PARTY.md"));
 cpSync(join(ROOT, "docs", "THIRD_PARTY.md"), join(PUBLIC, "THIRD_PARTY.md"));

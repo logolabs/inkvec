@@ -121,7 +121,7 @@ def shots(browser, base: str, svgmin: Path | None) -> None:
 
     # --- the chooser, then the workspace --------------------------------------------
     open_sample(pg, "Flat logo")
-    save(pg, "chooser", clip=(250, 480, 590, 390))
+    save(pg, "chooser", clip=(0, 44, 1088, 856), width=1000)
     pg.click("[data-ctl=chooser-auto]")
     pg.wait_for_timeout(300)
     save(pg, "workspace", width=1200)
@@ -141,13 +141,21 @@ def shots(browser, base: str, svgmin: Path | None) -> None:
     save(pg, "detail-certainty", clip=(0, 44, 1088, 520), width=1000)
     pg.close()
 
+    # --- the loupe, over the edge of a worn JPEG ---------------------------------------
+    pg = fresh(browser, base)
+    open_sample(pg, "Worn-out JPEG")
+    pg.click("[data-ctl=chooser-auto]")
+    pane = pg.locator(".pane.vector").bounding_box()
+    pg.mouse.move(pane["x"] + pane["width"] * 0.62, pane["y"] + pane["height"] * 0.56, steps=4)
+    save(pg, "loupe", clip=(0, 84, 1088, 790), width=1000)
+    pg.close()
+
     # --- result and tune, on the crest (it has a loss to report) ------------------------
     pg = fresh(browser, base)
     open_sample(pg, "Crest, filigree")
     pg.click("[data-ctl=chooser-auto]")
     pg.wait_for_timeout(300)
-    pg.evaluate("() => { const s = document.querySelector('.railscroll'); if (s) s.scrollTop = 150; }")
-    save(pg, "result", clip=(1088, 44, 352, 640))
+    save(pg, "result", clip=(1088, 44, 352, 856))
     rail_tab(pg, "Tune")
     pg.click("[data-ctl='precision:field']")
     pg.fill("[data-ctl='precision:field']", "0.05")
@@ -170,7 +178,7 @@ def shots(browser, base: str, svgmin: Path | None) -> None:
     pg = fresh(browser, base, "?launch=C:/Brand/northwind-photo.jpg")
     pg.wait_for_selector(".chip.final", timeout=15000)
     pg.wait_for_timeout(1200)
-    save(pg, "auto-chose-photo", clip=(250, 470, 590, 400))
+    save(pg, "auto-chose-photo", clip=(1088, 44, 352, 420))
     pg.click("[data-ctl=chooser-custom]")
     pg.wait_for_timeout(600)
     pg.click("[data-ctl=wiz-next]")

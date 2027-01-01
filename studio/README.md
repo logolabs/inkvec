@@ -59,9 +59,9 @@ vector edge. That last one is the product's whole argument: a boundary lands wit
 0.05 px of where the anti-aliasing says it is, and the only way to show that is to let
 somebody watch the edge cut through a partially covered pixel.
 
-Above both halves sit the two settings people most often come for, drawn big and always
-in view: the **denoiser** (Off, Auto, On; with a *Download it* prompt if it is chosen before
-it is installed) and **Editable** (a switch). They are the same settings the groups below
+Above both halves sit the settings people most often come for, a row each and always in
+view: the **engine** (Quality, Balanced, Fast), the **denoiser** (Off, Auto, On; with a
+*Download it* prompt if it is chosen before it is installed) and **Editable** (a switch). They are the same settings the groups below
 hold, drawn once rather than twice.
 
 The rail has two halves, chosen by a switch at its top. **Result** is what came out: the
@@ -69,9 +69,9 @@ quality report, how editable the drawing is, what could not be recovered, the pa
 **Tune** is what makes it: the presets and the twenty-one controls, in four groups that fold
 and say how many of their controls have moved off the preset. They are separate because they
 are used at different moments, and because one long column put the controls a thousand
-pixels from the number they change. What both share is pinned at the foot: a live readout
-of the colour difference, the coordinates and the file size, each with what the last
-control moved it by, and **Export**, reachable without scrolling at every width. Nothing
+pixels from the number they change. Tune keeps those numbers pinned at its foot: a live
+readout of the colour difference, the coordinates and the file size, each with what the last
+control moved it by. Both halves end in **Export**, reachable without scrolling at every width. Nothing
 covers the stage while you tune; there is no sheet that slides over the drawing.
 
 The preset tray holds the eight built-ins and as many as twelve saved ones; a saved preset
@@ -321,7 +321,7 @@ dark one alike.
 
 ## Generated assets
 
-`tools/make_assets.py` draws the app icon, the NSIS bitmaps and the four bundled samples
+`tools/make_assets.py` draws the app icon, the NSIS bitmaps and the five bundled samples
 from the shapes that define them, with a `--check` mode CI runs so the committed binaries
 cannot drift from the script.
 

@@ -14,13 +14,13 @@
 <p>The <strong>Result</strong> half of the rail is what the last trace produced. It is a measurement, not a
 score: the SVG is rendered and compared with your image pixel by pixel, and the figures are what
 that comparison found.</p>
-<p><img alt="The Result half of the rail: the quality report, editability, and the readout at the foot" src="img/result.webp"></p>
+<p><img alt="The Result half of the rail: the quality report and editability" src="img/result.webp"></p>
 <p>From the top, the Result tab shows:</p>
 <ol>
-<li>The <strong>Denoiser</strong> and <strong>Editable</strong> settings (shared with Tune; see
+<li>The <strong>Engine</strong>, <strong>Denoiser</strong> and <strong>Editable</strong> settings (shared with Tune; see
    <a href="tune.html#the-engine-the-denoiser-and-editable">Tune</a>).</li>
 <li><strong>Auto chose</strong>, while it has something to offer (see
-   <a href="getting-started.html#the-choice-card-keep-auto-or-customise">Getting started</a>).</li>
+   <a href="getting-started.html#keep-auto-or-customise">Getting started</a>).</li>
 <li>The <strong>quality report</strong>.</li>
 <li><strong>Editability</strong>.</li>
 <li><strong>What this trace could not recover</strong>.</li>
@@ -34,6 +34,10 @@ took as it finishes.</p>
 <p>The large number is the <strong>mean colour difference</strong> between the SVG and the image, in <strong>dE00</strong>
 (CIEDE2000), the standard measure of how different two colours look to a person. It is averaged
 over every pixel, so most of it comes from anti-aliased edges.</p>
+<p>The words beside it say the same thing plainly. <strong>No visible difference</strong> is said only when 99 of
+every 100 pixels are under 1.0 as well as the average; <strong>Differs only at a few edges</strong> means the
+average is, and a few pixels are not. On a JPEG or a lossy WebP the number also counts the
+compression damage, which a good trace leaves out, and the words say so.</p>
 <table>
 <thead>
 <tr>
@@ -117,13 +121,13 @@ The card fades while a new trace is running.</p>
 disagree most, with the <a href="viewer.html#detail-the-pixel-grid-under-the-edge">pixel grid</a> on, and says
 how large that disagreement is.</p>
 <h2 id="the-readout-at-the-foot">The readout at the foot</h2>
-<p>Pinned under both halves of the rail are the three numbers that matter most, <strong>dE00</strong>,
+<p>Pinned under the Tune half are the three numbers that matter most, <strong>dE00</strong>,
 <strong>coordinates</strong> and <strong>file</strong>, each with what it changed by since the previous full trace. Fewer
 coordinates and a smaller file are shown as good news; a higher colour difference turns amber,
 since that is the cost. Drafts are never compared (they are smaller, so they would show changes
 nobody made); the readout compares full trace with full trace.</p>
 <p>This is how to judge a control: move it, and read what it bought and what it cost here.</p>
-<p>Under the readout are <strong>Export</strong>, <strong>Copy SVG</strong> and the comparison-card button (see
+<p>Under both halves are <strong>Export</strong>, <strong>Copy SVG</strong> and the comparison-card button (see
 <a href="export.html">Export</a>), and <strong>Trace again</strong>, which runs a full trace with the controls as they are.</p>
 <h2 id="editability">Editability</h2>
 <p>A trace is fitted for the pixels alone, so the file it makes does not have the habits of a file

@@ -494,7 +494,6 @@ const workspace = createWorkspace(
       const u = store.state.update;
       if (u) void openExternal(u.url);
     },
-    markSeen: () => void savePrefs({ seenFirstRun: true }),
     changeSetting: onSettingChanged,
   },
   () => samples,
@@ -606,7 +605,6 @@ const rail = createRail(store, railActs);
 const wizardActs: WizardActions = {
   ...railActs,
   restore,
-  setOnOpen: (onOpen) => void savePrefs({ onOpen }),
   markSeen: () => void savePrefs({ seenFirstRun: true }),
 };
 const wizard = createWizard(store, rail, wizardActs, previews);

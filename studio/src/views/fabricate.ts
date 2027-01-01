@@ -103,9 +103,7 @@ const PRESETS: { id: string; label: string; glyph: string; note: string; apply: 
 export function createFabricate(store: Store): HTMLElement {
   const tools = h("div.viewertools");
   const pane = h("div.pane", null);
-  // Sheets are seen as they will be cut: on a light mat, where a thin red cut line and a
-  // pale vinyl both show.
-  const panes = h("div.panes.onlight", null, pane);
+  const panes = h("div.panes", null, pane);
   const stage = h("main.stage", null, tools, panes);
   const rail = h("aside.minifyrail");
   const el = h("div", { style: { flex: "1", minHeight: "0", display: "flex" } }, stage, rail);
@@ -332,6 +330,10 @@ function renderStage(store: Store, tools: HTMLElement, pane: HTMLElement): void 
           }`
         : ""),
   );
+  // Sheets are seen as they will be cut: on a light mat, where a thin red cut line and a
+  // pale vinyl both show. With none yet, the stage is the app's own, as on the other tabs.
+  pane.parentElement?.classList.toggle("onlight", Boolean(plan || f.svg));
+  tools.hidden = !plan && !f.svg;
   const lines = f.options.mode === "lines";
   // Lines mode shows what the pen draws, over a ghost of the drawing it came from.
   const shown = plan ? (f.shown >= 0 ? plan.layers[f.shown]?.svg : lines ? plan.combinedSvg : plan.previewSvg) : null;
@@ -358,15 +360,17 @@ function renderStage(store: Store, tools: HTMLElement, pane: HTMLElement): void 
       : emptyStage();
   fill(
     pane,
-    h(
-      "span.eyebrow.panelabel",
-      null,
-      f.shown >= 0 && plan
-        ? `${lines ? "Pen" : "Sheet"} ${f.shown + 1} · ${plan.layers[f.shown].name} · ${size2(store, plan.layers[f.shown].materialMm)}`
-        : lines
-          ? "What the pen draws, over the drawing"
-          : "All sheets, stacked",
-    ),
+    !plan && !f.svg
+      ? null
+      : h(
+          "span.eyebrow.panelabel",
+          null,
+          f.shown >= 0 && plan
+            ? `${lines ? "Pen" : "Sheet"} ${f.shown + 1} · ${plan.layers[f.shown].name} · ${size2(store, plan.layers[f.shown].materialMm)}`
+            : lines
+              ? "What the pen draws, over the drawing"
+              : "All sheets, stacked",
+        ),
     layered,
   );
 }

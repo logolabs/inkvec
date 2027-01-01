@@ -28,6 +28,7 @@ import { api } from "../lib/ipc";
 import { anchorStyle, nodesOf, shapesOf, viewBoxOf } from "../lib/path";
 import type { State, Store } from "../lib/state";
 import { toneOf } from "../views/minify";
+import { createLoupe } from "./loupe";
 import { tapToWipe, TAP_SLOP, wipeSlider, type WipeModel } from "./wipe";
 
 /** The zoom stops the toolbar offers, plus the range scroll can reach. */
@@ -111,11 +112,16 @@ export function createViewer(store: Store): Viewer {
     hint,
   );
   const el = panes;
+  const loupe = createLoupe(panes);
 
   /** The drawing's own coordinate space, from its viewBox. */
   let box = { x: 0, y: 0, w: 1, h: 1 };
   /** The traced document currently on screen, sized by `transform()`. */
   let drawing: SVGSVGElement | null = null;
+  /** Where the pointer last was over a pane, while it is over one and not dragging. */
+  let pointer: { pane: HTMLElement; x: number; y: number } | null = null;
+  /** The image whose first drawing has been revealed, so the sweep plays once per image. */
+  let revealed: State["source"] | undefined;
   /** What is on screen now, so a result that repeats the drawing costs nothing. */
   let shownSvg: string | null | undefined;
   let shownSource: State["source"] | undefined;
@@ -227,11 +233,43 @@ export function createViewer(store: Store): Viewer {
     if (st.result !== shownBands || (svgChanged && !svg)) dropBands();
 
     if (sourceChanged || svgChanged) {
+      loupe.show(st.source?.preview ?? null, drawing);
       applyShow();
       transform();
+      if (drawing && st.source !== revealed) {
+        revealed = st.source;
+        reveal();
+      }
     } else if (st.show.certainty) {
       applyShow();
     }
+  }
+
+  /**
+   * The first drawing of an image, arriving: the vector is swept in from the left behind a
+   * bright line, once. The stylesheet has the motion, and none of it under
+   * `prefers-reduced-motion`; taking the class off and reading a size restarts it.
+   */
+  function reveal(): void {
+    vectorPane.classList.remove("reveal");
+    // Wipe and A/B put the source under the drawing already, and cut the pane themselves.
+    if (store.state.view !== "side") return;
+    void vectorPane.offsetWidth;
+    vectorPane.classList.add("reveal");
+  }
+  // Off again once played, or the sweep would replay each time the tab is shown.
+  vectorPane.addEventListener("animationend", (e) => {
+    if (e.animationName === "reveal") vectorPane.classList.remove("reveal");
+  });
+
+  /** Put the lens where the pointer is, or away when there is nothing for it to show. */
+  function moveLoupe(): void {
+    const st = store.state;
+    if (!pointer || !st.loupe || st.compare || !st.svg) {
+      loupe.hide();
+      return;
+    }
+    loupe.move({ ...pointer, zoom: st.zoom, pan: st.pan, box });
   }
 
   /**
@@ -542,6 +580,7 @@ export function createViewer(store: Store): Viewer {
     if (st.show.anchors) drawAnchors();
 
     applyLayout();
+    moveLoupe();
   }
 
   /** Side-by-side, wipe or A/B — and the pixel grid, which is a mode of its own. */
@@ -660,8 +699,21 @@ export function createViewer(store: Store): Viewer {
       { passive: false },
     );
     pane.addEventListener("dblclick", fit);
+    pane.addEventListener("pointermove", (e: PointerEvent) => {
+      const r = pane.getBoundingClientRect();
+      // A lens under a finger shows what the finger hides, and in the way of a drag it
+      // hides what is being dragged.
+      pointer = e.pointerType === "mouse" && e.buttons === 0 ? { pane, x: e.clientX - r.left, y: e.clientY - r.top } : null;
+      moveLoupe();
+    });
+    pane.addEventListener("pointerleave", () => {
+      pointer = null;
+      loupe.hide();
+    });
     pane.addEventListener("pointerdown", (e: PointerEvent) => {
       if (e.button !== 0) return;
+      pointer = null;
+      loupe.hide();
       pane.setPointerCapture(e.pointerId);
       const startX = e.clientX;
       const startY = e.clientY;
@@ -747,6 +799,7 @@ export function createViewer(store: Store): Viewer {
   store.on(["svg", "source", "result"], redraw);
   store.on(["compare"], redrawCompare);
   store.on(["zoom", "pan", "view", "wipe", "flicked", "detail"], transform);
+  store.on(["loupe"], moveLoupe);
   store.on(["show"], applyShow);
   store.on(["hoverFill"], applyIsolate);
 

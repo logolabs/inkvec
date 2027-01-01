@@ -3,14 +3,15 @@
  *
  * One line per stage (its start time, what it does, and how long it took once it has
  * finished, or its loop count and its own running clock while it runs) and one per note the
- * engine made on the way ("8 inks"). Compact and collapsible; it keeps the last trace's log
- * once the trace has landed, with how long it took, until the next one starts.
+ * engine made on the way ("8 inks"). It is folded to one line, with the running
+ * clock on it, until it is asked for: the rail lists the stages as they pass, and open it
+ * covers part of the drawing. It keeps the last trace's log once the trace has landed, with
+ * how long it took, until the next one starts.
  */
 
 import { fill, h } from "../lib/dom";
 import { clock, stamp, stepText, type LogLine } from "../lib/live";
 import type { Store } from "../lib/state";
-import { isCompact } from "./layout";
 
 /** The most lines drawn at once; the log keeps more, the newest are what matter. */
 const SHOWN = 160;
@@ -21,9 +22,6 @@ const SHOWN = 160;
  */
 export function createActivity(store: Store): HTMLElement {
   const el = h("aside.activity", { "aria-label": "Engine activity", "aria-live": "off" });
-  // On a phone the open log would cover a third of the drawing, so it starts folded there;
-  // its header still shows the running clock, and one tap opens it.
-  if (isCompact()) store.set({ logOpen: false });
   const head = h("button.activityhead", {
     type: "button",
     "data-ctl": "activity-toggle",

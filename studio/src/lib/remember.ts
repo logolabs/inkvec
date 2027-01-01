@@ -28,6 +28,7 @@ export function defaultInterface(): InterfacePrefs {
     wipe: 0.5,
     show: { fill: true, wireframe: false, anchors: false, handles: false, certainty: false },
     detail: false,
+    loupe: true,
     export: null,
     minify: null,
     minifyBackdrop: "auto",
@@ -84,6 +85,7 @@ export function currentInterface(st: State): InterfacePrefs {
     wipe: st.wipe,
     show: { ...st.show },
     detail: st.detail,
+    loupe: st.loupe,
     export: local.export,
     minify: { ...st.minify.settings },
     minifyBackdrop: local.minifyBackdrop,
@@ -132,6 +134,7 @@ export function applyRemembered(
     wipe: ui.wipe,
     show: { ...st.show, ...ui.show },
     detail: ui.detail,
+    loupe: ui.loupe,
     minify: { ...st.minify, settings: { ...st.minify.settings, ...(ui.minify ?? {}) } },
     fab: {
       ...st.fab,
@@ -152,7 +155,7 @@ export function applyRemembered(
 }
 
 /** The keys of the state that hold a remembered choice. */
-const WATCHED: (keyof State)[] = ["settings", "preset", "tab", "railTab", "groupsOpen", "view", "wipe", "show", "detail", "minify", "fab", "batch"];
+const WATCHED: (keyof State)[] = ["settings", "preset", "tab", "railTab", "groupsOpen", "view", "wipe", "show", "detail", "loupe", "minify", "fab", "batch"];
 
 /**
  * Save the choices a moment after they change, and at once when the page is hidden or

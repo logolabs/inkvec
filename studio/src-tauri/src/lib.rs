@@ -350,9 +350,10 @@ fn list_samples(app: AppHandle) -> Vec<SampleInfo> {
     // Names and labels are fixed rather than read off the directory: the order on the
     // first-run screen is deliberate, and a stray file in the resource folder should not
     // appear as something we chose to offer.
-    const SAMPLES: [(&str, &str); 4] = [
+    const SAMPLES: [(&str, &str); 5] = [
         ("flat-logo.png", "Flat logo"),
         ("icon-64.png", "Icon, 64 px"),
+        ("worn-logo.jpg", "Worn-out JPEG"),
         ("crest-filigree.png", "Crest, filigree"),
         ("signature-bw.png", "Signature, B&W"),
     ];
@@ -361,10 +362,15 @@ fn list_samples(app: AppHandle) -> Vec<SampleInfo> {
         .filter_map(|(file, label)| {
             let path = sample_path(&app, file).ok()?;
             let bytes = std::fs::read(&path).ok()?;
+            let mime = if file.ends_with(".jpg") {
+                "image/jpeg"
+            } else {
+                "image/png"
+            };
             Some(SampleInfo {
                 file: (*file).to_string(),
                 label: (*label).to_string(),
-                preview: api::data_url(&bytes, "image/png"),
+                preview: api::data_url(&bytes, mime),
             })
         })
         .collect()
@@ -373,7 +379,7 @@ fn list_samples(app: AppHandle) -> Vec<SampleInfo> {
 /// Where the bundled sample `name` is on disk, among the app's resources. Only a bare file
 /// name is accepted, so a request cannot reach outside the samples folder.
 fn sample_path(app: &AppHandle, name: &str) -> Result<PathBuf, String> {
-    // Only a bare file name: a sample is one of the four the app ships, never a path.
+    // Only a bare file name: a sample is one of those the app ships, never a path.
     if !api::is_bare_name(name) {
         return Err(format!("{name} is not one of the bundled samples"));
     }

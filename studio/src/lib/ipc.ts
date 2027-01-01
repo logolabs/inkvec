@@ -215,6 +215,7 @@ export interface InterfacePrefs {
   wipe: number;
   show: { fill: boolean; wireframe: boolean; anchors: boolean; handles: boolean; certainty: boolean };
   detail: boolean;
+  loupe: boolean;
   export: Formats | null;
   minify: MinifySettings | null;
   minifyBackdrop: "auto" | "light" | "dark";

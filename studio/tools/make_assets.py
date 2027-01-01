@@ -2,7 +2,7 @@
 """Generate Inkvec Studio's binary assets from the shapes that define them.
 
 Everything this writes is derived, not drawn by hand, so that the app icon, the installer
-bitmaps and the four bundled samples can be regenerated after any change to the marks
+bitmaps and the five bundled samples can be regenerated after any change to the marks
 below rather than being opaque blobs in the tree.
 
     python3 studio/tools/make_assets.py            # writes into studio/
@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 import functools
+import io
 import math
 import re
 import struct
@@ -271,8 +272,6 @@ def icns(images: dict[str, Image.Image]) -> bytes:
 
 
 def _png_bytes(img: Image.Image) -> bytes:
-    import io
-
     b = io.BytesIO()
     img.save(b, format="PNG")
     return b.getvalue()
@@ -375,37 +374,62 @@ def sample_flat_logo() -> Image.Image:
     img = Image.new("RGBA", (s, s), (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
     u = s / 200.0
-    d.ellipse([22 * u, 22 * u, 178 * u, 178 * u], fill=(20, 69, 63, 255))
-    d.ellipse([74 * u, 48 * u, 126 * u, 100 * u], fill=(231, 176, 74, 255))
-    d.polygon(
-        [(30 * u, 148 * u), (74 * u, 92 * u), (104 * u, 130 * u), (128 * u, 104 * u), (170 * u, 148 * u)],
-        fill=(245, 242, 234, 255),
-    )
-    d.polygon(
-        [(104 * u, 130 * u), (128 * u, 104 * u), (150 * u, 128 * u), (118 * u, 128 * u)],
-        fill=(207, 198, 180, 255),
-    )
+
+    def p(*xy):
+        return [(x * u, y * u) for x, y in xy]
+
+    d.ellipse([18 * u, 18 * u, 182 * u, 182 * u], fill=(20, 69, 63, 255))
+    d.ellipse([78 * u, 42 * u, 130 * u, 94 * u], fill=(236, 168, 66, 255))
+    # The far peak, the near one in front of it, and the snow on each.
+    d.polygon(p((88, 146), (132, 84), (174, 146)), fill=(122, 158, 140, 255))
+    d.polygon(p((116.4, 106), (132, 84), (146.9, 106), (138, 101), (130, 109), (123, 101)), fill=(245, 242, 234, 255))
+    d.polygon(p((26, 146), (80, 66), (134, 146)), fill=(190, 212, 196, 255))
+    d.polygon(p((61.1, 94), (80, 66), (98.9, 94), (88, 88), (79, 98), (70, 88)), fill=(245, 242, 234, 255))
+    d.rectangle([0, 146 * u, s, s], fill=(201, 117, 74, 255))
+    # The disc is the frame: whatever reaches past it is cut.
+    disc = Image.new("L", (s, s), 0)
+    ImageDraw.Draw(disc).ellipse([18 * u, 18 * u, 182 * u, 182 * u], fill=255)
+    img.putalpha(disc)
     return img.resize((512, 512), Image.LANCZOS)
+
+
+def _fox(px: int) -> Image.Image:
+    """A fox's face on a dark tile, drawn at `px` pixels."""
+    s = px * SS * 2
+    img = Image.new("RGBA", (s, s), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    u = s / 200.0
+
+    def shape(fill, *curves):
+        pts = []
+        for c in curves:
+            q = [(x * u, y * u) for x, y in c]
+            pts += cubic(*q) if len(q) == 4 else q
+        d.polygon(pts, fill=fill)
+        d.polygon([(s - x, y) for x, y in pts], fill=fill)
+
+    d.rounded_rectangle([6 * u, 6 * u, 194 * u, 194 * u], radius=44 * u, fill=(24, 46, 58, 255))
+    orange, cream, dark = (233, 112, 52, 255), (250, 241, 226, 255), (36, 30, 32, 255)
+    # Each shape is the left half; the right is its mirror image.
+    shape(orange, [(100, 62), (78, 60), (62, 56), (40, 30)], [(40, 30), (26, 62), (26, 92), (32, 108)],
+          [(32, 108), (52, 130), (82, 150), (100, 168)])
+    shape(dark, [(46, 48), (38, 62), (37, 74), (40, 84)], [(40, 84), (46, 76), (54, 68), (62, 63)])
+    shape(cream, [(32, 108), (52, 104), (76, 114), (86, 140)], [(86, 140), (92, 146), (96, 146), (100, 146)],
+          [(100, 168), (82, 150), (52, 130), (32, 108)])
+    d.ellipse([60 * u, 92 * u, 74 * u, 108 * u], fill=dark)
+    d.ellipse([126 * u, 92 * u, 140 * u, 108 * u], fill=dark)
+    shape(dark, [(100, 142), (92, 142), (86, 146), (86, 150)], [(86, 150), (88, 160), (96, 166), (100, 168)])
+    return img.resize((px, px), Image.LANCZOS)
 
 
 def sample_icon_64() -> Image.Image:
     """A small flat mark at the size icons are actually drawn: 64 px.
 
     Not a downscale of something larger — at 64 px the anti-aliasing *is* the drawing,
-    which is exactly the case the speckle floor and the Icon preset exist for.
+    which is exactly the case the speckle floor and the Icon preset exist for. The welcome
+    screen enlarges this one beside its trace (`src/assets/demo.svg`).
     """
-    s = 64 * SS
-    img = Image.new("RGBA", (s, s), (0, 0, 0, 0))
-    d = ImageDraw.Draw(img)
-    u = s / 200.0
-    d.rounded_rectangle([28 * u, 28 * u, 172 * u, 172 * u], radius=30 * u, fill=(31, 42, 68, 255))
-    d.line(
-        [(64 * u, 128 * u), (100 * u, 64 * u), (136 * u, 128 * u)],
-        fill=(232, 228, 220, 255),
-        width=round(10 * u),
-        joint="curve",
-    )
-    return img.resize((64, 64), Image.LANCZOS)
+    return _fox(64)
 
 
 def sample_crest() -> Image.Image:
@@ -417,12 +441,17 @@ def sample_crest() -> Image.Image:
     gold = (176, 138, 74, 255)
     d.ellipse([28 * u, 28 * u, 172 * u, 172 * u], outline=gold, width=round(4 * u))
     d.ellipse([42 * u, 42 * u, 158 * u, 158 * u], outline=gold, width=round(2 * u))
-    d.line(
-        cubic((74 * u, 118 * u), (90 * u, 70 * u), (110 * u, 70 * u), (126 * u, 118 * u)),
-        fill=gold,
-        width=round(3 * u),
-        joint="curve",
-    )
+    # A compass rose: four long points and four short ones, each split along its length.
+    for k in range(8):
+        a = k / 8 * math.tau
+        reach = 46 if k % 2 == 0 else 27
+        tip = (100 * u + reach * u * math.sin(a), 100 * u - reach * u * math.cos(a))
+        for side in (-1, 1):
+            b = a + side * math.tau / 16
+            hip = (100 * u + 11 * u * math.sin(b), 100 * u - 11 * u * math.cos(b))
+            if side > 0:
+                d.polygon([(100 * u, 100 * u), hip, tip], fill=gold)
+            d.line([(100 * u, 100 * u), hip, tip, (100 * u, 100 * u)], fill=gold, width=round(1.1 * u), joint="curve")
     for i in range(12):
         a = i / 12 * math.tau
         cx, cy = 100 * u + 64 * u * math.cos(a), 100 * u + 64 * u * math.sin(a)
@@ -432,33 +461,51 @@ def sample_crest() -> Image.Image:
 
 
 def sample_signature() -> Image.Image:
-    """A signature in one ink: the Black & white case, and a JPEG-ish grey ground."""
+    """A signature in one ink, from a pen that presses harder on the way down."""
     s = 512 * SS
     img = Image.new("RGBA", (s, s), (255, 255, 255, 255))
     d = ImageDraw.Draw(img)
     u = s / 200.0
-    ink = (26, 24, 22, 255)
-    d.line(
-        cubic((40 * u, 132 * u), (66 * u, 44 * u), (128 * u, 44 * u), (152 * u, 132 * u)),
-        fill=ink,
-        width=round(7 * u),
-        joint="curve",
-    )
-    d.line([(58 * u, 106 * u), (140 * u, 106 * u)], fill=ink, width=round(7 * u))
-    d.line(
-        cubic((146 * u, 126 * u), (158 * u, 150 * u), (120 * u, 154 * u), (108 * u, 140 * u)),
-        fill=ink,
-        width=round(5 * u),
-        joint="curve",
-    )
+    strokes = [
+        [(30, 118), (44, 60), (66, 44), (64, 78), (58, 112), (48, 138), (58, 134), (76, 118), (84, 96), (80, 92),
+         (74, 108), (82, 118), (96, 104), (104, 92), (100, 108), (102, 118), (114, 108), (124, 74), (128, 52),
+         (120, 62), (116, 100), (124, 116), (138, 108), (150, 94), (146, 92), (140, 106), (148, 118), (174, 100)],
+        [(38, 146), (80, 138), (124, 138), (168, 144), (150, 150), (118, 152)],
+    ]
+    for pts in strokes:
+        # A Catmull-Rom curve through the points, as a run of discs as wide as the pen.
+        q = [pts[0], *pts, pts[-1]]
+        for a, b, c, e in zip(q, q[1:], q[2:], q[3:]):
+            p1 = (b[0] + (c[0] - a[0]) / 6, b[1] + (c[1] - a[1]) / 6)
+            p2 = (c[0] - (e[0] - b[0]) / 6, c[1] - (e[1] - b[1]) / 6)
+            run = cubic(b, p1, p2, c, steps=160)
+            for (x0, y0), (x1, y1) in zip(run, run[1:]):
+                down = (y1 - y0) / (math.hypot(x1 - x0, y1 - y0) or 1)
+                r = (1.5 + 0.8 * down) * u
+                d.ellipse([x1 * u - r, y1 * u - r, x1 * u + r, y1 * u + r], fill=(26, 24, 46, 255))
     return img.resize((512, 512), Image.LANCZOS)
 
 
+def sample_worn_logo() -> bytes:
+    """The fox as logos usually arrive: on white, and saved hard as a JPEG, twice."""
+    img = Image.new("RGB", (320, 320), (255, 255, 255))
+    fox = _fox(288)
+    img.paste(fox, (16, 16), fox)
+    data = b""
+    for quality in (42, 30):
+        b = io.BytesIO()
+        img.save(b, format="JPEG", quality=quality, subsampling=2)
+        data = b.getvalue()
+        img = Image.open(io.BytesIO(data)).convert("RGB")
+    return data
+
+
 SAMPLE_SET = {
-    "flat-logo.png": sample_flat_logo,
-    "icon-64.png": sample_icon_64,
-    "crest-filigree.png": sample_crest,
-    "signature-bw.png": sample_signature,
+    "flat-logo.png": lambda: _png_bytes(sample_flat_logo()),
+    "icon-64.png": lambda: _png_bytes(sample_icon_64()),
+    "crest-filigree.png": lambda: _png_bytes(sample_crest()),
+    "signature-bw.png": lambda: _png_bytes(sample_signature()),
+    "worn-logo.jpg": sample_worn_logo,
 }
 
 
@@ -499,8 +546,6 @@ def _pictures(data: bytes, suffix: str) -> list[Image.Image] | None:
 
     An ICO or ICNS holds one picture per size; a PNG or BMP holds one.
     """
-    import io
-
     if suffix == ".icns":
         # The container `icns` writes: after the 8-byte header, tag + length + PNG.
         out, at = [], 8
@@ -574,8 +619,6 @@ def main() -> int:
     for size, name in ((32, "32x32.png"), (128, "128x128.png"), (256, "128x128@2x.png")):
         write(ICONS / name, _png_bytes(icon(size)), args.check, stale)
 
-    import io
-
     ico = io.BytesIO()
     icon(256).save(
         ico, format="ICO", sizes=[(16, 16), (32, 32), (48, 48), (256, 256)]
@@ -618,9 +661,9 @@ def main() -> int:
     # The mark the app draws in its bar and on About, mono.
     write(ASSETS / "mark.svg", mono_mark(), args.check, stale)
 
-    # The four bundled samples.
+    # The five bundled samples.
     for name, make in SAMPLE_SET.items():
-        write(SAMPLES / name, _png_bytes(make()), args.check, stale)
+        write(SAMPLES / name, make(), args.check, stale)
 
     if stale:
         print("These assets are stale; re-run without --check:", file=sys.stderr)

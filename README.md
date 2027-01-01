@@ -280,7 +280,8 @@ on your own computer — an image is never uploaded. Its tabs:
 - **Minify SVG**: `inkvec-svgmin` on a file you already have.
 - **Fabricate**: prepare an SVG for a cutter, in millimetres (`crates/inkvec-fab`) — one
   colour, layered vinyl with bleed and registration marks, inlay, print-then-cut sticker,
-  stencil with bridges, or Lines for a pen, scoring blade or laser line. Kerf, mirror for
+  a stencil for each colour with bridges, or Lines for a pen, scoring blade or laser line.
+  Copies laid out on a mat, at the size of the artwork itself. Kerf, mirror for
   heat-transfer vinyl, weed border, a size-check square; a preflight that draws the parts
   too thin to cut before you cut them; SVG per sheet, DXF R12 with true arcs, GRBL G-code
   with G2/G3 arcs, and dogbones for a router bit.

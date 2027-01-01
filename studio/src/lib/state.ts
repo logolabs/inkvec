@@ -211,13 +211,21 @@ export interface State {
     options: FabOptions;
     plan: FabPlan | null;
     error: string | null;
-    /** Which sheet the stage shows; -1 for all of them stacked. */
-    shown: number;
+    /** Whether the drawing is what the Vectorize tab traced; it then follows the trace. */
+    fromTrace: boolean;
+    /** What the stage shows: the finished piece, its sheets pulled apart, or one of them. */
+    view: "finished" | "apart" | number;
+    /** The colour of what the piece goes on, `#rrggbb`; null for the one it shows best on. */
+    surface: string | null;
+    /** Whether the mat is of a size typed in, even one of the common ones. */
+    ownMat: boolean;
+    /** Whether the list of findings is unfolded. */
+    showChecks: boolean;
     /** Lengths are shown in millimetres or inches; the engine always works in mm. */
     unit: "mm" | "in";
     /** Whether the preflight's problems are drawn over the sheets. */
     showProblems: boolean;
-    /** The material preset last chosen, if the options still match it. */
+    /** What is being made, as a material (`views/fabricate/kinds.ts`); null before one is chosen. */
     preset: string | null;
     /** Whether saving also writes a DXF, for CAD and CNC programs. */
     dxf: boolean;
@@ -315,7 +323,7 @@ export function initial(settings: Settings, minify: MinifySettings): State {
     exportOpen: false,
     dragging: false,
     minify: { name: null, before: null, settings: minify, result: null, error: null },
-    fab: { name: null, svg: null, analysis: null, options: defaultFabOptions(), plan: null, error: null, shown: -1, unit: "mm", showProblems: true, preset: null, dxf: false, gcode: false },
+    fab: { name: null, svg: null, analysis: null, options: defaultFabOptions(), plan: null, error: null, fromTrace: false, view: "finished", surface: null, ownMat: false, showChecks: false, unit: "mm", showProblems: true, preset: null, dxf: false, gcode: false },
     batch: {
       folder: null,
       outputDir: null,
@@ -343,6 +351,8 @@ export function defaultFabOptions(): FabOptions {
   return {
     mode: "singleColour",
     widthMm: 100,
+    copies: 1,
+    matMm: null,
     include: [],
     order: [],
     bleedMm: 0.8,
@@ -351,6 +361,7 @@ export function defaultFabOptions(): FabOptions {
     stickerMarginMm: 3,
     bridgeMm: 1.5,
     stencilMarginMm: 10,
+    stencilPerColour: true,
     maxLineMm: 0,
     penMm: 0.4,
     registration: true,

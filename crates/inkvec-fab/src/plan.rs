@@ -19,8 +19,8 @@ use crate::sheets::{self, Design, Sheet};
 use crate::write;
 use inkvec_core::math::DetMath;
 
-/// Print bleed of a sticker: its outer colours run this far under the contour, so a cut a
-/// little off the line shows colour, not paper.
+/// Print bleed of a sticker cut along the artwork's own edge: its outer colours run this far
+/// past the cut, so a cut a little off the line shows colour, not paper.
 const PRINT_BLEED_MM: f64 = 1.5;
 
 /// LightBurn's first layer colours (00 to 05), exactly as its palette has them: a laser
@@ -113,10 +113,12 @@ pub fn plan(colours: &[ColourRegion], unsupported: &[String], o: &Options) -> Pl
         o,
         &mut checks,
     );
-    let (art, problems) = (
-        artwork(&design, &sheets, &layout, o),
-        problems(&checks, &layout, o),
-    );
+    let art = artwork(&design, &sheets, &layout, o);
+    let everywhere = problems(&checks, None, &layout, o);
+    let on_sheet: Vec<String> = sheets
+        .iter()
+        .map(|s| problems(&checks, Some(&s.name), &layout, o))
+        .collect();
     for s in &mut sheets {
         s.cut = layout.tile(&s.cut);
     }
@@ -124,7 +126,9 @@ pub fn plan(colours: &[ColourRegion], unsupported: &[String], o: &Options) -> Pl
     for s in &mut sheets {
         s.cut.extend(shared.iter().cloned());
     }
-    let page = Page(bounds(&sheets));
+    let [x0, y0, x1, y1] = bounds(&sheets);
+    let bleed = print_bleed(o);
+    let page = Page([x0 - bleed, y0 - bleed, x1 + bleed, y1 + bleed]);
 
     let named: Vec<(String, &Region)> = sheets.iter().map(|s| (s.name.clone(), &s.cut)).collect();
     let cam = page.cam(&named, &[], o);
@@ -141,11 +145,12 @@ pub fn plan(colours: &[ColourRegion], unsupported: &[String], o: &Options) -> Pl
             combined.push_str(&group("sheet", i, &s.name, &among));
             Layer {
                 svg: page.document(&alone),
+                problems_svg: page.document(&on_sheet[i]),
                 gcode: gcode::write(&cam[i..=i], &gcode_settings(o)),
                 parts: s.cut.len() - shared.len() - border.len() * layout.places().count(),
                 area_mm2: geom::area(&s.cut),
                 cut_mm: geom::perimeter(&s.cut) * f64::from(o.gcode_passes.max(1)),
-                material_mm: extents[i],
+                material_mm: [0, 1].map(|k| extents[i][k] + layout.spread()[k]),
                 nodes,
                 name: s.name.clone(),
                 hex: s.hex.clone(),
@@ -154,8 +159,8 @@ pub fn plan(colours: &[ColourRegion], unsupported: &[String], o: &Options) -> Pl
         .collect();
     Plan {
         layers,
-        preview_svg: page.document(&art.finished),
-        problems_svg: page.document(&problems),
+        preview_svg: art.page.document(&art.finished),
+        problems_svg: page.document(&everywhere),
         combined_svg: page.document(&combined),
         dxf: dxf::write(&cam),
         size_mm: page.size(),
@@ -231,11 +236,12 @@ fn for_machine(sheets: &mut [Sheet], o: &Options, checks: &mut Vec<Check>) {
             if area > 0.01 * bit * bit {
                 checks.push(Check {
                     sheet: Some(s.name.clone()),
+                    why: format!("Narrower than the {bit:.2} mm bit, which cannot enter them."),
                     at: tight,
                     ..Check::new(
                         Level::Warn,
                         "bitTooBig",
-                        format!("{area:.1} mm² of holes and gaps are narrower than the {bit:.2} mm bit, which cannot enter them."),
+                        format!("{area:.1} mm² of holes and gaps"),
                     )
                 });
             }
@@ -255,38 +261,55 @@ fn for_machine(sheets: &mut [Sheet], o: &Options, checks: &mut Vec<Check>) {
 
 /// What the finished pieces look like.
 struct Artwork {
+    /// The page that holds every copy, and nothing else: marks and borders are off it.
+    page: Page,
     /// Every copy, without marks or borders.
     finished: String,
     /// A sticker's printable face.
     print: String,
 }
 
+/// How far the print of a sheet reaches past its cuts.
+fn print_bleed(o: &Options) -> f64 {
+    if o.mode == Mode::Sticker && o.sticker_margin_mm <= 0.0 {
+        PRINT_BLEED_MM
+    } else {
+        0.0
+    }
+}
+
+/// The page around every copy of a piece with the bounds `b`.
+fn page_of(b: [f64; 4], layout: &Layout) -> Page {
+    let copies = layout.tile(&geom::rect(b[0], b[1], b[2], b[3]));
+    Page(geom::bounds(&copies).unwrap_or(b))
+}
+
 /// Draw the finished piece: a sticker's print on its white paper, and for everything else what
 /// is seen of each sheet, bottom first.
 fn artwork(d: &Design, sheets: &[Sheet], layout: &Layout, o: &Options) -> Artwork {
+    let whole = [0.0, 0.0, d.size[0], d.size[1]];
     let draw = |r: &Region, colour: &str| {
         write::filled(&write::region_d(&layout.tile(r), o.tolerance_mm).0, colour)
     };
     if let (Mode::Sticker, Some(contour)) = (o.mode, sheets.first()) {
-        // Every colour first spread by the print bleed and clipped to the contour, then every
-        // colour as drawn. Inside the artwork the spreads are covered; at its edge they carry
-        // the outer colours out under the cut line.
-        let spread = d.colours.iter().map(|c| {
-            let wide = geom::offset(&c.region, PRINT_BLEED_MM);
-            draw(&geom::intersection(&wide, &contour.cut), &hex(c.rgb))
-        });
-        let drawn = d.colours.iter().map(|c| draw(&c.region, &hex(c.rgb)));
-        let print: String = spread.chain(drawn).collect();
-        // The finished sticker shows the artwork and the paper round it, not the bleed.
-        let paper = draw(&contour.cut, "#ffffff");
         let face: String = d
             .colours
             .iter()
             .map(|c| draw(&c.region, &hex(c.rgb)))
             .collect();
+        // Past the cut goes more of what is at the cut: the paper, when there is a border of
+        // it, and otherwise the colours, each spread under the artwork that hides the rest.
+        let spread: String = d
+            .colours
+            .iter()
+            .filter(|_| print_bleed(o) > 0.0)
+            .map(|c| draw(&geom::offset(&c.region, print_bleed(o)), &hex(c.rgb)))
+            .collect();
+        let paper = draw(&contour.cut, "#ffffff");
         return Artwork {
+            page: page_of(geom::bounds(&contour.cut).unwrap_or(whole), layout),
             finished: paper + &face,
-            print,
+            print: spread + &face,
         };
     }
     // A layered sheet is drawn with its bleed: the colours above hide it here as they will on
@@ -299,6 +322,7 @@ fn artwork(d: &Design, sheets: &[Sheet], layout: &Layout, o: &Options) -> Artwor
         })
         .collect();
     Artwork {
+        page: page_of(whole, layout),
         finished,
         print: String::new(),
     }
@@ -307,9 +331,12 @@ fn artwork(d: &Design, sheets: &[Sheet], layout: &Layout, o: &Options) -> Artwor
 /// Every finding that has a place, drawn where it is: thin parts filled in red, waste gaps
 /// in amber, specks ringed. Drawn from the findings themselves, so the list and the drawing
 /// cannot disagree.
-fn problems(checks: &[Check], layout: &Layout, o: &Options) -> String {
+///
+/// `sheet` picks the findings about one sheet; without it they are all drawn.
+fn problems(checks: &[Check], sheet: Option<&str>, layout: &Layout, o: &Options) -> String {
     let mut body = String::new();
-    for c in checks {
+    let of_sheet = |c: &&Check| sheet.is_none() || c.sheet.as_deref() == sheet;
+    for c in checks.iter().filter(of_sheet) {
         if c.code == "specks" {
             for s in layout.tile(&c.at) {
                 let Some(b) = geom::bounds(&vec![s]) else {
@@ -391,12 +418,16 @@ fn plan_lines(design: &Design, mut checks: Vec<Check>, o: &Options) -> Plan {
             .sum();
         layers.push(Layer {
             svg: page.document(&body),
+            problems_svg: page.document(""),
             gcode: String::new(),
             nodes,
             parts: (kept.len() + found.len()) * layout.places().count(),
             area_mm2: geom::area(&outlines),
             cut_mm: (geom::perimeter(&outlines) + along) * f64::from(o.gcode_passes.max(1)),
-            material_mm: geom::bounds(&c.region).map_or([0.0, 0.0], |b| [b[2] - b[0], b[3] - b[1]]),
+            material_mm: geom::bounds(&c.region).map_or([0.0, 0.0], |b| {
+                let [x, y] = layout.spread();
+                [b[2] - b[0] + x, b[3] - b[1] + y]
+            }),
             name: colour.clone(),
             hex: colour.clone(),
         });
@@ -422,7 +453,7 @@ fn plan_lines(design: &Design, mut checks: Vec<Check>, o: &Options) -> Plan {
     }
     Plan {
         layers,
-        preview_svg: page.document(&preview),
+        preview_svg: Page(all).document(&preview),
         problems_svg: page.document(""),
         combined_svg: page.document(&combined),
         dxf: dxf::write(&cam),
@@ -494,6 +525,12 @@ mod tests {
             p.size_mm
         );
         assert_eq!(p.design_mm, [60.0, 60.0]);
+        // The blue half, the last sheet, has its own half of each cell, four times over.
+        let of_blue = p.layers[1].material_mm;
+        assert!(
+            (of_blue[0] - (30.0 + 3.0 * 70.6)).abs() < 0.01 && (of_blue[1] - 60.0).abs() < 0.01,
+            "{of_blue:?}"
+        );
         assert!(!p.checks.iter().any(|c| c.code == "tooBig"));
         // Each sheet is its own job, with the machine's origin at the corner of it.
         for l in &p.layers {
@@ -527,5 +564,15 @@ mod tests {
         let b = geom::bounds(&thin.at).unwrap();
         assert!(b[0] > 9.0 && b[2] > 19.9, "{b:?}");
         assert!(p.problems_svg.contains(PROBLEM_HEX));
+        // Of several copies one is looked at, and the finding says so.
+        let set = plan(
+            &[colour([0, 0, 0], geom::rect(0.0, 0.0, 20.0, 0.3))],
+            &[],
+            &Options { copies: 3, ..o },
+        );
+        assert!(set
+            .checks
+            .iter()
+            .any(|c| c.message.ends_with(", on each copy")));
     }
 }

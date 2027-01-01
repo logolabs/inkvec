@@ -394,7 +394,11 @@ export type FileUnits = "mm" | "px96" | "px72";
 /** A fabrication request; lengths in millimetres. Mirrors `inkvec_fab::Options`. */
 export interface FabOptions {
   mode: FabMode;
+  /** Width of the artwork itself, whatever page it was drawn on. */
   widthMm: number;
+  copies: number;
+  /** The cutting mat or the machine's bed, either way round; null when it does not matter. */
+  matMm: [number, number] | null;
   include: string[];
   order: string[];
   bleedMm: number;
@@ -403,6 +407,8 @@ export interface FabOptions {
   stickerMarginMm: number;
   bridgeMm: number;
   stencilMarginMm: number;
+  /** One stencil for each colour, rather than one for all of them together. */
+  stencilPerColour: boolean;
   /** Widest part drawn as one line in "lines" mode; 0 for any width. */
   maxLineMm: number;
   /** The pen or tool line width in "lines" mode. */
@@ -451,7 +457,12 @@ export interface FabAnalysis {
 export interface FabCheck {
   level: "info" | "warn" | "error";
   code: string;
+  /** The sheet it is about, by name; null when it is about the job. */
+  sheet: string | null;
+  /** Of a sheet or a colour, which and how much; of the job, in sentences. */
   message: string;
+  /** What makes it matter, the same for every finding of its kind; may be empty. */
+  why: string;
 }
 
 /** One sheet of a plan. Mirrors `inkvec_fab::Layer`. */
@@ -459,8 +470,13 @@ export interface FabLayer {
   name: string;
   hex: string;
   svg: string;
+  /** What the preflight found on it, drawn to lay over it. */
+  problemsSvg: string;
+  gcode: string;
   nodes: number;
   parts: number;
+  /** How far the tool travels while cutting, every pass counted. */
+  cutMm: number;
   areaMm2: number;
   materialMm: [number, number];
 }
@@ -472,8 +488,14 @@ export interface FabPlan {
   problemsSvg: string;
   combinedSvg: string;
   dxf: string;
-  gcode: string;
+  /** The whole job: every copy, with marks and borders. */
   sizeMm: [number, number];
+  /** One finished design. */
+  designMm: [number, number];
+  /** `FabOptions.matMm`, turned the way the job fits it. */
+  matMm: [number, number] | null;
+  /** The widest design that fits the mat with this many copies. */
+  largestMm: number | null;
   checks: FabCheck[];
 }
 

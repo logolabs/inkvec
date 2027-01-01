@@ -95,12 +95,14 @@ the numbers inside it.
 
 **Fabricate** prepares a drawing for a cutter, in millimetres, through `inkvec-fab`: one
 colour, layered vinyl (each colour running under the ones above by the bleed, with
-registration marks), inlay, print-then-cut sticker, stencil, or Lines for a pen, a scoring
-blade or a laser line. The stage shows the sheets with what preflight found drawn over them
-(parts and gaps narrower than the material's minimum feature, specks, translucency); the
-cutting card holds kerf, mirror, weed border, a router bit's diameter for dogbones, and the
-size-check square; Save writes an SVG per sheet and a combined file, and optionally DXF and
-G-code.
+registration marks), inlay, print-then-cut sticker, a stencil per colour, or Lines for a pen,
+a scoring blade or a laser line, in as many copies as a mat holds. The stage
+(`views/fabricate/stage.ts`) shows the finished piece at its real size, the sheets pulled
+apart, or one sheet on its mat, with what the preflight found drawn over them. The rail
+(`views/fabricate/rail.ts`) asks what is being made (`kinds.ts` holds what each kind sets),
+then the size, then the colours; its foot gives one verdict (`findings.ts`). The tab follows
+the trace until an SVG is opened in it. Save writes an SVG per sheet and a combined file, and
+optionally DXF and a G-code file per sheet.
 
 **Batch** takes a folder and a preset, writes one SVG per file, and keeps failures visible
 after the run rather than letting them scroll away. Any single row can be given a preset of

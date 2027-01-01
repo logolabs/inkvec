@@ -221,6 +221,26 @@ mod tests {
     }
 
     #[test]
+    fn a_stickers_print_bleeds_only_where_the_cut_follows_the_artwork() {
+        let print = |margin| {
+            let o = Options {
+                mode: Mode::Sticker,
+                width_mm: 80.0,
+                sticker_margin_mm: margin,
+                ..Options::default()
+            };
+            let p = prepare(LOGO, &o).unwrap();
+            (p.layers[0].svg.matches("<path").count(), p.size_mm[0])
+        };
+        // With a border of paper the print is the artwork: two colours and the contour.
+        assert_eq!(print(3.0).0, 3);
+        // Without one, each colour also runs past the cut, and the page makes room for it.
+        let (paths, width) = print(0.0);
+        assert_eq!(paths, 5);
+        assert!((width - 83.0).abs() < 0.01, "{width}");
+    }
+
+    #[test]
     fn a_sticker_is_one_piece_around_everything() {
         let o = Options {
             mode: Mode::Sticker,

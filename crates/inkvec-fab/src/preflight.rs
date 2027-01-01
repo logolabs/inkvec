@@ -42,28 +42,29 @@ pub fn colour_checks(chosen: &[&ColourRegion], unsupported: &[String]) -> Vec<Ch
         ));
     }
     for c in chosen {
+        let of_colour = |code, why: &str| Check {
+            why: why.into(),
+            ..Check::new(Level::Warn, code, hex(c.rgb))
+        };
         if c.gradient {
-            out.push(Check::new(
-                Level::Warn,
+            out.push(of_colour(
                 "gradient",
-                format!(
-                    "{} is a gradient. Vinyl is one colour, so it is cut as its average colour.",
-                    hex(c.rgb)
-                ),
+                "A sheet is one colour, so each is cut as its average.",
             ));
         }
         if c.translucent {
-            out.push(Check::new(
-                Level::Warn,
+            out.push(of_colour(
                 "translucent",
-                format!(
-                    "{} is partly transparent. Vinyl is opaque, so it is cut at full strength.",
-                    hex(c.rgb)
-                ),
+                "A sheet is opaque, so each is cut at full strength.",
             ));
         }
     }
     out
+}
+
+/// `n` of something, in words.
+fn several(n: usize, one: &str) -> String {
+    format!("{n} {one}{}", if n == 1 { "" } else { "s" })
 }
 
 /// What goes wrong with a part or a gap that is too narrow, which depends on what is cut.
@@ -76,16 +77,16 @@ struct Narrow {
 fn narrow(o: &Options) -> Narrow {
     match (o.mode, o.cut_style) {
         (Mode::Stencil, _) => Narrow {
-            part: "and may tear or lift",
-            gap: "so paint may not get through",
+            part: "may tear or lift",
+            gap: "paint may not get through",
         },
         (_, CutStyle::Hairline) => Narrow {
-            part: "and may break or burn away",
-            gap: "so the edges beside it may char or break",
+            part: "may break or burn away",
+            gap: "the edges beside them may char or break",
         },
         (_, CutStyle::Filled) => Narrow {
-            part: "and may tear or not stay stuck",
-            gap: "so it will lift with the design when weeding",
+            part: "may tear or not stay stuck",
+            gap: "the waste in them lifts the design when weeding",
         },
     }
 }
@@ -103,19 +104,23 @@ pub fn sheet_checks(s: &Sheet, o: &Options) -> Vec<Check> {
     if total <= 0.0 {
         return Vec::new();
     }
-    let finding = |code, message, at| Check {
+    // One copy is looked at: they are all alike.
+    let each = if o.copies > 1 { ", on each copy" } else { "" };
+    let finding = |code, message: String, why, at| Check {
         sheet: Some(s.name.clone()),
+        why,
         at,
-        ..Check::new(Level::Warn, code, message)
+        ..Check::new(Level::Warn, code, message + each)
     };
     // Morphology also rounds every corner, and a corner is not a narrow part: a part is
-    // longer than it is wide.
-    let long = |s: &Shape| {
-        geom::bounds(&vec![s.clone()])
-            .is_some_and(|b| (b[2] - b[0]).det_hypot(b[3] - b[1]) > 1.5 * w)
+    // longer than it is wide. And what is thinner than the cut is exact is not there at all.
+    let part = |s: &Shape| {
+        let length =
+            geom::bounds(&vec![s.clone()]).map_or(0.0, |b| (b[2] - b[0]).det_hypot(b[3] - b[1]));
+        length > 1.5 * w && geom::shape_area(s) > o.tolerance_mm * length
     };
     let worth = |r: Region| -> Option<(Region, f64)> {
-        let r: Region = r.into_iter().filter(long).collect();
+        let r: Region = r.into_iter().filter(part).collect();
         let a = geom::area(&r);
         (a > (0.002 * total).max(0.05)).then_some((r, a))
     };
@@ -126,11 +131,8 @@ pub fn sheet_checks(s: &Sheet, o: &Options) -> Vec<Check> {
         if let Some((at, a)) = worth(geom::difference(judged, &geom::opening(judged, w))) {
             out.push(finding(
                 "thin",
-                format!(
-                    "{a:.1} mm² in {} place(s) is narrower than {w} mm {}.",
-                    at.len(),
-                    words.part
-                ),
+                format!("{}, {a:.1} mm² in all", several(at.len(), "place")),
+                format!("Narrower than {w} mm: they {}.", words.part),
                 at,
             ));
         }
@@ -139,11 +141,8 @@ pub fn sheet_checks(s: &Sheet, o: &Options) -> Vec<Check> {
     if let Some((at, a)) = worth(geom::difference(&geom::closing(&s.cut, w), &s.cut)) {
         out.push(finding(
             "gaps",
-            format!(
-                "{a:.1} mm² between cuts in {} place(s) is narrower than {w} mm, {}.",
-                at.len(),
-                words.gap
-            ),
+            format!("{}, {a:.1} mm² in all", several(at.len(), "place")),
+            format!("Narrower than {w} mm: {}.", words.gap),
             at,
         ));
     }
@@ -157,10 +156,8 @@ pub fn sheet_checks(s: &Sheet, o: &Options) -> Vec<Check> {
     if !at.is_empty() {
         out.push(finding(
             "specks",
-            format!(
-                "{} piece(s) are smaller than {speck:.1} mm² and are easily lost.",
-                at.len()
-            ),
+            several(at.len(), "piece"),
+            format!("Smaller than {speck:.1} mm²."),
             at,
         ));
     }
@@ -169,8 +166,9 @@ pub fn sheet_checks(s: &Sheet, o: &Options) -> Vec<Check> {
 
 /// Findings about the size of what was written: `paths` closed contours in `nodes` segments.
 pub fn node_checks(name: &str, paths: usize, nodes: usize) -> Vec<Check> {
-    let finding = |level, code, message| Check {
+    let finding = |level, code, message, why| Check {
         sheet: Some(name.to_string()),
+        why,
         ..Check::new(level, code, message)
     };
     let mut out = Vec::new();
@@ -178,18 +176,16 @@ pub fn node_checks(name: &str, paths: usize, nodes: usize) -> Vec<Check> {
         out.push(finding(
             Level::Error,
             "paths",
-            format!(
-                "It has {paths} separate cut paths. Cricut Design Space is reported to refuse files with more than {DESIGN_SPACE_MAX_PATHS}."
-            ),
+            several(paths, "cut path"),
+            format!("Cricut Design Space is reported to refuse files with more than {DESIGN_SPACE_MAX_PATHS}."),
         ));
     }
     if nodes > COMFORTABLE_NODES {
         out.push(finding(
             Level::Warn,
             "nodes",
-            format!(
-                "It has {nodes} path segments; cutter software gets slow to edit files this detailed. A larger tolerance lowers it."
-            ),
+            several(nodes, "path segment"),
+            "Cutter software gets slow to edit files this detailed. Letting the cuts stray further from the drawing lowers it.".into(),
         ));
     }
     out
@@ -244,6 +240,18 @@ mod tests {
     }
 
     #[test]
+    fn a_neck_is_thin_and_what_is_finer_than_the_cut_is_not_there() {
+        let o = Options::default();
+        let block = geom::rect(0.0, 0.0, 20.0, 20.0);
+        let with = |bar: Region| sheet(geom::union(&block, &bar));
+        let found = sheet_checks(&with(geom::rect(20.0, 5.0, 30.0, 5.4)), &o);
+        assert_eq!(found.len(), 1);
+        assert_eq!((found[0].code, found[0].at.len()), ("thin", 1));
+        let hair = with(geom::rect(20.0, 5.0, 30.0, 5.02));
+        assert!(sheet_checks(&hair, &o).is_empty());
+    }
+
+    #[test]
     fn a_sound_sheet_has_no_findings_and_a_speck_is_found() {
         let o = |w| Options {
             min_feature_mm: w,
@@ -258,6 +266,7 @@ mod tests {
         let tiny = sheet(geom::rect(0.0, 0.0, 0.1, 0.1));
         let found = sheet_checks(&tiny, &o(2.0));
         let speck = found.iter().find(|c| c.code == "specks").expect("a speck");
+        assert_eq!(speck.message, "1 piece");
         assert_eq!(speck.at.len(), 1);
         assert_eq!(speck.sheet.as_deref(), Some("sheet"));
     }

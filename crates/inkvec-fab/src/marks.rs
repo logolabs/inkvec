@@ -173,6 +173,8 @@ impl Layout {
                 format!("{} of the {copies} copies fit", holds(&turned))
             };
             let hint = if largest > 1.0 {
+                // Rounded down: what is rounded up does not fit.
+                let largest = (largest * 10.0).floor() / 10.0;
                 format!(" It fits with the design up to {largest:.1} mm wide.")
             } else {
                 String::new()
@@ -202,6 +204,13 @@ impl Layout {
                 (i % self.columns) as f64 * self.pitch[0],
                 (i / self.columns) as f64 * self.pitch[1],
             ]
+        })
+    }
+
+    /// How much every copy together adds to the size of one.
+    pub fn spread(&self) -> [f64; 2] {
+        self.places().fold([0.0, 0.0], |a, p| {
+            [f64::max(a[0], p[0]), f64::max(a[1], p[1])]
         })
     }
 

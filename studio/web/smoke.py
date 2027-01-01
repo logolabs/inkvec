@@ -138,17 +138,17 @@ def flow(page: Page, url: str, out: pathlib.Path, note) -> None:
         page.click('button:has-text("Download SVG")')
     note(f"minify download: {dl.value.suggested_filename}; {page.evaluate('document.body.innerText').count('bytes')} byte mentions")
 
-    # Fabricate: the current trace, cut into sheets, downloaded.
+    # Fabricate: what was traced is there by itself, cut into sheets, and is downloaded.
     page.click('.appbar button:has-text("Fabricate")')
-    page.wait_for_timeout(300)
-    use = page.locator('button:has-text("Use the current trace")')
-    if use.count():
-        use.first.click()
-    page.wait_for_timeout(3000)
+    page.wait_for_selector(".sheetstrip button >> nth=1")
+    page.wait_for_timeout(1000)
     page.screenshot(path=str(out / "08-fabricate.png"))
+    page.click(".sheetstrip button >> nth=1")
+    page.wait_for_timeout(400)
+    page.screenshot(path=str(out / "08-fabricate-sheets.png"))
     with page.expect_download(timeout=60_000) as dl:
-        page.click('.railfoot button.btn.primary')
-    note(f"fabricate download: {dl.value.suggested_filename}")
+        page.click('.fabrail .railfoot button.btn.primary')
+    note(f"fabricate download: {dl.value.suggested_filename}; {page.inner_text('.fabrail .railfoot')!r}")
 
     # Settings and About, and Full screen.
     page.click('.appbar button:has-text("Vectorize")')

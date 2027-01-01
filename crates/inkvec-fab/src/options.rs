@@ -227,8 +227,11 @@ pub struct Check {
     pub code: &'static str,
     /// The sheet it is about, by name; `None` when it is about the job.
     pub sheet: Option<String>,
-    /// What was found, in a sentence.
+    /// What was found: of a sheet or a colour, which and how much; of the job, in sentences.
     pub message: String,
+    /// What makes it matter, the same for every finding of its kind; empty when the message
+    /// says it.
+    pub why: String,
     /// Where it is, on the first copy. Drawn in [`Plan::problems_svg`].
     #[serde(skip)]
     pub at: crate::geom::Region,
@@ -242,6 +245,7 @@ impl Check {
             code,
             sheet: None,
             message,
+            why: String::new(),
             at: Vec::new(),
         }
     }
@@ -257,6 +261,8 @@ pub struct Layer {
     pub hex: String,
     /// The file to cut, sized in millimetres.
     pub svg: String,
+    /// What the preflight found on it, drawn to lay over it, as [`Plan::problems_svg`].
+    pub problems_svg: String,
     /// It as GRBL G-code, lines and arcs, for lasers and plotters: each sheet is its own
     /// material, so its own job.
     pub gcode: String,
@@ -268,8 +274,8 @@ pub struct Layer {
     pub cut_mm: f64,
     /// Material area, square millimetres.
     pub area_mm2: f64,
-    /// The sheet's own artwork extent, width and height in millimetres, without the
-    /// registration marks and border every sheet shares.
+    /// The extent of the sheet's own artwork, every copy of it, width and height in
+    /// millimetres, without the registration marks and border every sheet shares.
     pub material_mm: [f64; 2],
 }
 
@@ -279,7 +285,9 @@ pub struct Layer {
 pub struct Plan {
     /// The sheets, bottom first.
     pub layers: Vec<Layer>,
-    /// The finished piece, for looking at: no marks, no borders.
+    /// The finished piece, every copy of it, for looking at: no marks, no borders. Its page is
+    /// as large as the copies; all of a plan's documents share one frame, whose origin is the
+    /// first copy's upper left corner.
     pub preview_svg: String,
     /// The preflight's problems where they are, drawn to lay over the preview: parts too
     /// thin to weed filled, specks ringed. Empty of shapes when there are none.

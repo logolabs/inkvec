@@ -82,7 +82,7 @@ fn main() {
             .sheet
             .as_deref()
             .map_or(String::new(), |s| format!("{s}: "));
-        println!("  [{:?}] {about}{}", c.level, c.message);
+        println!("  [{:?}] {about}{} {}", c.level, c.message, c.why);
     }
     // `FAB_JSON=1`: also write the analysis and plan as JSON, the shapes the Studio sees.
     if std::env::var_os("FAB_JSON").is_some() {

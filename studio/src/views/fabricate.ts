@@ -136,7 +136,7 @@ export function createFabricate(store: Store): HTMLElement {
 /** Nothing open yet: what the tab is for, and the two ways in. */
 function startScreen(openSvg: () => void, trace: () => void): HTMLElement {
   return h(
-    "div.firstrun.fabstart",
+    "main.firstrun.fabstart",
     null,
     h(
       "div.welcome",

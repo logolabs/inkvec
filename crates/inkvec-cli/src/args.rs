@@ -123,7 +123,7 @@ pub struct Args {
     /// smaller.
     pub minify: bool,
     /// Post-fit passes that trade parameters for structure an artist can edit:
-    /// G1-smooth joins, axis-aligned and equal-length handles, aligned nodes, and
+    /// G1-smooth joins, axis-aligned and equal-length handles, and
     /// self-symmetric rings locked into exact mirrors. Fidelity stays within the
     /// same tolerance; only structure and parameters move.
     pub editability: bool,
@@ -513,7 +513,7 @@ OPTIONS:
                             the same thing. Nothing is rounded and nothing moves -- the
                             same picture, pixel for pixel, about a third smaller
         --editability       Post-fit passes for artists: G1-smooth joins, axis-aligned
-                            and equal-length handles, aligned nodes, and self-symmetric
+                            and equal-length handles, and self-symmetric
                             rings locked into exact mirrors. Every pass is guarded to the
                             same fidelity tolerance; parameters move so structure can too
         --content-units     Scale the fit tolerances (sigma, precision, lambda) with the

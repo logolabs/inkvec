@@ -27,6 +27,7 @@ API in particular should be treated as unstable release to release).
 - **Studio: nothing covers the result.** The card that opened over every new trace is one line under it, and the engine log stays folded until asked for. The Result half leads with what came out: the engine, the denoiser and Editable take a row each, and the quality report says in words what its number means.
 - **Studio on a phone:** two rows of header instead of three, the progress line is a line again (it took most of the screen), and **Tune** opens where it can be seen.
 - **Studio: Fabricate** starts on the app's own ground rather than a white one.
+- **8,000 lines of engine experiments are gone.** They sat behind a `research` build that no release was ever made with, with 33 environment variables of their own. Every drawing is the same as before, byte for byte. What each one measured, where it was worth knowing, is kept in `docs/algorithm`.
 
 ### Fixed
 

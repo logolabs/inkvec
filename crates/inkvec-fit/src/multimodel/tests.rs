@@ -83,7 +83,7 @@ fn open_l_is_two_lines_costing_exactly_five_lambda() {
     .concat();
     for lambda in [1.0, 3.5] {
         let poly = Polyline::with_uniform_sigma(pts.clone(), 0.05, false);
-        let fit = optimal_multimodel_impl(&poly, &cfg(lambda), &Limits::capped(usize::MAX), false);
+        let fit = optimal_multimodel_impl(&poly, &cfg(lambda), &Limits::capped(usize::MAX));
         assert_eq!(fit.vertices, vec![0, 10, 20]);
         assert_eq!(fit.kinds, vec![SegKind::Line, SegKind::Line]);
         assert!(
@@ -111,7 +111,7 @@ fn closed_square_is_four_lines_costing_exactly_twelve_lambda() {
         pts.extend_from_slice(&side[..12]);
     }
     let poly = Polyline::with_uniform_sigma(pts, 0.05, true);
-    let fit = optimal_multimodel_impl(&poly, &cfg(2.0), &Limits::capped(usize::MAX), false);
+    let fit = optimal_multimodel_impl(&poly, &cfg(2.0), &Limits::capped(usize::MAX));
     let mut corners: Vec<usize> = fit.vertices.clone();
     corners.sort_unstable();
     corners.dedup();
@@ -128,7 +128,7 @@ fn open_quarter_circle_is_one_arc_and_costs_no_more() {
     pts.extend(arc_after(Point::new(0.0, 0.0), 0.0, 10.0, 90.0, 12));
     let poly = Polyline::with_uniform_sigma(pts, 0.02, false);
     let lambda = 2.0;
-    let fit = optimal_multimodel_impl(&poly, &cfg(lambda), &Limits::capped(usize::MAX), false);
+    let fit = optimal_multimodel_impl(&poly, &cfg(lambda), &Limits::capped(usize::MAX));
     assert_eq!(fit.vertices, vec![0, 12]);
     assert_eq!(fit.kinds, vec![SegKind::Arc]);
     assert!(
@@ -165,7 +165,7 @@ fn line_into_tangent_arc_breaks_at_the_tangent_point() {
     pts.extend(arc_after(Point::new(0.0, 0.0), 0.0, 10.0, 90.0, 16));
     let poly = Polyline::with_uniform_sigma(pts, 0.005, false);
     let lambda = 2.0;
-    let fit = optimal_multimodel_impl(&poly, &cfg(lambda), &Limits::capped(usize::MAX), false);
+    let fit = optimal_multimodel_impl(&poly, &cfg(lambda), &Limits::capped(usize::MAX));
     assert_eq!(fit.vertices, vec![0, 10, 26]);
     assert_eq!(fit.kinds, vec![SegKind::Line, SegKind::Arc]);
     // The two prices plus whatever the tangent estimator's small disagreement at a curvature
@@ -248,7 +248,7 @@ fn closed_costs(pts: &[Point], sigma: f64, lambda: f64) -> (f64, f64) {
     let want = brute_force_closed(&poly, &c);
     assert!(want.is_finite(), "no finite segmentation");
     (
-        optimal_multimodel_impl(&poly, &c, &Limits::capped(usize::MAX), false).cost,
+        optimal_multimodel_impl(&poly, &c, &Limits::capped(usize::MAX)).cost,
         want,
     )
 }
@@ -329,13 +329,13 @@ fn above_the_point_cap_the_program_runs_on_the_decimated_grid() {
     let poly = Polyline::with_uniform_sigma(pts, 0.02, false);
     let lambda = 1.5;
     let fit = with_dp_max_points(16, || {
-        optimal_multimodel_impl(&poly, &cfg(lambda), &Limits::capped(usize::MAX), false)
+        optimal_multimodel_impl(&poly, &cfg(lambda), &Limits::capped(usize::MAX))
     });
     assert_eq!(fit.vertices, vec![0, 39]);
     assert_eq!(fit.kinds, vec![SegKind::Line]);
     assert!(close(fit.cost, 2.0 * lambda, 1e-9), "cost {}", fit.cost);
     // Without the cap the same input is not one free line: the off-axis points cost.
-    let full = optimal_multimodel_impl(&poly, &cfg(lambda), &Limits::capped(usize::MAX), false);
+    let full = optimal_multimodel_impl(&poly, &cfg(lambda), &Limits::capped(usize::MAX));
     assert!(full.cost > 2.0 * lambda + 0.1, "full cost {}", full.cost);
 }
 
@@ -348,7 +348,7 @@ fn a_span_cap_is_never_decimated() {
         .collect();
     let poly = Polyline::with_uniform_sigma(pts.clone(), 0.1, false);
     let fit = with_dp_max_points(16, || {
-        optimal_multimodel_impl(&poly, &cfg(1.0), &Limits::capped(1), false)
+        optimal_multimodel_impl(&poly, &cfg(1.0), &Limits::capped(1))
     });
     assert_eq!(fit.vertices, (0..40).collect::<Vec<_>>());
     assert_eq!(fit.path.segments.len(), 39);

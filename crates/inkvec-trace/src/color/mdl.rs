@@ -15,8 +15,8 @@ use rayon::prelude::*;
 
 use super::distinct::{side_of, Claim, ColourIds, DistinctImage, Neighbourhoods};
 use super::{
-    de00, oklab_to_rgb, represent, rgb_to_oklab, same_ink_as_accepted, srgb_to_linear, to_hex,
-    Oklab, Palette, PaletteEvidence, BLEND_INTERIOR_FRACTION, BLEND_STRADDLE_FRACTION, BLEND_TMIN,
+    oklab_to_rgb, represent, rgb_to_oklab, same_ink_as_accepted, srgb_to_linear, to_hex, Oklab,
+    Palette, PaletteEvidence, BLEND_INTERIOR_FRACTION, BLEND_STRADDLE_FRACTION, BLEND_TMIN,
     JND_FLOOR, MIN_INK_WEIGHT, PARAMS_PER_INK, STRADDLE_STEP,
 };
 
@@ -137,12 +137,6 @@ pub(crate) fn extract(
         claim: Claim::new(colours),
         scratch: vec![0u8; colours + 1],
         paldbg: inkvec_core::env::flag("INKVEC_PALDBG"),
-        // The perceptual-merge experiment, in a `research` build only.
-        de00_radius: if cfg!(feature = "research") {
-            inkvec_core::env::number("INKVEC_MERGE_DE00").map(|v| v as f32)
-        } else {
-            None
-        },
     };
     for (tested, &(n, _key, c)) in modes.iter().enumerate() {
         if walk.colors.len() >= max_colors {
@@ -204,7 +198,6 @@ struct Walk<'v, 'a> {
     /// One byte per colour for the straddle test.
     scratch: Vec<u8>,
     paldbg: bool,
-    de00_radius: Option<f32>,
 }
 
 impl Walk<'_, '_> {
@@ -239,16 +232,7 @@ impl Walk<'_, '_> {
         if same_ink_as_accepted(c, &self.colors, same_ink_de00, self.paldbg) {
             return false;
         }
-        let merged = if let Some(rad) = self.de00_radius {
-            let d = self
-                .colors
-                .iter()
-                .map(|&p| de00(oklab_to_rgb(c), oklab_to_rgb(p)))
-                .fold(f32::INFINITY, f32::min);
-            d <= rad || nearest <= reach
-        } else {
-            nearest <= self.merge_distance.max(reach)
-        };
+        let merged = nearest <= self.merge_distance.max(reach);
         if merged {
             let worth_it = sigma_noise > 0.0
                 && nearest > JND_FLOOR

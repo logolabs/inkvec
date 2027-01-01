@@ -13,7 +13,7 @@ pipeline through `optimise_for()` (`boundary_opt.rs:601-614`); `optimise_alpha()
 (`boundary_opt.rs:586-594`) is it without an iteration cap and `optimise()`
 (`boundary_opt.rs:568-575`) the same without alpha
 **Pipeline position:** after `refine_junc` (`planar::refine_junctions`, `lib.rs:1133`),
-before `decode` (stage mark `"boundary_opt"`, `lib.rs:1142`). Called once, in
+before the symmetry step (stage mark `"boundary_opt"`, `lib.rs:1142`). Called once, in
 `finish_color_trace_alpha` (`optimise_for`, `lib.rs:1141`), the geometry tail every colour entry point
 shares: the opaque Quality path (`trace_color_full_with_alpha`,
 `lib.rs:742`), the native-alpha path (`native::trace_color`, `native.rs:1098`, the only

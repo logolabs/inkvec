@@ -146,7 +146,6 @@ stage's own reference document — this table only summarizes. Paths are relativ
 | name | value | file:line | controls | basis |
 |---|---|---|---|---|
 | `min_region` shipped default | 2 px | `inkvec-cli/src/args.rs:251`, `inkvec-cli/src/pipeline.rs:183`, `inkvec-trace/src/lib.rs:214` | smallest component kept by despeckle; `min_region.max(2)` is the carve's minimum feature size (`inkvec-trace/src/lib.rs:679`); scaled by the oversampling factor squared above `REF_EXTENT` (`inkvec-cli/src/lib.rs:381-395`) | measured (a 9 px colour-mode floor was tried and measured worse, `inkvec-cli/src/pipeline.rs:176-181`) |
-| `SADDLE_SIGMAS` | 3.0 | `inkvec-trace/src/regions.rs:40-44` | sigma a corner's coverage must clear 0.5 by before a saddle resolves (research build only) | motivated (a standard "three sigma" bar, not swept) |
 | `MAX_FACES` | 65,535 (`u16::MAX`) | `inkvec-trace/src/regions.rs:205-208` | most faces a face map can number; past it `cap_components` merges the smallest components into their neighbours (`inkvec-trace/src/regions.rs:293-416`) | derived (`u16` face ids, `u16::MAX` reserved for the outside of the image) |
 | absorption rounds | 2 | `inkvec-trace/src/regions.rs:768-769, 792` | rounds of whole-sliver absorption | motivated (one dissolved sliver can leave a neighbour thinner) |
 | absorption thinness gate | interior < area/5 | `inkvec-trace/src/regions.rs:678-679, 704` | candidate slivers for blend absorption | motivated |
@@ -266,7 +265,6 @@ to the upstream saddle merge; the two sizes after it choose only speed, never th
 
 | name | value | file:line | controls | basis |
 |---|---|---|---|---|
-| `SADDLE_SIGMAS` (research build) | 3.0 | `inkvec-trace/src/regions.rs:44` | see 04-regions.md; reused unmodified here | motivated |
 | `DIGIT` (`radix_sort_by_node`) | 11 bits (2,048 buckets) | `inkvec-trace/src/planar/cracks.rs:185` | digit width of the incidence radix sort; three passes at 2048 px | motivated (16 KiB of counters stay in L1 cache) |
 | `LANES` (`RowRuns::new`) | 16 labels | `inkvec-trace/src/planar/runs.rs:84` | how many labels a run is extended by at once | motivated (two 128-bit compares on x86-64) |
 
@@ -375,35 +373,6 @@ The rows below say what the comment beside each constant says.
 | `COARSE` | 4 px | `inkvec-trace/src/boundary_opt/folds.rs:36` | side of the fold guard's coarse join grid | motivated (about the length of a swept segment's range) |
 | `MAX_COARSE_CELLS` | 64 | `inkvec-trace/src/boundary_opt/folds.rs:41` | a swept range over more coarse cells is paired with every segment directly instead of entering the grid | motivated (the planar map never has one; keeps a degenerate segment from filling the grid) |
 | `MAX_RANGE_AREA` (segment bucket limit) | cell range `(x1-x0)*(y1-y0) <= 64` | `inkvec-trace/src/boundary_opt/folds.rs:45` | segments the fold guard counts (larger ones are never counted) | motivated (kept exactly from the hash grid it replaced) |
-
-## 09 — Decode ([09-decode.md](09-decode.md))
-
-The `decode` module is compiled only in a research build (`inkvec-trace/src/lib.rs:80-81`).
-
-| name | value | file:line | controls | basis |
-|---|---|---|---|---|
-| `LEAK_GATE` | 0.05 | `inkvec-trace/src/decode.rs:63` | diagnostic threshold on `leak` (not gated on) | none |
-| `MIN_VERTS` / `MAX_VERTS` | 3 / 16 | `inkvec-trace/src/decode.rs:64-65` | vertex-count range a candidate order may propose | none |
-| `MAX_DEV` | 2.0 px | `inkvec-trace/src/decode.rs:68` | worst-case chord deviation before a face is "something else" | none |
-| `CURVE_BIAS_PX` | 0.35 px | `inkvec-trace/src/decode.rs:70` | mean-offset threshold in `is_polygonal`'s curve test | none |
-| `MIN_GAIN` | 0.5 | `inkvec-trace/src/decode.rs:77` | residual-cut fraction of `sse0` required for a decode | measured (screen set: 10 worse/7 better at 1.0, better on every axis at 0.5) |
-| `EVIDENCE_OVERRIDE` | 0.0 (off) | `inkvec-trace/src/decode.rs:88` | residual-ratio threshold to skip the post-solve shape recheck | measured trade-off (0.5 fixes one case, costs 0.6% objective; default declines the trade) |
-| `CURVE_MIN_SAMPLES` | 8 | `inkvec-trace/src/decode.rs:90` | fewest ring samples before the curve test applies | none |
-| `THIN_PX` | 2.5 px | `inkvec-trace/src/decode.rs:96` | width above which a face is not attempted | measured (conditioning cliff location) |
-| `PARAMS_PER_RIBBON` | 10.0 | `inkvec-trace/src/decode.rs:98` | parameter charge for one pooled ribbon | derived |
-| `SHARE_MAX_PX` | 1.75 px | `inkvec-trace/src/decode.rs:101` | widest ribbon `share_widths` will pool | motivated |
-| `MAX_RING_POINTS` | 512 | `inkvec-trace/src/decode.rs:103` | largest ring `ring_of` will accept | motivated |
-| `PIXELS_PER_UNKNOWN` | 4 | `inkvec-trace/src/decode.rs:113` | boundary-cut band pixels required per free coordinate | motivated |
-| `MAX_BBOX_PIXELS` | 20,000 | `inkvec-trace/src/decode.rs:114` | largest face bounding box attempted | none |
-| `GN_ITERS` | 14 | `inkvec-trace/src/decode.rs:119` | Gauss-Newton iteration cap | none |
-| `FD_STEP` | 0.01 px | `inkvec-trace/src/decode.rs:120` | finite-difference step for the coverage derivative | none |
-| `MAX_STEP` | 0.35 px | `inkvec-trace/src/decode.rs:121` | per-iteration vertex step clamp; shared value with `boundary_opt::MAX_STEP` | motivated |
-| `MAX_TOTAL` | 1.0 px | `inkvec-trace/src/decode.rs:130` | cumulative leash from a vertex's starting position | measured (uncapped: one emoji frame drifted to a 13-sided polygon) |
-| `DECODED_SIGMA` | 0.05 px | `inkvec-trace/src/decode.rs:1277` | sigma given to written-back samples | motivated (matches `coverage::DEFAULT_SIGMA_MODEL`) |
-| `SAMPLE_PX` | 1.0 px | `inkvec-trace/src/decode.rs:1278` | spacing of written-back samples along a decoded edge | motivated |
-| GN damping schedule | mu0 1e-3, x4/reject, /3/accept, floor 1e-7, cap 1e9 | `inkvec-trace/src/decode.rs:1066,1181,1185-1186` | Levenberg step damping | motivated (standard schedule shape) |
-| ridge in `varpro` | `1e-6 * trace / k` | `inkvec-trace/src/decode.rs:402` | regularises a fill column with no pixel support | motivated |
-| turning-corner angle floor | 0.4 rad | `inkvec-trace/src/decode.rs:251` | minimum turning angle counted as a corner | none |
 
 ## 10 — Symmetry ([10-symmetry.md](10-symmetry.md))
 
@@ -540,7 +509,6 @@ half-integer lattice points (`inkvec-trace/src/symmetry.rs:19-21,176-186,220,243
 | `KINK_DEG` | 30° | `inkvec-cli/src/editable.rs:91` | a join within a ring turning at most this much is made smooth (`pass_g1`), if the ring still guards | motivated (the artists' joins between curves are smooth or turn by more than 30°: 8.6 % of them in 3-30°, against 25.0 % of the trace's; R3.1) |
 | `COLLINEAR_DEG` | 0.5° | `inkvec-cli/src/editable.rs:94` | two lines meeting at most this far from straight are written as one (`pass_collinear`) | derived (the battery's `collinear` threshold, `AXIS_DEG` in `bench/inkvec_bench/design.py`) |
 | `LEN_MATCH` | 0.10 | `inkvec-cli/src/editable.rs:96` | handle lengths within this ratio are equalised | motivated (the artists' handle-length lift); not swept |
-| `NODE_ALIGN` | 0.30 px | `inkvec-cli/src/editable.rs:98` | node coordinates this close share one value | motivated (98 % of the artists' nodes share a coordinate with another); not swept |
 | `MIRROR_KEEP` | 0.95 | `inkvec-cli/src/editable.rs:100` | share of points whose reflection must find a partner for a mirror lock | none |
 | `EDIT_SLACK` | 0.5 px | `inkvec-cli/src/editable.rs:104` | absolute slack on top of `3σ` in every pass's guard | measured (the deviation the artists' own handles carry from the pixel-optimal fit) |
 | `MIRROR_SLACK` | 1.5 px | `inkvec-cli/src/editable.rs:108` | a mirror lock's guard | motivated (traced halves differ by 1-3 px) |

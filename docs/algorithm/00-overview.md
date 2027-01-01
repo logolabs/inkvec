@@ -98,15 +98,13 @@ each timed by the `Stopwatch` (`crates/inkvec-trace/src/lib.rs:1228`, `mark` at 
 | `despeckle` | `crates/inkvec-trace/src/lib.rs:554` | despeckle | absorb regions below `min_region` into their most common neighbour |
 | `blend_absorb` | `crates/inkvec-trace/src/lib.rs:592` (`absorb_blend_slivers` :562 / `reassign_blend_pixels` :571) | blend absorption | anti-aliased pixels between two inks are not a third ink; stop them minting sliver faces |
 | `merge_bands` | `crates/inkvec-trace/src/lib.rs:621` (`gradient::merge_gradient_bands_with_ink` :600) | gradient bands | whether adjacent palette bands are really one gradient |
-| `carve` | `crates/inkvec-trace/src/lib.rs:691` (`gradient::carve_residual_features_with_detail_noise` :666) | carve | cut out a feature the palette quantised into its surroundings before a gradient is asked to explain it |
+| `carve` | `crates/inkvec-trace/src/lib.rs:691` (`gradient::carve_residual_features` :666) | carve | cut out a feature the palette quantised into its surroundings before a gradient is asked to explain it |
 | `split` | `crates/inkvec-trace/src/lib.rs:705` (`split_components` :696) | split | a face is a *connected* region, not "everywhere this colour appears"; a map with more components than `u16` face ids can number (`MAX_FACES`, 65,535) first has its smallest merged into a neighbour (`regions::cap_components`) |
-| `saddles` | `crates/inkvec-trace/src/lib.rs:1107` (`merge_saddle_faces` :1091) | saddle join | resolve the one ambiguity labels cannot: four pixels meeting diagonally at one corner |
 | `build_map` | `crates/inkvec-trace/src/lib.rs:1111` (`planar::build` :1105) | planar map | shared edges between exactly two faces, from the exact integer label grid, read off its row runs (`planar/cracks.rs`, `planar/runs.rs`) |
 | `symmetry_detect` | `crates/inkvec-trace/src/lib.rs:1126` | refinement setup | since 2026-09-30 this mark times only the setup of the refinement's inputs (each face's fill model and opacity); `symmetry::detect` itself runs inside the next mark |
 | `refine_subpix` | `crates/inkvec-trace/src/lib.rs:1164` (`symmetry::detect` beside `planar::measure_subpixel`, `lib.rs:1125-1129`; `Refined::apply`, `:1155`) | symmetry detect + sub-pixel | find mirror pairs on the label lattice, where the comparison is exact, and, at the same time, measure where each boundary point sits along its local normal (the 0.5-coverage level); both only read the lattice map, so they run side by side under `rayon::join`, and the measured points are written back afterwards |
 | `refine_junc` | `crates/inkvec-trace/src/lib.rs:1164` (`planar::refine_junctions` :1158) | junctions | settle shared endpoints |
 | `boundary_opt` | `crates/inkvec-trace/src/lib.rs:1172` (`boundary_opt::optimise_for` :1166) | boundary solve | move every boundary point at once so the *rendered* partition matches the image; not run when its band tables would pass a memory budget (`boundary_opt/band.rs`) |
-| `decode` | `crates/inkvec-trace/src/lib.rs:1189` (`decode::decode_faces` :1178) | decode | order-first colour/geometry fix for faces too thin to own a fully-covered pixel; off unless `INKVEC_DECODE` (*research build*) is set |
 | `symmetry` | `crates/inkvec-trace/src/lib.rs:1199` (`symmetry::enforce` :1197) | symmetry enforce | put back the exactness every upstream tie-break quietly broke |
 | — | `crates/inkvec-cli/src/pipeline.rs:260` (`trace_total`) | — | end of the `inkvec_trace` half |
 | — | `crates/inkvec-cli/src/pipeline.rs:529` (`fit_dp`) | curve fit | one global DP per boundary over lines, cubics and arcs, MDL cost; a whole-boundary primitive is offered beside it and taken when it costs less (`inkvec_fit::choice`) |
@@ -120,7 +118,7 @@ each timed by the `Stopwatch` (`crates/inkvec-trace/src/lib.rs:1228`, `mark` at 
 Fast mode (`--mode fast`) takes another route through the same table. Its front end
 (`crates/inkvec-trace/src/fast/front.rs`) replaces the marks from `palette` to `split` with
 its own `palette`, `slivers`, `despeckle`, `split` and `ramps`; it shares `build_map`,
-`refine_subpix`, `refine_junc` and `symmetry`, and skips `decode` (`lib.rs:1152`) and
+`refine_subpix`, `refine_junc` and `symmetry`, and skips
 `boundary_opt`, which runs in Fast only when `--mode balanced` caps it by iterations
 (`boundary_opt.rs:608`). Under `fit_dp` it runs a Potrace-class fitter instead of the DP,
 and it skips `repair` and shape harmonization (`repair_fits` and `emit_options` in

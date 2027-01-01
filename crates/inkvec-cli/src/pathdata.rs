@@ -121,7 +121,7 @@ pub(crate) fn fmt_fitted(path: &FittedPath, closed: bool, decimals: usize, d: &m
         decimals, path.start.x, decimals, path.start.y
     ));
     // `S` restates a cubic whose first control point is the reflection of the previous
-    // one's second, which is exactly what `merge::snap_smooth_joins` arranges. Written
+    // one's second. Written
     // out it is the same curve in two fewer numbers; the reader reconstructs the handle.
     // Detected here from the geometry rather than carried on the segment, so nothing
     // upstream has to track it and a curve that happens to be smooth gets the short form
@@ -236,8 +236,7 @@ pub(crate) fn fmt_ring_with(
             let from = std::mem::replace(&mut at, seg.end());
             // `S` restates a cubic whose first control point is the reflection of the
             // previous one's second -- the same curve in two fewer numbers, which is what
-            // `merge::snap_smooth_joins` arranges and what artists write (60% of their
-            // smooth cubic joins are exactly this).
+            // artists write (60% of their smooth cubic joins are exactly this).
             //
             // Tested on the *rounded* values, not the floats: those are what the reader
             // gets, and a reflection that holds only before rounding would decode to a

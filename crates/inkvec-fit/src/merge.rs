@@ -46,7 +46,7 @@
 //! Stage 6 of the shipping fit (see the crate overview): `crate::multimodel` calls
 //! [`merge_free_cubics`] and then [`sharpen_corners`] on every uncapped fit, on the
 //! centred polyline, and `inkvec-cli`'s ring assembly calls both again after its own
-//! edits. The research-only snaps (`snap`) are the same kind of peephole pass. Paths come
+//! edits. Paths come
 //! in and go out as [`FittedPath`]s in px; `vertices` are indices into the measured
 //! polyline and are kept aligned with the segments.
 //!
@@ -831,13 +831,6 @@ fn unit_vec(v: Vec2) -> Option<Vec2> {
         None
     }
 }
-
-// The research-only snap passes, `snap_axis_aligned` (`INKVEC_AXIS`) and
-// `snap_smooth_joins` (`INKVEC_G1`).
-#[cfg(feature = "research")]
-mod snap;
-#[cfg(feature = "research")]
-pub use snap::{snap_axis_aligned, snap_smooth_joins, PARAMS_AXIS_LINE, PARAMS_SMOOTH_CUBIC};
 
 #[cfg(test)]
 mod tests;

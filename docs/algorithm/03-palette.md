@@ -432,7 +432,7 @@ listed on the function (`native.rs:295-304`):
   (`BlendEvidence::measure`, `native/palette.rs:422-480`);
 - the representation test measures in the six two-ground sRGB coordinates, with the clear ground
   always among the inks a pixel may be a mixture of (`native/palette.rs:334-355`);
-- there is no `INKVEC_MERGE_DE00` experiment and the same-ink floor does not print.
+- the same-ink floor does not print.
 
 The rarity exemption is `rarity_exempt` (`native/palette.rs:228-266`), applied at
 `native/palette.rs:308-311`: a candidate is never rare when nothing is accepted yet, as in the
@@ -705,13 +705,11 @@ exactly the bug `SAME_INK_DE00` exists to fix.
 
 ## Environment overrides
 
-Since the settings cleanup (CHANGELOG, 0.2.0, *Changed*) the engine reads its environment through one helper (`inkvec_core::env`): a switch is off when unset, empty or `0`, and every variable is read once per process. Variables marked *removed* below are gone (their defaults are constants now); those marked *research build* are read only by a binary built with `--features research`. The full list, with what is left and why, is [`docs/internal/env-vars.md`](../internal/env-vars.md).
+Since the settings cleanup (CHANGELOG, 0.2.0, *Changed*) the engine reads its environment through one helper (`inkvec_core::env`): a switch is off when unset, empty or `0`, and every variable is read once per process. Variables marked *removed* below are gone (their defaults are constants now). The full list, with what is left and why, is [`docs/internal/env-vars.md`](../internal/env-vars.md).
 
 | variable | effect | default | source |
 |---|---|---|---|
 | `INKVEC_PALDBG` | prints per-candidate accept/reject diagnostics, the same-ink verdicts, the representation votes and the intake measurements to stderr | unset (silent) | `color/mdl.rs:138`, `color/mdl.rs:271-287`, `color.rs:950-958`, `native/palette.rs:184`, `native/palette.rs:359-369`, `inkvec-trace/src/lib.rs:392-397` |
-| `INKVEC_MERGE_DE00` (*research build*) | replaces the OKLab merge radius with a CIEDE2000 radius | unset | `color/mdl.rs:139-144`, `color/mdl.rs:229-236` |
-| `INKVEC_PALETTE_RGB` (*research build*) | clusters in plain sRGB instead of OKLab | off | `color.rs:91-105` |
 | `INKVEC_NOISE_SIGMAS` (*removed*) | overrode `ev.noise_sigmas` | — | the soft-intake gate chooses `NOISE_SIGMAS` / `SOFT_NOISE_SIGMAS` |
 | `INKVEC_SAME_INK_DE00` (*removed*) | overrode `ev.same_ink_de00` | — | the soft-intake gate chooses `SAME_INK_DE00` / `SOFT_SAME_INK_DE00` |
 | `INKVEC_NO_INK_ESCAPE` (*removed*) | disabled the MDL `worth_it` escape | — | the escape is always on (`color/mdl.rs:239-248`) |

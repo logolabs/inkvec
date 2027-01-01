@@ -117,22 +117,6 @@ pub(crate) fn linear_to_srgb(c: f32) -> f32 {
     }
 }
 
-/// Cluster in plain sRGB instead of OKLab. Not a shipping option: it is here so the
-/// question "what if grouping were done in RGB" can be answered with a measurement
-/// rather than an argument. Both transforms honour it, so they stay inverses.
-/// `INKVEC_PALETTE_RGB`, in a `research` build only; a constant `false` otherwise.
-#[inline]
-fn palette_rgb_space() -> bool {
-    #[cfg(feature = "research")]
-    {
-        // Asked once per pixel, so cached here rather than looked up each time.
-        static F: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        *F.get_or_init(|| inkvec_core::env::flag("INKVEC_PALETTE_RGB"))
-    }
-    #[cfg(not(feature = "research"))]
-    false
-}
-
 /// sRGB in `[0, 1]` to OKLab (Ottosson).
 ///
 /// Decode to linear RGB, multiply by Ottosson's `M1` to get cone-like `(l, m, s)`, take the
@@ -140,13 +124,6 @@ fn palette_rgb_space() -> bool {
 /// 1 for white; `a` and `b` stay within about ±0.4 for sRGB colours. The cube root is
 /// defined for negative input, so out-of-gamut values do not produce NaN.
 pub fn rgb_to_oklab(rgb: [f32; 3]) -> Oklab {
-    if palette_rgb_space() {
-        return Oklab {
-            l: rgb[0],
-            a: rgb[1],
-            b: rgb[2],
-        };
-    }
     let r = srgb_to_linear(rgb[0]);
     let g = srgb_to_linear(rgb[1]);
     let b = srgb_to_linear(rgb[2]);
@@ -173,9 +150,6 @@ pub fn rgb_to_oklab(rgb: [f32; 3]) -> Oklab {
 /// channel after encoding, so the round trip holds (to float rounding) only inside the
 /// gamut.
 pub fn oklab_to_rgb(c: Oklab) -> [f32; 3] {
-    if palette_rgb_space() {
-        return [c.l, c.a, c.b];
-    }
     let l_ = c.l + 0.396_337_78 * c.a + 0.215_803_76 * c.b;
     let m_ = c.l - 0.105_561_346 * c.a - 0.063_854_17 * c.b;
     let s_ = c.l - 0.089_484_18 * c.a - 1.291_485_5 * c.b;

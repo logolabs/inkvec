@@ -20,8 +20,9 @@ that the engine read 91 distinct variables at 104 sites through four copy-pasted
   process, so a trace never sees a value change halfway.
 - **What may stay.** A variable that changes the output stays only if it is an A/B switch the
   CHANGELOG documents or a benchmark script sets. Diagnostics (stderr traces, dump files) stay:
-  they never change the SVG. Experiments move behind the `research` cargo feature of the crate
-  that owns them (`inkvec-trace`, `inkvec-fit`; `inkvec-cli`'s `research` turns both on).
+  they never change the SVG. Experiments live on their own branch until they
+  ship: the 33 that used to sit behind a `research` cargo feature were removed, as no release
+  was ever built with it.
   Everything else became a named constant next to its use.
 - **Adding one.** Do not, unless it is a diagnostic or a switch a benchmark needs. A real choice
   belongs in `inkvec::Options`, where the schema, the bindings, the server and Studio see it.
@@ -48,19 +49,18 @@ Every name read anywhere in `crates/` on main 34caf25, by class, and the names a
 tree since. *Read at* is where it is read now, a quoted `"INKVEC_*"` literal in a `.rs` file,
 re-resolved on 2026-10-04 against main 757dd03, after the Wave B merges; for a removed one it
 is where it was read on main 34caf25. *Set by* is, for a name still read, every place outside
-the Rust sources that mentions it now (bench scripts, CI, docs, bindings, the `research`
-feature notes in a crate's `Cargo.toml`); for a removed one, every place that mentioned it on
+the Rust sources that mentions it now (bench scripts, CI, docs, bindings); for a removed one, every place that mentioned it on
 34caf25.
 
 | class | count |
 |---|---|
 | (a) DELETE: now a named constant | 51 |
-| (b) RESEARCH: `--features research` only | 33 |
+| (b) RESEARCH: experiments no release was built with, removed since | 33 |
 | (d) DEBUG / BENCH: kept, read through `inkvec_core::env` | 31 |
 | (e) Deployment, packaging and test harness: not engine settings, left as they were | 12 |
 | total names read anywhere in `crates/` on main 34caf25 | 127 |
 | (e) test-harness names added since 34caf25 (the Fast-mode replay and faces tests, the env helper's own test) | 6 |
-| (d) stroke-stage names added since 34caf25 (`INKVEC_RIBBONS` and its three stderr traces, `_BRANCHES`, `_CHAINS`, `_DEBUG`; read in every build, not only `research`) | 4 |
+| (d) stroke-stage names added since 34caf25 (`INKVEC_RIBBONS` and its three stderr traces, `_BRANCHES`, `_CHAINS`, `_DEBUG`; read in every build) | 4 |
 
 No name from an unmerged research branch is listed: only what the code in this tree reads.
 
@@ -115,44 +115,6 @@ No name from an unmerged research branch is listed: only what the code in this t
 | `INKVEC_TAPERDBG` | flag | off | crates/inkvec-trace/src/planar/junctions.rs:69 | CHANGELOG.md, docs/algorithm/07-subpixel.md | taper fits (was `TAPERDBG`, renamed to the prefix). |
 | `INKVEC_TIMING` | flag | off | crates/inkvec-cli/src/pipeline.rs:761, crates/inkvec-cli/src/ribbons.rs:248, crates/inkvec-cli/src/rings.rs:286 (+6) | docs/algorithm/00-overview.md, docs/algorithm/04-regions.md, docs/algorithm/05-gradients.md, docs/algorithm/10-symmetry.md, docs/algorithm/12-repair.md, docs/algorithm/13-emit.md, docs/algorithm/14-fast-mode.md | stage timings on stderr (Stopwatch and per-stage logs). |
 | `INKVEC_UNDERLAP` | number (px) | `UNDERLAP` | crates/inkvec-cli/src/seams.rs:86 | CHANGELOG.md | seam underlap reach, `0` off (CHANGELOG 0.2.0). |
-
-## (b) RESEARCH: `--features research` only
-
-| variable | type | default | read at | set by (outside the source) | what / why |
-|---|---|---|---|---|---|
-| `INKVEC_AXIS` | flag | off | crates/inkvec-fit/src/multimodel.rs:265 | crates/inkvec-fit/Cargo.toml, docs/algorithm/11-fitting.md | `merge::snap_axis_aligned`. |
-| `INKVEC_DECODE` | flag | off | crates/inkvec-trace/src/lib.rs:1177 | crates/inkvec-trace/Cargo.toml, docs/algorithm/00-overview.md, docs/algorithm/09-decode.md, tools/quality_audit/REPORT-2026-09-26.md | order-first decoding (`decode` module, 2,100 lines; `decode_faces` was 57 KiB of the release binary). |
-| `INKVEC_DECODEDBG` | flag | off | crates/inkvec-trace/src/decode.rs:576, crates/inkvec-trace/src/decode.rs:905, crates/inkvec-trace/src/decode.rs:912 | docs/algorithm/09-decode.md | decode trace. |
-| `INKVEC_DECODE_GAIN` | number | `MIN_GAIN` 0.5 | crates/inkvec-trace/src/decode.rs:773 | docs/algorithm/09-decode.md | decode residual cut. |
-| `INKVEC_DECODE_KEEPFILL` | flag | off | crates/inkvec-trace/src/decode.rs:812 | docs/algorithm/09-decode.md | decode keeps the face's fill model. |
-| `INKVEC_DECODE_LEAK` | number | `LEAK_GATE` 0.05 | crates/inkvec-trace/src/decode.rs:575 | docs/algorithm/09-decode.md | decode leak gate. |
-| `INKVEC_DECODE_MS` | number (ms) | caller budget | crates/inkvec-trace/src/decode.rs:573 | docs/algorithm/09-decode.md | decode time budget. |
-| `INKVEC_DECODE_OVERRIDE` | number | `EVIDENCE_OVERRIDE` 0.0 | crates/inkvec-trace/src/decode.rs:748 | docs/algorithm/09-decode.md | decode evidence override. |
-| `INKVEC_DECODE_RECHECK` | number | 1.0 (on) | crates/inkvec-trace/src/decode.rs:751 | docs/algorithm/09-decode.md | decode post-solve recheck. |
-| `INKVEC_DECODE_SHARE` | flag | off | crates/inkvec-trace/src/decode.rs:834 | docs/algorithm/09-decode.md | decode ribbon width pooling. |
-| `INKVEC_DECODE_THIN` | number (px) | `THIN_PX` 2.5 | crates/inkvec-trace/src/decode.rs:680, crates/inkvec-trace/src/decode/ribbon.rs:91 | docs/algorithm/09-decode.md | decode width gate. |
-| `INKVEC_EDGE_INK_DE00` | number | 4.0 | crates/inkvec-trace/src/ink_ideas.rs:874 | nothing | ink_ideas rule 5. |
-| `INKVEC_EDIT_PASSES` | text list | all | crates/inkvec-cli/src/editable.rs:1286 | nothing | run only the named editability passes, to price each. |
-| `INKVEC_FREE_CUBIC` | flag | off | crates/inkvec-fit/src/candidates.rs:85 | crates/inkvec-fit/Cargo.toml, docs/algorithm/11-fitting.md | free-tangent cubic candidate (does not pay; see candidates.rs). |
-| `INKVEC_G1` | flag | off | crates/inkvec-fit/src/multimodel.rs:270 | crates/inkvec-fit/Cargo.toml, docs/algorithm/11-fitting.md, docs/algorithm/13-emit.md, tools/quality_audit/REPORT-2026-09-26.md | `merge::snap_smooth_joins`. |
-| `INKVEC_G1DBG` | flag | off | crates/inkvec-fit/src/merge/snap.rs:250 | docs/algorithm/11-fitting.md | snap_smooth_joins trace. |
-| `INKVEC_INK_IDEA` | text | unset | crates/inkvec-trace/src/lib.rs:520 | crates/inkvec-trace/Cargo.toml | one of five ink-grouping rules (`ink_ideas`, already research-only). |
-| `INKVEC_INK_KAPPA` | number | `KAPPA_DEFAULT` | crates/inkvec-trace/src/ink_ideas.rs:407, crates/inkvec-trace/src/ink_ideas.rs:499 | nothing | ink_ideas rules 1-2. |
-| `INKVEC_INK_MAX_MERGES` | number | 400000 | crates/inkvec-trace/src/ink_ideas.rs:552 | nothing | ink_ideas rule 3. |
-| `INKVEC_INK_PLANE` | switch | on | crates/inkvec-trace/src/ink_ideas.rs:122 | nothing | ink_ideas plane residuals. |
-| `INKVEC_INK_TINT_MAX` | number | 3.0 | crates/inkvec-trace/src/ink_ideas.rs:224 | nothing | ink_ideas tint cap. |
-| `INKVEC_LOSSY_KEEP_NOISE` | flag | off | crates/inkvec-trace/src/lib.rs:440 | nothing | keep the pre-regularisation noise estimate. |
-| `INKVEC_LOSSY_REGULARIZE` | flag | off | crates/inkvec-trace/src/lib.rs:1220 | crates/inkvec-trace/Cargo.toml, docs/algorithm/05-gradients.md | re-label a lossy intake (`regularize::labels`). |
-| `INKVEC_MERGE_COMMON_PIXELS` | flag | off | crates/inkvec-trace/src/gradient/bands.rs:490 | crates/inkvec-trace/Cargo.toml, docs/algorithm/05-gradients.md | band merge priced on common pixels. |
-| `INKVEC_MERGE_DE00` | number | unset | crates/inkvec-trace/src/color/mdl.rs:142, crates/inkvec-trace/src/color/reference_tests.rs:444 | crates/inkvec-trace/Cargo.toml, docs/algorithm/03-palette.md, tools/quality_audit/REPORT-2026-09-26.md | perceptual (dE00) ink merge radius. |
-| `INKVEC_PALETTE_RGB` | flag | off | crates/inkvec-trace/src/color.rs:101 | crates/inkvec-trace/Cargo.toml, docs/algorithm/03-palette.md | cluster the palette in sRGB instead of OKLab. |
-| `INKVEC_POTTS_SCALE` | number | 1.0 | crates/inkvec-trace/src/ink_ideas.rs:635 | nothing | ink_ideas rule 3 price. |
-| `INKVEC_SADDLE` | flag | off | crates/inkvec-trace/src/regions.rs:91 | crates/inkvec-trace/Cargo.toml, docs/algorithm/04-regions.md, docs/algorithm/06-planar-map.md, tools/quality_audit/REPORT-2026-09-26.md | saddle-corner face merging (`merge_saddle_faces`). |
-| `INKVEC_SADDLEDBG` | flag | off | crates/inkvec-trace/src/regions.rs:94 | docs/algorithm/04-regions.md, docs/algorithm/06-planar-map.md | saddle trace. |
-| `INKVEC_STRUCTURAL` | flag | off | crates/inkvec-cli/src/pipeline.rs:732, crates/inkvec-fit/src/multimodel.rs:260 | crates/inkvec-fit/Cargo.toml, docs/algorithm/01-intake.md, docs/algorithm/11-fitting.md, tools/quality_audit/REPORT-2026-09-26.md | structural MDL simplifier (fit) and its transactional baseline (CLI). |
-| `INKVEC_STRUCTURAL_MAX_DIST` | number (px) | 0.85 | crates/inkvec-fit/src/structural/simplify.rs:92 | nothing | structural simplifier deviation bound. |
-| `INKVEC_STRUCTURAL_SIGMA_CAP` | number | 2.0 | crates/inkvec-fit/src/structural/simplify.rs:110 | nothing | structural simplifier sigma cap. |
-| `INKVEC_WITNESS_TAU` | number | 0.2 | crates/inkvec-trace/src/ink_ideas.rs:797 | nothing | ink_ideas rule 4. |
 
 ## (a) DELETE: now a named constant
 

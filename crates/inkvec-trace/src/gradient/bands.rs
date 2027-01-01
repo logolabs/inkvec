@@ -190,9 +190,8 @@ impl MergeBudget {
     }
 }
 
-/// The merge gain on common observations: for a smooth pair under region recovery (the
-/// default), and for every pair in a research build (`INKVEC_MERGE_COMMON_PIXELS`), which
-/// would need rendered-image validation to be the default (the split is not a render).
+/// The merge gain on common observations, for a smooth pair under region recovery (the
+/// default).
 /// Both explain the same union-interior pixels, the former interface too if evidence permits.
 ///
 /// Over a strided subsample of `m` of the `n` interior evidence pixels of `a ∪ b`
@@ -500,10 +499,6 @@ fn merge_bands_budgeted(
         gains: HashMap::new(),
         inner_blends,
         mergedbg: inkvec_core::env::flag("INKVEC_MERGEDBG"),
-        // Explicit experiment (research builds only); the measured production objective
-        // remains the default.
-        common_pixels: cfg!(feature = "research")
-            && inkvec_core::env::flag("INKVEC_MERGE_COMMON_PIXELS"),
         budget,
     };
     merge.run(&live);
@@ -875,8 +870,6 @@ struct Agglomeration<'a> {
     inner_blends: bool,
     /// `INKVEC_MERGEDBG`: print the merge decisions on large pairs.
     mergedbg: bool,
-    /// `INKVEC_MERGE_COMMON_PIXELS` (research builds): price every pair on common pixels.
-    common_pixels: bool,
     /// The work cap and the caller's deadline (see [`MergeBudget`]).
     budget: MergeBudget,
 }
@@ -1175,8 +1168,7 @@ impl Agglomeration<'_> {
 
     /// The [`gain_work`] of every common-pixel gain the next [`Self::best_gain`] will
     /// compute: each candidate pair it visits whose union is cached and a gradient, priced on
-    /// common pixels ([`Self::pair_gain`]: a smooth pair, or every pair under
-    /// `INKVEC_MERGE_COMMON_PIXELS`) and not yet in `gains`. The same filters as
+    /// common pixels ([`Self::pair_gain`]: a smooth pair) and not yet in `gains`. The same filters as
     /// `best_gain`, in the same order; a sum, so the order of the hash maps does not matter.
     fn pending_gain_work(&self) -> u64 {
         let mut work = 0u64;
@@ -1196,7 +1188,7 @@ impl Agglomeration<'_> {
                     .cache
                     .get(&(a as u32, b as u32))
                     .is_some_and(|(u, _)| u.model.is_gradient());
-                if gradient_union && (self.common_pixels || self.smooth_pair(a, b)) {
+                if gradient_union && self.smooth_pair(a, b) {
                     work = work
                         .saturating_add(gain_work(self.members[a].len() + self.members[b].len()));
                 }
@@ -1245,8 +1237,7 @@ impl Agglomeration<'_> {
     /// not cached or is flat (only gradient unions merge).
     ///
     /// The legacy gain is `cost(a) + cost(b) − cost(a ∪ b)`, each cost `0.5·chi² +
-    /// λ·params` on that fit's own samples. For a smooth pair (or with
-    /// `INKVEC_MERGE_COMMON_PIXELS`) the gain is instead [`common_pixel_gain`], both
+    /// λ·params` on that fit's own samples. For a smooth pair the gain is instead [`common_pixel_gain`], both
     /// alternatives priced on the same union-interior pixels; it is computed once per
     /// union fit and cached in `gains`, and a union with no evidence pixels scores
     /// negative infinity.
@@ -1269,7 +1260,7 @@ impl Agglomeration<'_> {
         }
         let legacy_gain = fits[a].cost + fits[b as usize].cost - union.cost;
         let inner = self.smooth_pair(a, b as usize);
-        let gain = if self.common_pixels || inner {
+        let gain = if inner {
             let (fitter, group) = (&self.fitter, &self.group);
             // Priced once per union fit: it reads only the pair's members and
             // fits, and both are fixed until one of them merges, which drops it.
@@ -1309,9 +1300,6 @@ impl Agglomeration<'_> {
             }
             _ => gain,
         };
-        if self.mergedbg && self.common_pixels {
-            eprintln!("common: a={a} b={b} legacy={legacy_gain:.3} common={gain:.3}");
-        }
         if self.mergedbg && members[a].len() + members[b as usize].len() > 200 {
             eprintln!(
                 "merge: a={a}({}) {:?} cost {:.0} | b={b}({}) {:?} cost {:.0} | union {:?} chi2 {:.0} cost {:.0} | gain {gain:.0}",
@@ -1357,14 +1345,14 @@ impl Agglomeration<'_> {
         // would never be refitted, and a union that came out flat before the region grew
         // can come out a gradient after (two noto icons moved 0.005 dE00 when these were
         // kept). Gradient unions are kept stale and refitted only when they would win.
-        let (common_pixels, inner_blends) = (self.common_pixels, self.inner_blends);
+        let inner_blends = self.inner_blends;
         self.gains
             .retain(|&(x, y), _| x != a && y != a && x != b && y != b);
         self.cache.retain(|&(x, y), (fit, _)| {
             x != b && y != b && (fit.model.is_gradient() || (x != a && y != a))
                 // Common-evidence gains do not inherit the legacy stale-cost bound.
                 // Refit affected candidates before ranking, not only after winning.
-                && (!(common_pixels || inner_blends) || (x != a && y != a))
+                && (!inner_blends || (x != a && y != a))
         });
         // The stale cost is left as fitted without the absorbed pixels. That is an
         // *under*estimate of the true union cost, so the stale gain is an overestimate and

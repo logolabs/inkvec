@@ -942,9 +942,8 @@ Fast mode's fitter reads neither these polylines nor their sigmas: it fits the m
 directly, in pixels, with its own tolerances (see `14-fast-mode.md`). So in Fast mode
 `fit_boundaries` (`pipeline.rs:659-795`) builds the content-unit polylines, the per-edge λ
 multipliers and the `content_scale` they need only when something reads them:
-`--editability`, whose passes read the polylines, or the research build's structural
-baseline (`INKVEC_STRUCTURAL`). The condition is
-`need_polys = !fast || args.editability || structural` (`pipeline.rs:668-669`); otherwise
+`--editability`, whose passes read the polylines. The condition is
+`need_polys = !fast || args.editability` (`pipeline.rs:668-669`); otherwise
 `Fits::polys` and `Fits::lambda_scales` are empty, and the fitted paths, which depend on
 neither, are unchanged (0.47 ms of the fit stage at 2048 px, `pipeline.rs:651-658`). Quality
 builds them, and then fits each boundary on every core through
@@ -1497,7 +1496,7 @@ three rules "Not from the literature"; "See also" Richardt et al., EGSR 2014
 
 ## Environment overrides
 
-Since the settings cleanup (CHANGELOG, 0.2.0, *Changed*) the engine reads its environment through one helper (`inkvec_core::env`): a switch is off when unset, empty or `0`, and every variable is read once per process. Variables marked *removed* below are gone (their defaults are constants now); those marked *research build* are read only by a binary built with `--features research`. The full list, with what is left and why, is [`docs/internal/env-vars.md`](../internal/env-vars.md).
+Since the settings cleanup (CHANGELOG, 0.2.0, *Changed*) the engine reads its environment through one helper (`inkvec_core::env`): a switch is off when unset, empty or `0`, and every variable is read once per process. Variables marked *removed* below are gone (their defaults are constants now). The full list, with what is left and why, is [`docs/internal/env-vars.md`](../internal/env-vars.md).
 
 | variable | effect | default | source |
 |---|---|---|---|

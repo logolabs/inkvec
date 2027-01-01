@@ -109,11 +109,9 @@ use inkvec_core::math::DetMath;
 
 pub(crate) use crate::candidates::{
     best_cubic, bow_penalty, chi2_cubic, edge_terms, line_cost_terms, raw_moments_direct,
-    scatter_min_eigen, try_arc, try_ellipse, try_free_cubic, unit, CirclePrefix, Cubic,
+    scatter_min_eigen, try_arc, try_ellipse, unit, CirclePrefix, Cubic,
 };
-pub use crate::candidates::{
-    fit_cubic_moments, free_cubic_fit, params_cubic, MAX_ARM, MAX_RESIDUAL_SAMPLES,
-};
+pub use crate::candidates::{fit_cubic_moments, params_cubic, MAX_ARM, MAX_RESIDUAL_SAMPLES};
 use crate::curves::Segment;
 use crate::nearest::PathPieces;
 pub(crate) use crate::tangents::{arc_lengths, g1_break_radians, symmetric_tangent, turn_angle};
@@ -240,12 +238,6 @@ pub fn draft(poly: &Polyline, cfg: &FitConfig) -> FittedPath {
     path
 }
 
-/// Baseline for transactional structural trials, without changing process-wide
-/// environment variables (boundary fitting is parallel).
-pub fn optimal_multimodel_without_structural(poly: &Polyline, cfg: &FitConfig) -> FittedPath {
-    optimal_multimodel_impl(poly, cfg, &Limits::capped(usize::MAX), false).path
-}
-
 /// As [`optimal_multimodel`], but forbidding any single segment from spanning more than
 /// `max_span` measured points.
 ///
@@ -271,42 +263,16 @@ pub fn optimal_multimodel_capped_full(
     cfg: &FitConfig,
     max_span: usize,
 ) -> MultimodelFit {
-    optimal_multimodel_impl(poly, cfg, &Limits::capped(max_span), research::structural())
-}
-
-/// The experimental post-fit passes, each off unless its variable is set in a `research`
-/// build (see `docs/internal/env-vars.md`). Without the feature the passes are not
-/// compiled and [`research::structural`] is a constant `false`.
-mod research {
-    /// `INKVEC_STRUCTURAL`: the structural simplifier (`crate::structural::simplify_with_poly`).
-    pub(super) fn structural() -> bool {
-        cfg!(feature = "research") && inkvec_core::env::flag("INKVEC_STRUCTURAL")
-    }
-    /// `INKVEC_AXIS`: `crate::merge::snap_axis_aligned`.
-    #[cfg(feature = "research")]
-    pub(super) fn axis() -> bool {
-        inkvec_core::env::flag("INKVEC_AXIS")
-    }
-    /// `INKVEC_G1`: `crate::merge::snap_smooth_joins`.
-    #[cfg(feature = "research")]
-    pub(super) fn g1() -> bool {
-        inkvec_core::env::flag("INKVEC_G1")
-    }
+    optimal_multimodel_impl(poly, cfg, &Limits::capped(max_span))
 }
 
 /// The body of every `optimal_multimodel*` entry point.
 ///
 /// `lim` says which spans may be used: a cap on how many measured points one segment may
 /// cover (`usize::MAX` for no cap; see [`optimal_multimodel_capped`]) and the vertices every
-/// solution must have (see [`optimal_multimodel_forced`]); `structural` switches on the
-/// research simplifier. Coordinates in and out are in the caller's px; the work is done on
-/// a centred copy. Fewer than two points give an empty path.
-fn optimal_multimodel_impl(
-    poly: &Polyline,
-    cfg: &FitConfig,
-    lim: &Limits,
-    structural: bool,
-) -> MultimodelFit {
+/// solution must have (see [`optimal_multimodel_forced`]). Coordinates in and out are in the
+/// caller's px; the work is done on a centred copy. Fewer than two points give an empty path.
+fn optimal_multimodel_impl(poly: &Polyline, cfg: &FitConfig, lim: &Limits) -> MultimodelFit {
     let n = poly.len();
     if n < 2 {
         return MultimodelFit {
@@ -331,7 +297,7 @@ fn optimal_multimodel_impl(
         1
     };
     if stride > 1 {
-        return solve_decimated(poly, cfg, lim, structural, stride);
+        return solve_decimated(poly, cfg, lim, stride);
     }
 
     let (centre, shifted) = centred(poly);
@@ -347,7 +313,7 @@ fn optimal_multimodel_impl(
             cost: sol.cost,
         }
     };
-    post_fit_passes(&mut fit, &shifted, cfg, lim, structural);
+    post_fit_passes(&mut fit, &shifted, cfg, lim);
     translate_path(&mut fit.path, centre);
     fit
 }
@@ -366,13 +332,7 @@ fn optimal_multimodel_impl(
 /// within each cell are preserved (`crate::decimate`): blindly keeping every stride-th
 /// sample clips exact corners and makes even a noiseless square require 6-8 segments
 /// instead of four.
-fn solve_decimated(
-    poly: &Polyline,
-    cfg: &FitConfig,
-    lim: &Limits,
-    structural: bool,
-    stride: usize,
-) -> MultimodelFit {
+fn solve_decimated(poly: &Polyline, cfg: &FitConfig, lim: &Limits, stride: usize) -> MultimodelFit {
     let keep = crate::decimate::indices(poly, stride, cfg);
     let w = (stride as f64).sqrt();
     let dec = Polyline {
@@ -380,7 +340,7 @@ fn solve_decimated(
         sigma: keep.iter().map(|&i| poly.sigma[i] / w).collect(),
         closed: poly.closed,
     };
-    let mut fit = optimal_multimodel_impl(&dec, cfg, lim, structural);
+    let mut fit = optimal_multimodel_impl(&dec, cfg, lim);
     for v in &mut fit.vertices {
         *v = keep[*v];
     }
@@ -425,8 +385,7 @@ fn centred(poly: &Polyline) -> (Vec2, Polyline) {
 /// G1 and the tangent it inherits at a corner is wrong. `crate::merge::merge_free_cubics`
 /// merges such runs into one cubic with free tangents wherever the same objective
 /// prefers it, and `crate::merge::sharpen_corners` repairs the opposite failure, a cubic
-/// through the anti-aliasing chamfer where two lines meet. Research builds may add axis
-/// snapping, G1 snapping and the structural simplifier, each behind its own variable.
+/// through the anti-aliasing chamfer where two lines meet.
 ///
 /// Not under a span cap ([`Limits`]). The cap exists for the self-intersection repair,
 /// which needs the constrained program's own answer: the merge re-joins short runs into
@@ -436,13 +395,7 @@ fn centred(poly: &Polyline) -> (Vec2, Polyline) {
 /// forced vertices and no cap (the repair's pinned refit) gets the merge and the sharpening,
 /// with the forced vertices kept: it has about as many segments as the original fit, not
 /// the hundreds a small cap produces, and keeping the pins keeps the crossing closed.
-fn post_fit_passes(
-    fit: &mut MultimodelFit,
-    shifted: &Polyline,
-    cfg: &FitConfig,
-    lim: &Limits,
-    structural: bool,
-) {
+fn post_fit_passes(fit: &mut MultimodelFit, shifted: &Polyline, cfg: &FitConfig, lim: &Limits) {
     if !lim.is_free() && lim.max_span == usize::MAX {
         // Pinned but not capped (the local crossing repair): the same passes, with the pins
         // kept, so the refit is as compact as the fit it replaces everywhere else.
@@ -461,27 +414,7 @@ fn post_fit_passes(
         // Nodes at the extrema, joins smooth, where the same objective prefers it. See
         // `crate::extrema`.
         crate::extrema::anchor_extrema(&mut fit.path, shifted, cfg, crate::extrema::FIT);
-        #[cfg(feature = "research")]
-        {
-            // A line the measurement cannot tell from axis-aligned has one degree of
-            // freedom, not two. See `crate::merge::snap_axis_aligned`.
-            if research::axis() {
-                crate::merge::snap_axis_aligned(&mut fit.path, shifted, &fit.vertices, cfg);
-            }
-            // A cubic that continues the one before it smoothly needs four numbers, not
-            // six. See `crate::merge::snap_smooth_joins`.
-            if research::g1() {
-                crate::merge::snap_smooth_joins(&mut fit.path, shifted, &fit.vertices, cfg);
-            }
-            // Structural MDL rate-distortion simplification across 4 primitives.
-            // Experimental: keep opt-in until acceptance uses calibrated image evidence.
-            if structural {
-                crate::structural::simplify_with_poly(&mut fit.path, shifted, &fit.vertices, cfg);
-            }
-        }
     }
-    #[cfg(not(feature = "research"))]
-    let _ = structural;
 }
 
 /// Add `centre` (px) back to every point of `path`, undoing [`centred`].
@@ -669,15 +602,16 @@ struct Solution {
 ///
 /// That last one is the finding. Placement matters to the point because these cubics are
 /// G1: the end tangent *directions* come from a per-vertex estimator and only the arm
-/// lengths are fitted (see [`try_free_cubic`]). Moving a break one point changes the model
+/// lengths are fitted. Moving a break one point changes the model
 /// the span is offered, not just the partition, and a wrong tangent is not something arm
 /// lengths can recover from. The program is searching every endpoint to compensate for a
 /// local model that is too rigid.
 ///
 /// So the way to make this cheap is not a better order estimator. It is a local model whose
-/// tangents do not have to be guessed — which is exactly the model `try_free_cubic`
-/// already implements and which is switched off because it fits correlated contour noise
-/// too faithfully. A noise model that knows the error along a boundary is correlated would
+/// tangents do not have to be guessed — a cubic with free end tangents, which was built and
+/// taken out again because it fits correlated contour noise too faithfully (dE00 -0.21 % and
+/// parameters -1.08 % on the 246-icon gate set, but turning +5.44 %, and no wobble penalty kept
+/// the saving without the turning). A noise model that knows the error along a boundary is correlated would
 /// buy both: a cubic that no longer needs the perfect endpoint, and then a coarse candidate
 /// grid that costs g-squared less to search.
 ///
@@ -860,24 +794,6 @@ pub fn segment_cost_direct(
                 return f64::INFINITY;
             }
             let s = arc_lengths(pts);
-            let free = try_free_cubic(
-                pts,
-                &poly.sigma,
-                &s,
-                i,
-                j,
-                tan.outgoing[i],
-                tan.incoming[j],
-                cfg.lambda,
-                true,
-            )
-            .map(|f| {
-                0.5 * f.chi2
-                    + cfg.lambda * params_cubic()
-                    + f.brk
-                    + cfg.lambda * crate::candidates::turn::over_turn_params(f.tans.0, f.tans.1)
-            })
-            .unwrap_or(f64::INFINITY);
             match best_cubic(
                 pts,
                 &poly.sigma,
@@ -906,10 +822,9 @@ pub fn segment_cost_direct(
                             tan.outgoing[i],
                             tan.incoming[j],
                         );
-                    (0.5 * chi2 + cfg.lambda * params_cubic() + wobble + turn).min(free)
+                    0.5 * chi2 + cfg.lambda * params_cubic() + wobble + turn
                 }
-                // No admissible G1 arms does not mean no admissible cubic.
-                None => free,
+                None => f64::INFINITY,
             }
         }
     }

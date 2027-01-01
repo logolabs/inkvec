@@ -26,7 +26,7 @@ fits the result with `fast::fit` (`crates/inkvec-cli/src/fast.rs:127-134`), whic
 **Pipeline position:** it replaces stages 03–05 (palette, regions, gradients) with its own
 front end; shares stages 01, 06, 07, 10 and 13; skips 08 (the boundary solve,
 `lib.rs:1141`, `boundary_opt::optimise_for` at `boundary_opt.rs:596-614`; balanced runs it,
-capped at eight iterations, §8) and 09 (decode, `lib.rs:1152`); and replaces 11 (curve fitting) with its own
+capped at eight iterations, §8); and replaces 11 (curve fitting) with its own
 fitter, without 12 (repair) or shape harmonization (`repair_fits`,
 `crates/inkvec-cli/src/pipeline.rs:924`; `emit_options`, `pipeline.rs:526-537`).
 
@@ -563,7 +563,7 @@ restored. Shared with Quality; documented in `06-planar-map.md`, `07-subpixel.md
 `10-symmetry.md`. Fast passes the refinement the noise floor (`coverage::NOISE_FLOOR`) rather
 than a noise measurement — "the fast fitter reads no per-point uncertainty, and the refinement
 only needs a floor under its contrast test" (`fast/front.rs:152-153`) — and skips the boundary
-solve and decode.
+solve.
 
 **Method, since 2026-09-30.**
 

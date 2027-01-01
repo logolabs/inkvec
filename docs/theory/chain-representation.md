@@ -1765,7 +1765,7 @@ file, family-macro, against the base):
 | link | inkvec today | what changes |
 |---|---|---|
 | R0 | `½χ² + λ·P`, `λ = ln(extent/precision)` (`cost.rs`, `FitConfig`), used by the dynamic program, merges, strokes and mirrors | per-coordinate Occam terms from B4's precision; the prior |
-| R1 | no constraint system; constraints imposed one at a time by the passes that need them (`mirror_fit.rs`'s fundamental domain, `merge::snap` in research builds) | one vocabulary, exact and certified ranks, derived coordinates |
+| R1 | no constraint system; constraints imposed one at a time by the passes that need them (`mirror_fit.rs`'s fundamental domain) | one vocabulary, exact and certified ranks, derived coordinates |
 | R2 | fixed tolerances: `editable.rs` (`3σ + slack`), `harmonize.rs` (mask IoU, then evidence), the G1 break ramp | one Bayes-factor test with error rates; ties and grid jointly |
 | R3 | `editable.rs`'s measured handle-angle prior (29 % of artist handles within 0.05° of an axis) | the counted model of R3 |
 | R4 | `ribbons.rs` (stroke or fill), `primitives.rs`/`choice.rs`, `emit.rs` stacking, `seams.rs` underlap, `occlusion.rs` T-junction order, `<use>` from `harmonize`; fixed decimals | order and completion (R4.1–R4.3), the encoder table, the design unit |

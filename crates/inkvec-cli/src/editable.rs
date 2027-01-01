@@ -8,8 +8,7 @@
 //! its change in `χ²` against the evidence (both ways, by exact distances) is at most `λ`
 //! times the numbers it saves plus a learned bonus for its kind, what the artists' own
 //! files show they pay for that structure. Acceptance is greedy and per-item: one handle
-//! whose snap does not pay does not veto its neighbours. Node alignment across rings does
-//! not run ([`on`]). `INKVEC_EDIT_PRICE=off` restores the earlier fixed budget, described
+//! whose snap does not pay does not veto its neighbours. `INKVEC_EDIT_PRICE=off` restores the earlier fixed budget, described
 //! below.
 //!
 //! The targets are measured, not assumed: the axis spike (29% of artist handles sit
@@ -94,8 +93,6 @@ const KINK_DEG: f64 = 30.0;
 const COLLINEAR_DEG: f64 = 0.5;
 /// Handle length ratio inside this window symmetrises to the mean.
 const LEN_MATCH: f64 = 0.10;
-/// Node coordinates within this distance of a shared target align to it.
-const NODE_ALIGN: f64 = 0.30;
 /// Self-mirror detection: share of reflected source points that must find a partner.
 const MIRROR_KEEP: f64 = 0.95;
 /// Absolute deviation (px at trace size) the mode carries on top of the input's own
@@ -131,9 +128,6 @@ pub(crate) struct EditStats {
     pub(crate) diag_snaps: usize,
     /// Cubics whose two handles [`pass_equalize`] set to one length.
     pub(crate) len_sym: usize,
-    /// Node coordinate moves kept by [`pass_nodes`]; a node that moved in both x and y
-    /// counts twice.
-    pub(crate) nodes_aligned: usize,
     /// Rings rewritten as exact mirrors by [`pass_mirror`].
     pub(crate) mirror_rings: usize,
     /// Circular arcs written as cubics cut at their extrema by [`curves::pass_arcs`].
@@ -153,8 +147,8 @@ impl EditStats {
     pub(crate) fn summary(&self) -> String {
         format!(
             "  editability   {} rings: {} arcs as cubics, {} runs re-noded at extrema, {} G1 joins, \
-{} at junctions, {} axis + {} diagonal handle snaps, {} length-symmetric curves, {} nodes \
-aligned, {} collinear nodes merged, {} mirror-locked, {} reverted",
+{} at junctions, {} axis + {} diagonal handle snaps, {} length-symmetric curves, {} \
+collinear nodes merged, {} mirror-locked, {} reverted",
             self.rings,
             self.arcs_split,
             self.extrema_runs,
@@ -163,7 +157,6 @@ aligned, {} collinear nodes merged, {} mirror-locked, {} reverted",
             self.axis_snaps,
             self.diag_snaps,
             self.len_sym,
-            self.nodes_aligned,
             self.collinear_merged,
             self.mirror_rings,
             self.reverted
@@ -527,9 +520,8 @@ fn snap_group(
 }
 
 /// Two lines meeting at a turn of at most [`COLLINEAR_DEG`] are one straight run: written
-/// as one line from the first's start to the second's end. Node alignment ([`pass_nodes`])
-/// lines nodes up on shared coordinates, and mirror lock ([`pass_mirror`]) splits a line
-/// where the axis crosses it; both leave a node in the middle of a straight run, which
+/// as one line from the first's start to the second's end. Mirror lock ([`pass_mirror`])
+/// splits a line where the axis crosses it, which leaves a node in the middle of a straight run, which
 /// artists do not draw (the battery's `collinear` rose 15 % under `--editability`). On a
 /// closed ring the join where it starts counts too: the ring then starts at the next node.
 ///
@@ -1003,41 +995,6 @@ locked ring strays {stray:.3} px (budget {MIRROR_SLACK})",
     }
 }
 
-/// Move node `node` of `fp` (0 its start, `k` the end of segment `k − 1`) to `p`, with its
-/// handles: the control points either side of it move by the same amount. On a closed ring
-/// node 0 is also the last segment's end.
-fn move_node(fp: &mut FittedPath, node: usize, p: Point) {
-    let n = fp.segments.len();
-    let old = match node {
-        0 => fp.start,
-        k if k <= n => fp.segments[k - 1].end(),
-        _ => return,
-    };
-    let d = (p.x - old.x, p.y - old.y);
-    // The segment arriving at the node and the one leaving it.
-    let arriving = if node > 0 {
-        Some(node - 1)
-    } else if fp.closed && n > 0 {
-        Some(n - 1)
-    } else {
-        None
-    };
-    if node == 0 {
-        fp.start = p;
-    }
-    if let Some(k) = arriving {
-        set_end(&mut fp.segments[k], p);
-        if let Segment::Cubic(_, c2, _) = &mut fp.segments[k] {
-            *c2 = Point::new(c2.x + d.0, c2.y + d.1);
-        }
-    }
-    if node < n {
-        if let Segment::Cubic(c1, _, _) = &mut fp.segments[node] {
-            *c1 = Point::new(c1.x + d.0, c1.y + d.1);
-        }
-    }
-}
-
 /// Move a segment's on-curve endpoint, whatever kind of segment it is. Control points
 /// and arc parameters stay as they were: an arc, which SVG defines by its endpoints, is
 /// redrawn with the same radii and flags between the new endpoints (SVG scales the radii
@@ -1049,143 +1006,9 @@ fn set_end(seg: &mut Segment, p: Point) {
     }
 }
 
-/// Node alignment across the whole drawing: node coordinates within [`NODE_ALIGN`]
-/// of a shared target move onto it, so that shapes an artist would expect to line
-/// up actually do. 98% of the nodes in the artist corpus share an exact x or y with
-/// another node, which is what this is reaching for.
-///
-/// A ring's on-curve nodes are its segment *ends*: `start`, then `segments[k].end()`.
-/// There is no start field to write, and `Cubic`'s first field is a control point --
-/// treating it as the node moved handles onto node positions and collapsed every
-/// `Line` to zero length, which is how the heart lost its bottom point.
-///
-/// The clustering is one-dimensional and done for x and for y separately. All nodes of
-/// the rings listed in `free` (the non-primitive ones) are sorted by that coordinate; a
-/// cluster is a run of consecutive values each within [`NODE_ALIGN`] (0.3 px) of the run's
-/// first value, and every member moves to the value of the run's middle element (its
-/// median). A node can therefore join one cluster in x and another in y. A moved node
-/// carries its handles, as it does in an editor: the control points either side of it move
-/// by the same amount, so its handles keep their directions and a smooth node stays smooth.
-/// (Left behind, a handle a pixel long turned by up to 15 degrees for a 0.3 px move, and
-/// the smooth node became a kink.)
-///
-/// The moves are then applied ring by ring, and each ring is held to the acceptance test
-/// against its own polyline (`polys[i]` belongs to `fps[i]`). Unlike the other passes the
-/// unit of acceptance is the whole ring: if any of its moves breaks the budget, all of that
-/// ring's moves are undone and it counts as one revert. Because a shared cluster target is
-/// computed before any ring is judged, a node in one ring may stay put while its partner in
-/// another ring moves; they then no longer line up exactly, but neither has left the
-/// evidence.
-fn pass_nodes(
-    fps: &mut [FittedPath],
-    free: &[usize],
-    polys: &[inkvec_core::Polyline],
-    st: &mut EditStats,
-) {
-    #[derive(Clone, Copy)]
-    struct NodeRef {
-        fp: usize,
-        node: usize, // 0 is the ring's start; k is the end of segment k-1
-        x: f64,
-        y: f64,
-    }
-    let mut nodes: Vec<NodeRef> = Vec::new();
-    for &fi in free {
-        let fp = &fps[fi];
-        nodes.push(NodeRef {
-            fp: fi,
-            node: 0,
-            x: fp.start.x,
-            y: fp.start.y,
-        });
-        for (k, seg) in fp.segments.iter().enumerate() {
-            // For a closed ring the last segment ends on node 0, which is already in.
-            if fp.closed && k + 1 == fp.segments.len() {
-                continue;
-            }
-            let e = seg.end();
-            nodes.push(NodeRef {
-                fp: fi,
-                node: k + 1,
-                x: e.x,
-                y: e.y,
-            });
-        }
-    }
-
-    // Cluster each axis on its own: a node may share an x with one neighbour and a
-    // y with another, and the two moves are independent.
-    let mut moved: Vec<(usize, usize, f64, f64)> = Vec::new();
-    for axis in 0..2 {
-        let mut idx: Vec<usize> = (0..nodes.len()).collect();
-        idx.sort_by(|&a, &b| {
-            if axis == 0 {
-                nodes[a].x.total_cmp(&nodes[b].x)
-            } else {
-                nodes[a].y.total_cmp(&nodes[b].y)
-            }
-        });
-        let val = |nd: &NodeRef| if axis == 0 { nd.x } else { nd.y };
-        let mut i = 0;
-        while i < idx.len() {
-            let mut j = i;
-            while j + 1 < idx.len() && val(&nodes[idx[j + 1]]) - val(&nodes[idx[i]]) <= NODE_ALIGN {
-                j += 1;
-            }
-            if j > i {
-                let target = val(&nodes[idx[i + (j - i) / 2]]);
-                for k in i..=j {
-                    let nd = &mut nodes[idx[k]];
-                    if (val(nd) - target).abs() > 1e-9 {
-                        if axis == 0 {
-                            nd.x = target;
-                        } else {
-                            nd.y = target;
-                        }
-                        moved.push((nd.fp, nd.node, nd.x, nd.y));
-                    }
-                }
-            }
-            i = j + 1;
-        }
-    }
-
-    // Apply per ring, and hold each ring to the same budget as every other pass:
-    // this one crosses ring borders, so it is the one most able to drag geometry
-    // somewhere the evidence does not support.
-    let mut by_ring: std::collections::HashMap<usize, Vec<(usize, f64, f64)>> =
-        std::collections::HashMap::new();
-    for (fi, node, x, y) in moved {
-        by_ring.entry(fi).or_default().push((node, x, y));
-    }
-    for (fi, edits) in by_ring {
-        let fp = &mut fps[fi];
-        let before = fp.clone();
-        for &(node, x, y) in &edits {
-            move_node(fp, node, Point::new(x, y));
-        }
-        let poly = &polys[fi];
-        let ok = accept_ring(
-            price::NODES,
-            (before.start, &before.segments),
-            fp,
-            &poly.points,
-            &poly.sigma,
-            0.0,
-        );
-        if ok {
-            st.nodes_aligned += edits.len();
-        } else {
-            *fp = before;
-            st.reverted += 1;
-        }
-    }
-}
-
 /// Apply every pass to every ring: first the passes that rewrite segments, arcs as cubics
-/// and runs re-noded at their extrema; then the passes that move on-curve nodes, mirror
-/// lock (it rewrites halves wholesale) and node alignment across the whole drawing (it
-/// crosses ring borders); then, ring by ring, collinear lines merged, G1, the handle snaps
+/// and runs re-noded at their extrema; then mirror lock, which moves on-curve
+/// nodes (it rewrites halves wholesale); then, ring by ring, collinear lines merged, G1, the handle snaps
 /// and equal lengths; last the joins at junctions, across rings. The comments in the body
 /// give the reasons for that order. Rings that are already a primitive element (circle/ellipse/rect) are
 /// finished geometry — their nodes are load-bearing for the element and are left alone.
@@ -1194,9 +1017,7 @@ fn pass_nodes(
 /// boundary (points and sigma, px), its fitted path (edited in place) and its primitive,
 /// if the fit found one. `order` holds each face's rings over those edges, and `cfg` the
 /// fit's price of a parameter. Each pass is guarded, so the output never strays from the
-/// evidence further than the budgets in the module docs. In a `research` build
-/// `INKVEC_EDIT_PASSES` can switch passes off ([`on`]): `arcs`, `extrema`, `mirror`,
-/// `nodes`, `collinear`, `g1`, `handles`, `equalize`, `junctions`.
+/// evidence further than the budgets in the module docs.
 pub(crate) fn edit_all(
     polys: &[inkvec_core::Polyline],
     fps: &mut [FittedPath],
@@ -1222,29 +1043,17 @@ pub(crate) fn edit_all(
         if prim.is_some() {
             continue;
         }
-        if on("arcs") {
-            curves::pass_arcs(fp, poly, &mut st);
-        }
-        if on("extrema") {
-            curves::pass_extrema(fp, poly, cfg, &mut st);
-        }
+        curves::pass_arcs(fp, poly, &mut st);
+        curves::pass_extrema(fp, poly, cfg, &mut st);
     }
-    // The passes that move on-curve NODES run first: mirror lock rewrites a whole
-    // half, and node alignment slides nodes onto shared targets. Only then are the
-    // handles pointed, because a handle's direction is measured from its node, and
-    // moving the node afterwards turns the handle back off the axis it was snapped
-    // to -- priced on the corpus, alignment last cost three fifths of what handle
-    // snapping had just bought (5.0% of handles on an axis, down to 3.2%).
+    // Mirror lock rewrites a whole half, nodes included, so it runs before the handles are
+    // pointed: a handle's direction is measured from its node, and moving the node afterwards
+    // turns the handle back off the axis it was snapped to.
     for (fp, (poly, prim)) in fps.iter_mut().zip(polys.iter().zip(prims.iter())) {
         if prim.is_some() {
             continue;
         }
-        if on("mirror") {
-            pass_mirror(fp, &chain_starts(fp), &poly.points, &poly.sigma, &mut st);
-        }
-    }
-    if on("nodes") {
-        pass_nodes(fps, &free, polys, &mut st);
+        pass_mirror(fp, &chain_starts(fp), &poly.points, &poly.sigma, &mut st);
     }
     // A boundary with no junction on it is one edge that ends where it starts, an open path
     // from a point the planar map chose. Its closing join is a join like any other, so the
@@ -1260,19 +1069,11 @@ pub(crate) fn edit_all(
         }
         let sigma = &poly.sigma;
         // Each reads the chain the pass before it left: mirror lock can change how
-        // many segments a ring has, and alignment can leave two lines end to end.
-        if on("collinear") {
-            pass_collinear(fp, &poly.points, sigma, &mut st);
-        }
-        if on("g1") {
-            pass_g1(fp, &chain_starts(fp), &poly.points, sigma, &mut st);
-        }
-        if on("handles") {
-            pass_handles(fp, &chain_starts(fp), &poly.points, sigma, &mut st);
-        }
-        if on("equalize") {
-            pass_equalize(fp, &chain_starts(fp), &poly.points, sigma, &mut st);
-        }
+        // many segments a ring has, and leave two lines end to end.
+        pass_collinear(fp, &poly.points, sigma, &mut st);
+        pass_g1(fp, &chain_starts(fp), &poly.points, sigma, &mut st);
+        pass_handles(fp, &chain_starts(fp), &poly.points, sigma, &mut st);
+        pass_equalize(fp, &chain_starts(fp), &poly.points, sigma, &mut st);
     }
     for &i in &loops {
         fps[i].closed = false;
@@ -1280,9 +1081,7 @@ pub(crate) fn edit_all(
     // Joins between edges, which no per-ring pass sees, last: a junction whose one side was
     // just snapped onto an axis keeps that side's direction (`junctions`), so the snap
     // survives the smoothing.
-    if on("junctions") {
-        junctions::pass_junctions(order, fps, polys, prims, &mut st);
-    }
+    junctions::pass_junctions(order, fps, polys, prims, &mut st);
     st
 }
 
@@ -1309,20 +1108,6 @@ fn isolated_loops(fps: &[FittedPath], free: &[usize]) -> Vec<usize> {
                 && ends.iter().all(|&(j, p)| j == i || p.dist(fp.start) > SAME)
         })
         .collect()
-}
-
-/// Whether a pass runs. Every pass but `nodes`: node alignment across rings, under MDL
-/// pricing ([`price`]), alone moved the gate's turning_gap +3.8 % on the screen set and
-/// brought the design battery no closer to the artists (2026-10-13). In a `research` build
-/// `INKVEC_EDIT_PASSES` names the ones to keep, comma separated, so each can be priced on
-/// its own against the corpus.
-fn on(pass: &str) -> bool {
-    if cfg!(feature = "research") {
-        if let Some(v) = inkvec_core::env::text("INKVEC_EDIT_PASSES") {
-            return v.split(',').any(|p| p.trim() == pass);
-        }
-    }
-    pass != "nodes"
 }
 
 #[cfg(test)]
